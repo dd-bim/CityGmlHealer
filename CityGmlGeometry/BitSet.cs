@@ -1,131 +1,96 @@
 ﻿using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 namespace CityGmlGeometry;
 
-public struct BitSet64
+public struct BitSet128
 {
-    private ulong _bits; // Belegt exakt 8 Byte (statt 64 Byte bei Vector512)
+    // Belegt exakt 16 Byte im Speicher (2x 64-Bit CPU-Wörter)
+    private UInt128 _bits;
 
-    // Konstruktor für interne Vektor-Zuweisungen
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private BitSet64(ulong bits) => _bits = bits;
+    private BitSet128(UInt128 bits) => _bits = bits;
 
-    /// <summary>
-    /// Prüft in einem einzigen CPU-Takt, ob das Set komplett leer ist.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly bool IsEmpty()
-    {
-        // Der JIT-Compiler übersetzt diesen Vergleich direkt in einen hocheffizienten 
-        // Vektor-Test-Befehl (z. B. vptest / vtestps auf Hardware-Ebene).
-        return _bits == 0UL;
-    }
+    public readonly bool IsEmpty() => _bits == UInt128.Zero;
 
-    /// <summary>
-    /// Prüft blitzschnell, ob mindestens ein Element im Set enthalten ist.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly bool Any()
-    {
-        // Das exakte logische Gegenteil von IsEmpty. 
-        // Erzeugt ebenfalls nur einen einzigen, extrem schnellen CPU-Befehl.
-        return _bits != 0UL;
-    }
+    public readonly bool Any() => _bits != UInt128.Zero;
 
-    // Setzt alle 512 Bits im bestehenden Struct in einem einzigen CPU-Takt auf Null zurück.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public unsafe void Clear()
-    {
-        _bits = 0UL;
-    }
+    public void Clear() => _bits = UInt128.Zero;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Add(int value)
     {
-        ulong mask = 1UL << value;
-        if ((_bits & mask) != 0UL) return false;
-        _bits |= mask;
+        // Korrektur 1: Richtige Bereichsprüfung für 128 Bits
+        if ((uint)value >= 128) throw new ArgumentOutOfRangeException(nameof(value));
+
+        // Korrektur 2: Maske MUSS UInt128 sein, um Shifts > 63 zu erlauben
+        UInt128 bitMask = UInt128.One << value;
+        if ((_bits & bitMask) != UInt128.Zero) return false;
+
+        _bits |= bitMask;
         return true;
     }
 
-    /// <summary>
-    /// Entfernt eine Zahl aus dem Set. Gibt true zurück, wenn sie vorhanden war.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Remove(int value)
     {
-        // Die Überprüfung via (uint) fängt negative Zahlen und Zahlen >= 64 gleichzeitig ab
-        if ((uint)value >= 64) throw new ArgumentOutOfRangeException(nameof(value));
+        // Korrektur 1: Grenze auf 128 angehoben
+        if ((uint)value >= 128) throw new ArgumentOutOfRangeException(nameof(value));
 
-        ulong bitMask = 1UL << value;
+        // Korrektur 2: Maske auf UInt128 korrigiert
+        UInt128 bitMask = UInt128.One << value;
+        if ((_bits & bitMask) == UInt128.Zero) return false;
 
-        if ((_bits & bitMask) == 0UL) return false; // Nicht vorhanden
-
-        _bits &= ~bitMask; // Bit löschen
+        _bits &= ~bitMask;
         return true;
     }
 
-    /// <summary>
-    /// Prüft blitzschnell, ob eine Zahl im Set enthalten ist.
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly bool Contains(int value)
     {
-        return (uint)value >= 64 
-            ? throw new ArgumentOutOfRangeException(nameof(value)) 
-            : (_bits & (1UL << value)) != 0UL;
+        // Korrektur 1 & 2: Grenze angehoben und Maske als UInt128 ausgeführt
+        return (uint)value >= 128
+            ? throw new ArgumentOutOfRangeException(nameof(value))
+            : (_bits & (UInt128.One << value)) != UInt128.Zero;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly int Count() => BitOperations.PopCount(_bits);
+    public readonly int Count() => (int)UInt128.PopCount(_bits);
 
-    /// <summary>
-    /// Prüft, ob sich zwei Sets überschneiden (mindestens ein gemeinsames Element).
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly bool Overlaps(BitSet64 other)
+    public readonly bool Overlaps(in BitSet128 other) => (_bits & other._bits) != UInt128.Zero;
+
+    // --- Mathematische Mengenoperatoren (Optimiert mit 'in' für 16 Byte structs) ---
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static BitSet128 operator &(in BitSet128 left, in BitSet128 right) => new(left._bits & right._bits);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static BitSet128 operator |(in BitSet128 left, in BitSet128 right) => new(left._bits | right._bits);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static BitSet128 operator ^(in BitSet128 left, in BitSet128 right) => new(left._bits ^ right._bits);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static BitSet128 operator ~(in BitSet128 set) => new(~set._bits);
+
+    // --- Enumeratoren ---
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly BitSet128Enumerator GetEnumerator() => new(this);
+
+    public ref struct BitSet128Enumerator
     {
-        return (_bits & other._bits) != 0UL;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static BitSet64 operator &(BitSet64 left, BitSet64 right)
-    => new(left._bits & right._bits); // Wird zu 'vpandq' in AVX-512
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static BitSet64 operator |(BitSet64 left, BitSet64 right)
-        => new(left._bits | right._bits); // Wird zu 'vporq' in AVX-512
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static BitSet64 operator ^(in BitSet64 left, in BitSet64 right)
-        => new(left._bits ^ right._bits); // Wird zu 'vpxorq' in AVX-512
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static BitSet64 operator ~(in BitSet64 set)
-        => new(~set._bits); // Invertiert alle 64 Bits simultan
-
-    /// <summary>
-    /// Ermöglicht die Nutzung von foreach ohne jegliche Heap-Allokation.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly BitSet64Enumerator GetEnumerator() => new(this);
-
-    /// <summary>
-    /// Ultraschneller Enumerator für das 64-Bit Set.
-    /// </summary>
-    public ref struct BitSet64Enumerator
-    {
-        private ulong _remainingBits;
+        private UInt128 _remainingBits;
         private int _current;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal BitSet64Enumerator(BitSet64 set)
+        internal BitSet128Enumerator(BitSet128 set)
         {
-            // Wir kopieren das ulong einfach in den Enumerator
             _remainingBits = set._bits;
             _current = -1;
         }
@@ -133,80 +98,51 @@ public struct BitSet64
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {
-            if (_remainingBits == 0) return false;
+            if (_remainingBits == UInt128.Zero) return false;
 
-            // TZCNT: Findet sofort die Position der nächsten 1 von rechts
-            int trailingZeros = BitOperations.TrailingZeroCount(_remainingBits);
-            _current = trailingZeros;
-
-            // Löscht das gefundene Bit in einem einzigen CPU-Takt
-            _remainingBits &= _remainingBits - 1;
+            _current = (int)UInt128.TrailingZeroCount(_remainingBits);
+            _remainingBits &= _remainingBits - 1; // Löscht das LSB hocheffizient
             return true;
         }
 
-        public readonly int Current
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => _current;
-        }
+        public readonly int Current => _current;
     }
 
-    /// <summary>
-    /// Gibt einen Enumerator zurück, der alle NICHT gesetzten Indizes bis zu einem Limit durchläuft.
-    /// </summary>
-    /// <param name="limit">Die exklusive Obergrenze für die Indizes (0 bis maximal 64).</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public readonly BitSet64UnsetEnumerator EnumerateUnset(int limit)
+    public readonly BitSet128UnsetEnumerator EnumerateUnset(int limit)
     {
-        if ((uint)limit > 64) throw new ArgumentOutOfRangeException(nameof(limit));
-        return new BitSet64UnsetEnumerator(this, limit);
+        return (uint)limit > 128 ? throw new ArgumentOutOfRangeException(nameof(limit)) : new BitSet128UnsetEnumerator(this, limit);
     }
 
-    /// <summary>
-    /// Ultraschneller Unset-Enumerator für das 64-Bit Set.
-    /// </summary>
-    public ref struct BitSet64UnsetEnumerator
+    public ref struct BitSet128UnsetEnumerator
     {
         private readonly int _limit;
-        private ulong _remainingBits;
+        private UInt128 _remainingBits;
         private int _current;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal BitSet64UnsetEnumerator(BitSet64 set, int limit)
+        internal BitSet128UnsetEnumerator(BitSet128 set, int limit)
         {
             _limit = limit;
             _current = -1;
-
-            // Invertiert das ulong: Alle 0-Bits werden zu 1-Bits
             _remainingBits = ~set._bits;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {
-            if (_remainingBits == 0) return false;
+            if (_remainingBits == UInt128.Zero) return false;
 
-            // Findet die nächste 1 (was im Original eine 0 war)
-            int trailingZeros = BitOperations.TrailingZeroCount(_remainingBits);
-            _current = trailingZeros;
-
-            // Wenn das gewünschte Limit erreicht oder überschritten ist, brechen wir sofort ab
+            _current = (int)UInt128.TrailingZeroCount(_remainingBits);
             if (_current >= _limit) return false;
 
-            // Löscht das gefundene Bit
             _remainingBits &= _remainingBits - 1;
             return true;
         }
 
-        public readonly int Current
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => _current;
-        }
+        public readonly int Current => _current;
     }
-
 }
-
 
 public struct BitSet512
 {
@@ -424,8 +360,7 @@ public struct BitSet512
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly BitSet512UnsetEnumerator EnumerateUnset(int limit)
     {
-        if ((uint)limit > 512) throw new ArgumentOutOfRangeException(nameof(limit));
-        return new BitSet512UnsetEnumerator(this, limit);
+        return (uint)limit > 512 ? throw new ArgumentOutOfRangeException(nameof(limit)) : new BitSet512UnsetEnumerator(this, limit);
     }
 
     /// <summary>
