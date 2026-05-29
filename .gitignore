@@ -1,0 +1,7 @@
+﻿################################################################################
+# Diese .gitignore-Datei wurde von Microsoft(R) Visual Studio automatisch erstellt.
+################################################################################
+
+/.vs
+/CityGmlGeometry/obj
+/CityGmlGeometry/bin/Debug/net10.0
