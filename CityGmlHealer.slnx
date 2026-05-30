@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="CityGMLBuildingPartHealer/CityGMLBuildingPartHealer.csproj" Id="92aea80a-e8cf-45dd-ae82-7783c635315a" />
   <Project Path="CityGmlElements/CityGmlElements.csproj" Id="15f129fd-79d1-4cdb-bf90-95f7894b62ea" />
   <Project Path="CityGmlGeometry/CityGmlGeometry.csproj" Id="9ca3b897-65fe-4005-9976-263f85805b87" />
 </Solution>
