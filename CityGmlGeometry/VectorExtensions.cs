@@ -85,7 +85,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static long DeterminantSIMD(Vector128<long> a, Vector128<long> b, Vector128<long> c)
+    public static long Determinant(Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
         Vector128<long> ab = b - a;
         Vector128<long> ac = c - a;
@@ -95,7 +95,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool IsCCWSIMD(Vector128<long> a, Vector128<long> b, Vector128<long> c)
+    public static bool IsCCW(Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
         Vector128<long> ab = b - a;
         Vector128<long> ac = c - a;
@@ -105,7 +105,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static int DeterminantSignSIMD(Vector128<long> a, Vector128<long> b, Vector128<long> c)
+    public static int DeterminantSign(Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
         Vector128<long> ab = b - a;
         Vector128<long> ac = c - a;
@@ -115,7 +115,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool OtherCrossesLineSIMD(Vector128<long> src, Vector128<long> tgt, Vector128<long> otherSrc, Vector128<long> otherTgt)
+    public static bool OtherCrossesLine(Vector128<long> src, Vector128<long> tgt, Vector128<long> otherSrc, Vector128<long> otherTgt)
     {
         if (Vector128.Equals(src, otherSrc).ExtractMostSignificantBits() == 0b11 ||
             Vector128.Equals(src, otherTgt).ExtractMostSignificantBits() == 0b11 ||
@@ -147,8 +147,8 @@ public static class VectorExtensions
         long det4 = prodOtherTgt.GetElement(1) - prodOtherTgt.GetElement(0);
 
         bool side1 = ((det1 ^ det2) < 0) ||
-                     (det1 == 0 && IsPointOnSegmentSIMD(src, tgt, otherSrc)) ||
-                     (det2 == 0 && IsPointOnSegmentSIMD(src, tgt, otherTgt));
+                     (det1 == 0 && IsPointOnSegment(src, tgt, otherSrc)) ||
+                     (det2 == 0 && IsPointOnSegment(src, tgt, otherTgt));
 
         bool side2 = (det3 ^ det4) < 0;
 
@@ -156,7 +156,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static bool IsPointOnSegmentSIMD(Vector128<long> p1, Vector128<long> p2, Vector128<long> p)
+    private static bool IsPointOnSegment(Vector128<long> p1, Vector128<long> p2, Vector128<long> p)
     {
         Vector128<long> min = Vector128.Min(p1, p2);
         Vector128<long> max = Vector128.Max(p1, p2);
@@ -168,7 +168,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool IsCollinearWithSIMD(Vector128<long> aSrc, Vector128<long> aTgt, Vector128<long> bSrc, Vector128<long> bTgt)
+    public static bool IsCollinearWith(Vector128<long> aSrc, Vector128<long> aTgt, Vector128<long> bSrc, Vector128<long> bTgt)
     {
         Vector128<long> edgeA = aTgt - aSrc;
         Vector128<long> edgeAShuffled = Vector128.Shuffle(edgeA, MaskYX);
@@ -186,7 +186,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static int GetOrientationSIMD(
+    public static int GetOrientation(
         Vector128<long> aSrc, Vector128<long> aTgt,
         Vector128<long> bSrc, Vector128<long> bTgt,
         out bool sameDirection)
@@ -204,7 +204,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool IntersectSIMD(
+    public static bool Intersect(
         Vector128<long> aSrc, Vector128<long> aTgt,
         Vector128<long> bSrc, Vector128<long> bTgt,
         out Fraction posA, out Fraction posB)
@@ -244,7 +244,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool MustFlipDelaunaySIMD(this Vector128<long> p, Vector128<long> a, Vector128<long> b, Vector128<long> c)
+    public static bool MustFlipDelaunay(this Vector128<long> p, Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
         Vector128<long> ca = a - c;
         Vector128<long> cb = b - c;
@@ -275,7 +275,7 @@ public static class VectorExtensions
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool PositionOfSIMD(this Vector128<long> p, Vector128<long> src, Vector128<long> tgt, out Fraction position)
+    public static bool PositionOf(this Vector128<long> p, Vector128<long> src, Vector128<long> tgt, out Fraction position)
     {
         if (p == src)
         {

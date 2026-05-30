@@ -39,7 +39,7 @@ public readonly struct Precision
     }
 
     /// <summary>
-    /// SIMD-Rundung für ganze Vektoren (z.B. beim Einlesen).
+    /// -Rundung für ganze Vektoren (z.B. beim Einlesen).
     /// </summary>
     public string FormatXYZ(Vector256<double> vector)
     {

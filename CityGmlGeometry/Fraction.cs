@@ -326,7 +326,7 @@ public readonly record struct Fraction
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public Vector128<double> PointAtSIMD(Vector128<long> src, Vector128<long> tgt)
+    public Vector128<double> PointAt(Vector128<long> src, Vector128<long> tgt)
     {
         // 1. Basisfälle (Schnelle Exits direkt über Register-Eigenschaften)
         if (Den == 0UL) return Vector128.Create(double.NaN);
