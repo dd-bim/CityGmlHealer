@@ -46,8 +46,8 @@ public sealed partial class Partition
     private readonly List<Face> _faceLevelListCache;
     private readonly List<Face> _faceNextLevelListCache;
     private readonly List<int> _faceTouchedIdsCache;
-    private readonly int[] _faceWindingCache;
-    private readonly int[] _faceNextWindingCache;
+    private int[] _faceWindingCache;
+    private int[] _faceNextWindingCache;
 
     private int _usedCorners = 0;
 
