@@ -31,6 +31,18 @@ internal class Program
                 return;
             }
 
+#if DEBUG
+            string? pp = Path.GetDirectoryName(Environment.ProcessPath);
+            foreach (var file in Directory.EnumerateFiles(pp ?? "", "*.obj"))
+            {
+                File.Delete(file);
+            }
+            foreach (var file in Directory.EnumerateFiles(pp ?? "", "*.svg"))
+            {
+                File.Delete(file);
+            }
+#endif
+
             var precision = new Precision(decimals, pointThreshold, planeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
 
@@ -91,6 +103,9 @@ internal class Program
                             {
                                 if (buildingPart.BuildingPartErrors == CityGmlElements.Errors.BuildingPartError.None)
                                 {
+#if DEBUG
+                                    buildingPart.WriteObj(null, "original");
+#endif
                                     // Try to heal valid building parts
                                     Console.Write($"    Healing BuildingPart: {buildingPart.PartGmlId ?? "unknown"}...");
 

@@ -1,3 +1,5 @@
+using CityGMLBuildingPartHealer.Topology2D;
+
 using CityGmlElements.Corrections;
 using CityGmlElements.Elements;
 using CityGmlElements.Errors;
@@ -276,12 +278,25 @@ without rowid;
         {
             // Construct the healed BuildingPart from current solid state
             var surfaces = new List<Surface>(SurfaceAttributes.Count + InvalidSurfaces.Count);
+            var points3d = CollectionsMarshal.AsSpan(Points);   
             surfaces.AddRange(InvalidSurfaces);
             var min = Vector256.Create(double.MaxValue);
             var max = Vector256.Create(double.MaxValue);
 
             for (int surfaceIndex = 0; surfaceIndex < SurfaceAttributes.Count; surfaceIndex++)
             {
+                if(SurfaceErrors[surfaceIndex] != SurfaceError.None)
+                {
+                    continue;
+                }
+
+
+                if (!SurfaceCheck.GetTriangles(SurfaceGmlIds[surfaceIndex], Precision, SurfacePlanes[surfaceIndex],
+                 SurfaceContours[surfaceIndex], points3d, out int[] triangles))
+                {
+                    return false;
+                }
+                SurfaceTriangleIndices[surfaceIndex] = triangles; 
                 if (!TryCreateHealedSurface(surfaceIndex, out var surface, ref min, ref max))
                 {
                     return false;
