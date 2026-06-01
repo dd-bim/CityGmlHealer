@@ -18,7 +18,7 @@ public sealed partial class Partition
     public SurfaceError GetPolygonFaces(out List<Face> polygonFaces, bool doUnion = false)
     {
         var windingNumbers = ClassifyFaces();
-#if false
+#if DEBUG
         WriteSvg("debug_winding.svg", windingNumbers);
 #endif
         var (neg, pos) = SplitByWindingNumber(windingNumbers);
@@ -109,7 +109,7 @@ public sealed partial class Partition
             return false;
         }
 
-        var visited = new BitSet128();
+        var visited = new BitSet();
 
         var queue = _faceQueueCache;
         queue.Clear();
@@ -171,7 +171,7 @@ public sealed partial class Partition
 
     private bool GetComponentRingsInternal(
         in Precision precision,
-        in BitSet128 boundarySubHalfEdges,
+        BitSet boundarySubHalfEdges,
         out List<int> ringOffsetsList,
         out List<int> ringSubVerticesList,
         out bool removedCollinear)
@@ -303,14 +303,14 @@ public sealed partial class Partition
 
     public bool GetComponentRings(
         in Precision precision,
-        in BitSet128 boundarySubHalfEdges,
-        out BitSet128 subVertices,
+        BitSet boundarySubHalfEdges,
+        out BitSet subVertices,
         out OrientedEdge[] boundaryEdges,
         out bool removedCollinear,
         out bool hasNewVertices)
     {
         hasNewVertices = false;
-        subVertices = new BitSet128();
+        subVertices = new BitSet();
         if (!GetComponentRingsInternal(precision, boundarySubHalfEdges,
             out var ringOffsets, out var ringPointIndices, out removedCollinear))
         {
@@ -340,9 +340,9 @@ public sealed partial class Partition
     }
 
 
-    public void GetFaceComponentBoundary(ReadOnlySpan<Face> faces, out BitSet128 boundarySubHalfEdges)
+    public void GetFaceComponentBoundary(ReadOnlySpan<Face> faces, out BitSet boundarySubHalfEdges)
     {
-        var faceSet = new BitSet128();
+        var faceSet = new BitSet();
         for (var i = 0; i < faces.Length; i++)
         {
             var face = faces[i];
@@ -350,7 +350,7 @@ public sealed partial class Partition
         }
 
         // Step 1: Collect boundary edges (subHalfEdges)
-        boundarySubHalfEdges = new BitSet128();
+        boundarySubHalfEdges = new BitSet();
 
         if (IsTriangulation)
         {
@@ -394,7 +394,7 @@ public sealed partial class Partition
         var components = new List<List<Face>>();
         // Wir arbeiten auf einer Kopie, da wir Bits "abgrasen"
         var queue = _faceQueueCache;
-        var remaining = new BitSet128();
+        var remaining = new BitSet();
         remaining.Clear();
         foreach (var face in allFaces) remaining.Add(face.Id);
 
@@ -469,8 +469,8 @@ public sealed partial class Partition
         }
         Array.Fill(nextWindingById, int.MinValue);
 
-        var finalizedFaces = new BitSet128();
-        var nextLevelFaces = new BitSet128();
+        var finalizedFaces = new BitSet();
+        var nextLevelFaces = new BitSet();
         var touchedNextLevel = _faceTouchedIdsCache;
         var currentLevel = _faceLevelListCache;
         var nextLevel = _faceNextLevelListCache;

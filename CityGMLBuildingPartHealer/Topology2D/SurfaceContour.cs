@@ -14,17 +14,17 @@ public sealed class SurfaceContour
     private static readonly SurfaceContour _empty = new();
     public static SurfaceContour Empty => _empty;
 
-    public BitSet128 PointIndices { get; private set; }
+    public BitSet PointIndices { get; private set; }
 
     public HashSet<OrientedEdge> Edges { get; private set; }
 
     public SurfaceContour()
     {
-        PointIndices = default;
+        PointIndices = new BitSet();
         Edges = [];
     }
 
-    public SurfaceContour(in BitSet128 pointIndices, HashSet<OrientedEdge> edges)
+    public SurfaceContour(BitSet pointIndices, HashSet<OrientedEdge> edges)
     {
         PointIndices = pointIndices;
         Edges = edges ?? throw new ArgumentNullException(nameof(edges));
@@ -32,7 +32,7 @@ public sealed class SurfaceContour
 
     public SurfaceContour(HashSet<OrientedEdge> edges)
     {
-        PointIndices = new BitSet128();
+        PointIndices = new BitSet();
         foreach (var edge in edges)
         {
             PointIndices.Add(edge.Source); // since all Edges should be closed, target is not neccessary
@@ -56,7 +56,7 @@ public sealed class SurfaceContour
             updatedEdges.Add(new OrientedEdge(newSource, newTarget));
         }
         Edges = updatedEdges;
-        var updatedPointIndices = new BitSet128();
+        var updatedPointIndices = new BitSet();
         foreach (int pIdx in PointIndices)
         {
             updatedPointIndices.Add(indexMapping[pIdx]);
@@ -81,7 +81,7 @@ public sealed class SurfaceContour
     public bool AddCollinearPoints(
         in Precision precision,
         ReadOnlySpan<Vector256<double>> points3d,
-        in BitSet128 candidateVertices)
+        BitSet candidateVertices)
     {
         bool added = false;
         foreach (var pi in candidateVertices)
@@ -135,7 +135,7 @@ public sealed class SurfaceContour
         ReadOnlySpan<Vector256<double>> points3d,
         HashSet<OrientedEdge> mergedEdges,
         HashSet<OrientedEdge> inputEdges,
-        in BitSet128 candidateVertices,
+        BitSet candidateVertices,
         List<double> edgeLengths, List<int> edgeIndices)
     {
         foreach (var edge in inputEdges)

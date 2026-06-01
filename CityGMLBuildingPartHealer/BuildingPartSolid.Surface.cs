@@ -64,7 +64,7 @@ public sealed partial class BuildingPartSolid
         return true;
     }
 
-    private bool TryRecalculateVertex(int vertex, in BitSet128 incidentSurfaces)
+    private bool TryRecalculateVertex(int vertex, BitSet incidentSurfaces)
     {
         Span<int> selectedSurfaceIndices = stackalloc int[3];
         if (incidentSurfaces.Count == 2)
@@ -89,7 +89,7 @@ public sealed partial class BuildingPartSolid
 
 
         var candidates = new List<PointPlaneCandidate>(incidentSurfaces.Count);
-        var keep = new BitSet128();
+        var keep = new BitSet();
         foreach (int surfaceIndex in incidentSurfaces)
         {
             candidates.Add(new PointPlaneCandidate(surfaceIndex, SurfacePlanes[surfaceIndex]));

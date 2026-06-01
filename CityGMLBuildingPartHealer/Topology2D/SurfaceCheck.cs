@@ -44,7 +44,7 @@ public static class SurfaceCheck
         }
 
         var contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-        var contourPointIndices = new BitSet128();
+        var contourPointIndices = new BitSet();
         outputPoints = new Vector128<double>[usedSubVertices.Count];
         var vertexMap = new int[subVertices.Length];
         int idx = 0;
@@ -123,7 +123,7 @@ public static class SurfaceCheck
         }
 
         var contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-        var contourPointIndices = new BitSet128();
+        var contourPointIndices = new BitSet();
         var vertexMap = new int[subVertices.Length];
         int offset = inputPoints3d.Length;
         var newPointsList = new List<Vector256<double>>(usedSubVertices.Count);
@@ -277,7 +277,7 @@ public static class SurfaceCheck
          ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
          out SubVertex[] subVertices,
          out OrientedEdge[] boundaryEdges,
-         out BitSet128 usedSubVertices,
+         out BitSet usedSubVertices,
          out SurfaceError surfaceErrors)
     {
         if (count == 0)

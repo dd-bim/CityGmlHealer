@@ -51,9 +51,9 @@ public sealed partial class BuildingPartSolid
     internal readonly List<IPlane> SurfacePlanes;
     internal readonly List<SurfaceContour> SurfaceContours;
     internal readonly List<int[]> SurfaceTriangleIndices;
-    internal readonly BitSet128 TriangleMeshSurfaces;
+    internal readonly BitSet TriangleMeshSurfaces;
 
-    internal List<BitSet128> PointSurfaces;
+    internal List<BitSet> PointSurfaces;
 
     public int SurfaceCount => SurfaceGmlIds.Count;
     public int VertexCount => Points.Count;
@@ -89,7 +89,7 @@ public sealed partial class BuildingPartSolid
 
         SurfaceContours = new List<SurfaceContour>(surfaceCapacity);
         SurfaceTriangleIndices = new List<int[]>(surfaceCapacity);
-        TriangleMeshSurfaces = new BitSet128();
+        TriangleMeshSurfaces = new BitSet();
 
         PointSurfaces = [];
     }
@@ -109,7 +109,7 @@ public sealed partial class BuildingPartSolid
 
         foreach (var surface in buildingPart.Surfaces)
         {
-#if false
+#if DEBUG
             int count = buildingPartSolid.Points.Count;
             Console.Write("Processing surface {0} of type {1} with {2} polygons and {3} points. ", surface.GmlId, surface.SurfaceType, surface.Polygons.Length, surface.PointCount);
 #endif
@@ -127,11 +127,11 @@ public sealed partial class BuildingPartSolid
                         validWallSurfaces++;
                         break;
                 }
-#if false
+#if DEBUG
                 Console.WriteLine("Added {0} points.", buildingPartSolid.Points.Count - count);
 #endif
             }
-#if false
+#if DEBUG
             else
             {
                 Console.WriteLine("failed to add.");
@@ -183,7 +183,7 @@ public sealed partial class BuildingPartSolid
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
             goto Failed;
         }
-#if false
+#if DEBUG
         buildingPartSolid.WriteObj(suffix: "healed");
 #endif
         return true;
@@ -229,9 +229,9 @@ public sealed partial class BuildingPartSolid
 
     private bool FindHolesAndOrientSurfaces()
     {
-        var grounds = new BitSet128();
-        var walls = new BitSet128();
-        var roofs = new BitSet128();
+        var grounds = new BitSet();
+        var walls = new BitSet();
+        var roofs = new BitSet();
         for (int i = 0; i < SurfaceTypes.Count; i++)
         {
             if (SurfaceErrors[i] != SurfaceError.None)
@@ -318,13 +318,17 @@ public sealed partial class BuildingPartSolid
             return false;
         }
         grounds.Remove(currentSurface);
-        var usedVertices = new BitSet128[VertexCount];
+        var usedVertices = new BitSet[VertexCount];
+        for (int i = 0; i < usedVertices.Length; i++)
+        {
+            usedVertices[i] = new BitSet();
+        }
 
         // First check all Walls, then the remaining grounds, and finally the roofs
         // Because: grounds are only connected to walls,
         // and walls are connected to both grounds and roofs,
         // but roofs are not connected to grounds directly. 
-        BitSet128[] surfaceSets = [walls, grounds, roofs];
+        BitSet[] surfaceSets = [walls, grounds, roofs];
         for (int i = 0; i < surfaceSets.Length; i++)
         {
             var surfaceSet = surfaceSets[i];
@@ -663,7 +667,7 @@ public sealed partial class BuildingPartSolid
                     continue;
                 }
 
-#if false
+#if DEBUG
                 Console.WriteLine("Merged surface {0} into surface {1} during adjustment.", SurfaceGmlIds[si], SurfaceGmlIds[sj]);
 #endif
                 break;

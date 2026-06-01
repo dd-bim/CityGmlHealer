@@ -100,7 +100,7 @@ public sealed partial class Partition
 
         // Cache starting position for next insertion
         _startEdge = ab.Face != Exterior ? ab : ab.Twin;
-        WriteSvg($"insert_{Vertices.Count}.svg", null);
+        //WriteSvg($"insert_{Vertices.Count}.svg", null);
         return vertex;
     }
 
@@ -273,9 +273,9 @@ public sealed partial class Partition
         // Step 1: Walk from source to target, collecting transversal edges and marking collinear edges
         if (!GetTransversalsAndConstrainCollinear(src, tgt, source, target, out bool skippedConstraint))
             return false;
-#if DEBUG
-        WriteSvg("debug_constraint_inner.svg", []);
-#endif
+//#if DEBUG
+//        WriteSvg("debug_constraint_inner.svg", []);
+//#endif
 
         // Step 2: Flip non-constrained transversal edges to clear the path
         if (_halfEdgeListCache.Count > 0 && !TryClearSegmentPath(src, tgt))

@@ -127,12 +127,45 @@ without rowid;
                 cmd.ExecuteNonQuery();
             }
 
+            // Initialisiere die SurfaceTypes-Tabelle mit den Enum-Werten
+            if (!InitializeSurfaceTypes(connection))
+            {
+                connection?.Dispose();
+                connection = null!;
+                return false;
+            }
+
             return true;
         }
         catch (Exception)
         {
             connection?.Dispose();
             connection = null!;
+            return false;
+        }
+    }
+
+    private static bool InitializeSurfaceTypes(SqliteConnection connection)
+    {
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "INSERT INTO SurfaceTypes (Id, Name) VALUES (@id, @name)";
+            var pId = cmd.Parameters.Add("@id", SqliteType.Integer);
+            var pName = cmd.Parameters.Add("@name", SqliteType.Text);
+
+            // Einfügen der SurfaceType Enum-Werte
+            foreach (var surfaceType in Enum.GetValues<SurfaceType>())
+            {
+                pId.Value = (int)surfaceType;
+                pName.Value = surfaceType.ToString();
+                cmd.ExecuteNonQuery();
+            }
+
+            return true;
+        }
+        catch (Exception)
+        {
             return false;
         }
     }
@@ -166,7 +199,7 @@ without rowid;
         }
     }
 
-    public static bool WriteToSqlite(SqliteConnection connection, Building building, out int buildingSqlId)
+    public static bool WriteToSqlite(SqliteConnection connection, int cityGmlFileSqlId, Building building, out int buildingSqlId)
     {
         buildingSqlId = -1;
 
@@ -181,7 +214,7 @@ without rowid;
             var pLog = cmd.Parameters.Add("@log", SqliteType.Text);
 
             pGml.Value = building.GmlId;
-            pFid.Value = -1;
+            pFid.Value = cityGmlFileSqlId;
             pAttr.Value = SerializeAttributes(building.Attributes);
             pV.Value = building.IsValid ? 1 : 0;
             pLog.Value = building.Log;
@@ -199,7 +232,7 @@ without rowid;
         }
     }
 
-    public static bool WriteToSqlite(BuildingPart buildingPart, SqliteConnection connection)
+    public static bool WriteToSqlite(SqliteConnection connection, int buildingSqlId, BuildingPart buildingPart)
     {
         try
         {
@@ -212,7 +245,7 @@ without rowid;
             var pLog = cmd.Parameters.Add("@log", SqliteType.Text);
 
             pPartGml.Value = (object?)buildingPart.PartGmlId ?? DBNull.Value;
-            pBuildingId.Value = -1;
+            pBuildingId.Value = buildingSqlId;
             pAttr.Value = SerializeAttributes(buildingPart.Attributes);
             pV.Value = buildingPart.BuildingPartErrors == BuildingPartError.None ? 1 : 0;
             pLog.Value = SerializeErrorCorrection(buildingPart.BuildingPartErrors);
