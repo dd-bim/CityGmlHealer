@@ -303,7 +303,14 @@ public static class SurfaceCheck
         for (int i = 0; i < mapping.Length; i++)
         {
             inputSubVertices[i] = partition.InsertPoint(uniquePoints[mapping[i]]).SubVertex;
+#if false
+            partition.WriteSvg($"initial_inner.svg", []);
+#endif
         }
+
+#if false
+        partition.WriteSvg($"initial.svg", []);
+#endif
 
         var constraintEdges = new List<OrientedEdge>();
         foreach (var edge in inputBoundaryEdges)
@@ -314,6 +321,9 @@ public static class SurfaceCheck
             {
                 constraintEdges.Add(edge);
             }
+#if false
+            partition.WriteSvg($"segment.svg", []);
+#endif
         }
 
         foreach (var edge in constraintEdges)
@@ -325,6 +335,9 @@ public static class SurfaceCheck
                 surfaceErrors = SurfaceError.InvalidTopology;
                 goto Failure;
             }
+#if false
+            partition.WriteSvg($"insertsegment.svg", []);
+#endif
         }
 
         surfaceErrors = partition.GetPolygonFaces(out var polygonFacesList, dounion);
@@ -368,7 +381,7 @@ public static class SurfaceCheck
                 min, max, newInputPoints, boundaryEdges, out subVertices, out boundaryEdges,
                 out usedSubVertices, out surfaceErrors);
         }
-#if false
+#if DEBUG
         var wn = partition.ClassifyFaces();
         partition.WriteSvg($"{surfaceId}_final", wn);
 #endif

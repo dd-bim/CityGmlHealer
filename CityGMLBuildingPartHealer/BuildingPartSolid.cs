@@ -169,6 +169,26 @@ public sealed partial class BuildingPartSolid
         if (!buildingPartSolid.FindHolesAndOrientSurfaces())
         {
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+#if DEBUG
+            var points3d = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
+            for (int s = 0; s < buildingPartSolid.SurfaceAttributes.Count; s++)
+            {
+                if (buildingPartSolid.SurfaceErrors[s] != SurfaceError.None)
+                {
+                    continue;
+                }
+                if (!SurfaceCheck.GetTriangles(buildingPartSolid.SurfaceGmlIds[s], precision,
+                    buildingPartSolid.SurfacePlanes[s],
+                 buildingPartSolid.SurfaceContours[s], points3d, out int[] triangles))
+                {
+                    return false;
+                }
+                buildingPartSolid.SurfaceTriangleIndices[s] = triangles;
+            }
+            buildingPartSolid.WriteObj(null, "failed");
+#endif
+
+
             goto Failed;
         }
 

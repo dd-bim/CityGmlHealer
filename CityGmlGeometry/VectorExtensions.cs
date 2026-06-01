@@ -246,32 +246,35 @@ public static class VectorExtensions
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool MustFlipDelaunay(this Vector128<long> p, Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
-        Vector128<long> ca = a - c;
-        Vector128<long> cb = b - c;
-        Vector128<long> pa = a - p;
-        Vector128<long> pb = b - p;
+        // 1. Relative Koordinaten berechnen
+        Vector128<long> ad = a - p;
+        Vector128<long> bd = b - p;
+        Vector128<long> cd = c - p;
 
-        Vector128<long> prodCos1 = ca * cb;
-        Vector128<long> prodCos2 = pa * pb;
+        // 2. Quadrate der Längen über SIMD vorbereiten
+        Vector128<long> sqA = ad * ad;
+        Vector128<long> sqB = bd * bd;
+        Vector128<long> sqC = cd * cd;
 
-        Int128 cos1 = (Int128)prodCos1.GetElement(0) + prodCos1.GetElement(1);
-        Int128 cos2 = (Int128)prodCos2.GetElement(0) + prodCos2.GetElement(1);
+        // Längen komponentenweise in Int128 überführen (Überlaufsicher)
+        Int128 lenA = (Int128)sqA.GetElement(0) + sqA.GetElement(1);
+        Int128 lenB = (Int128)sqB.GetElement(0) + sqB.GetElement(1);
+        Int128 lenC = (Int128)sqC.GetElement(0) + sqC.GetElement(1);
 
-        if ((cos1 ^ cos2) >= 0)
-        {
-            return cos1 <= 0;
-        }
+        // 3. Variablen extrahieren
+        long ax = ad.GetElement(0), ay = ad.GetElement(1);
+        long bx = bd.GetElement(0), by = bd.GetElement(1);
+        long cx = cd.GetElement(0), cy = cd.GetElement(1);
 
-        Vector128<long> cbShuffled = Vector128.Shuffle(cb, MaskYX);
-        Vector128<long> paShuffled = Vector128.Shuffle(pa, MaskYX);
+        // 4. KORREKTUR: Einzelne Faktoren VOR der Multiplikation in Int128 casten!
+        Int128 minorA = ((Int128)bx * cy) - ((Int128)by * cx);
+        Int128 minorB = ((Int128)ax * cy) - ((Int128)ay * cx);
+        Int128 minorC = ((Int128)ax * by) - ((Int128)ay * bx);
 
-        Vector128<long> prodSin1 = ca * cbShuffled;
-        Vector128<long> prodSin2 = pb * paShuffled;
+        // 5. Finale 3x3 Determinante berechnen (Komplett im Int128 Raum)
+        Int128 det = (lenA * minorA) - (lenB * minorB) + (lenC * minorC);
 
-        Int128 sin1 = (Int128)prodSin1.GetElement(0) - prodSin1.GetElement(1);
-        Int128 sin2 = (Int128)prodSin2.GetElement(0) - prodSin2.GetElement(1);
-
-        return ((sin1 * cos2) + (cos1 * sin2)) < 0;
+        return det > 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]

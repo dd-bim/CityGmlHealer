@@ -493,6 +493,9 @@ public sealed partial class Partition
             || abFace == Exterior || baFace == Exterior
             || sab.Twin != sba)
             return false;
+#if DEBUG
+        WriteSvg($"before_flip.svg", []);
+#endif
 
         // Extract quadrilateral topology
         var sbc = sab.Next;
@@ -553,6 +556,9 @@ public sealed partial class Partition
             _subHalfEdgeQueueCache.Enqueue(sad.Twin);
         if (_subHalfEdgeSetCache.Add(sdb.Twin))
             _subHalfEdgeQueueCache.Enqueue(sdb.Twin);
+#if DEBUG
+        WriteSvg($"after_flip.svg", []);
+#endif
 
         return true;
     }
