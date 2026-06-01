@@ -55,8 +55,8 @@ public struct Dictionary128Int
         return false;
     }
 
-    public readonly int Count => _keys.Count();
-    public readonly bool IsEmpty => _keys.IsEmpty();
+    public readonly int Count => _keys.Count;
+    public readonly bool IsEmpty => _keys.IsEmpty;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Clear()
@@ -163,8 +163,8 @@ public class Dictionary128<TValue> where TValue : class
     }
 
     // Hardware-beschleunigte Eigenschaften dank Ihres UInt128-BitSets
-    public int Count => _keys.Count();
-    public bool IsEmpty => _keys.IsEmpty();
+    public int Count => _keys.Count;
+    public bool IsEmpty => _keys.IsEmpty;
 
     /// <summary>
     /// Setzt das gesamte Dictionary in Rekordzeit zurück.
