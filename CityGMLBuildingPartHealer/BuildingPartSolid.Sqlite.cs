@@ -372,7 +372,7 @@ without rowid;
             SurfaceGmlIds[surfaceIndex],
             SurfaceAttributes[surfaceIndex],
             SurfaceErrors[surfaceIndex],
-            SurfaceCorrection.PolygonsChanged,
+            SurfaceCorrections[surfaceIndex] | SurfaceCorrection.PolygonsChanged,
             [.. polygons],
             -1,
             -1);

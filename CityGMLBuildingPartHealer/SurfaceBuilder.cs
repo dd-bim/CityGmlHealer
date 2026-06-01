@@ -161,6 +161,7 @@ public static class SurfaceBuilder
         buildingPartSolid.SurfaceGmlIds.Add(surface.GmlId);
         buildingPartSolid.SurfaceAttributes.Add(surface.Attributes);
         buildingPartSolid.SurfaceErrors.Add(SurfaceError.None);
+        buildingPartSolid.SurfaceCorrections.Add(surface.SurfaceCorrections);
         buildingPartSolid.SurfacePlanes.Add(plane);
         buildingPartSolid.SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
         return true;

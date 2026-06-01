@@ -1,5 +1,6 @@
 using CityGMLBuildingPartHealer.Topology2D;
 
+using CityGmlElements.Corrections;
 using CityGmlElements.Elements;
 using CityGmlElements.Errors;
 
@@ -9,6 +10,7 @@ using CityGmlGeometry.Plane;
 using Microsoft.Data.Sqlite;
 
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -48,6 +50,7 @@ public sealed partial class BuildingPartSolid
     internal readonly List<string> SurfaceGmlIds;
     internal readonly List<Dictionary<string, string>> SurfaceAttributes;
     internal readonly List<SurfaceError> SurfaceErrors;
+    internal readonly List<SurfaceCorrection> SurfaceCorrections;
     internal readonly List<IPlane> SurfacePlanes;
     internal readonly List<SurfaceContour> SurfaceContours;
     internal readonly List<int[]> SurfaceTriangleIndices;
@@ -85,6 +88,7 @@ public sealed partial class BuildingPartSolid
         SurfaceGmlIds = new List<string>(surfaceCapacity);
         SurfaceAttributes = new List<Dictionary<string, string>>(surfaceCapacity);
         SurfaceErrors = new List<SurfaceError>(surfaceCapacity);
+        SurfaceCorrections = new List<SurfaceCorrection>(surfaceCapacity);
         SurfacePlanes = new List<IPlane>(surfaceCapacity);
 
         SurfaceContours = new List<SurfaceContour>(surfaceCapacity);
@@ -403,6 +407,114 @@ public sealed partial class BuildingPartSolid
         }
 
         PointSurfaces.AddRange(usedVertices);
+
+        if(edges.Count == 0)
+        {
+            // All edges are connected, so the mesh is closed
+            return true;
+        }
+
+        // Schließe Ringe
+        if(!RingFinder.TryExtractSafeRings(edges, out var rings))
+        {
+            return false;
+        }
+
+        // Versuche Ringe den Surfaces zuzuordnen
+        for (int i = 0; i < rings.Count; i++)
+        {
+            List<(int Vertex, int SurfaceIndex)>? ring = rings[i];
+            var surfacesInRing = new BitSet(ring.Count);
+            foreach (var (_, surfaceIndex) in ring)
+            {
+                surfacesInRing.Add(surfaceIndex);
+            }
+
+            // Process each extracted ring
+            int minSurfaceIndex = -1;
+            double minSumSq = double.MaxValue;
+
+            foreach (int surfaceIndex in surfacesInRing)
+            {
+                double sum = 0;
+                var plane = SurfacePlanes[surfaceIndex];
+                foreach (var (pi, _) in ring)
+                {
+                    var dist = plane.DistanceToPoint(pointSpan[pi]);
+                    double distSq = dist * dist;
+                    if (distSq > Precision.PlaneThresholdSquared)
+                    {
+                        sum = double.MaxValue;
+                        break;
+                    }
+                    sum += distSq;
+                }
+                if (sum < minSumSq)
+                {
+                    minSumSq = sum;
+                    minSurfaceIndex = surfaceIndex;
+                }
+            }
+            if (minSurfaceIndex < 0)
+                continue;
+
+            int src = ring[^1].Vertex;
+            var contourEdges = SurfaceContours[minSurfaceIndex].Edges;
+            var contourPoints = SurfaceContours[minSurfaceIndex].PointIndices;
+            var newPoints = new BitSet();
+            foreach (var (tgt, surfaceIndex) in ring)
+            {
+                var edge = new OrientedEdge() { Source = src, Target = tgt };
+                if (contourEdges.Remove(edge))
+                {
+                    contourPoints.Remove(tgt);
+                    contourPoints.Remove(src);
+                }
+                else
+                {
+                    contourEdges.Add(edge.Flipped);
+                    newPoints.Add(src);
+                    newPoints.Add(tgt);
+                }
+                src = tgt;
+            }
+            contourPoints.UnionWith(newPoints);
+            rings.RemoveAt(i);
+            i--;
+        }
+
+        // Offene Ringe werden neues Surface
+        foreach (var ring in rings)
+        {
+            var newSurfaceId = NewSurfaceId();
+            SurfaceGmlIds.Add(newSurfaceId);
+            SurfaceTypes.Add(SurfaceType.Roof);
+            SurfaceAttributes.Add([]);
+            SurfaceErrors.Add(SurfaceError.None);
+            SurfaceCorrections.Add(SurfaceCorrection.NewSurface);
+            SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
+
+            int src = ring[^1].Vertex;
+            var contourPoints = new BitSet();
+            var contourEdges = new HashSet<OrientedEdge>(ring.Count);
+            var points = new List<Vector256<double>>(ring.Count);
+            foreach (var (tgt, surfaceIndex) in ring)
+            {
+                var edge = new OrientedEdge() { Source = tgt, Target = src };
+                contourEdges.Add(edge);
+                src = tgt;
+                if(contourPoints.Add(src))
+                    points.Add(pointSpan[src]);
+            }
+            var planePoints = CollectionsMarshal.AsSpan(points);
+            if (!IPlane.TryCreate(PlaneKind.General, Precision, planePoints, out var plane))
+            {
+                return false;
+            }
+            SurfacePlanes.Add(plane!);
+            var contour = new SurfaceContour(contourPoints, contourEdges);
+            SurfaceContours.Add(contour);
+        }
 
         return edges.Count == 0;
 
@@ -742,6 +854,13 @@ public sealed partial class BuildingPartSolid
         {
             span[i] = indexMapping[span[i]];
         }
+    }
+
+    private string NewSurfaceId()
+    {
+        var baseId = SurfaceGmlIds.Count > 0 ? SurfaceGmlIds[0] : $"Face_{BuildingGmlId}_";
+        int lastUnderscore = baseId.LastIndexOf('_');
+        return $"{baseId[..lastUnderscore]}_new_{SurfaceGmlIds.Count+1}";
     }
 
     public bool WriteObj(string? directoryPath = null, string? suffix = null)

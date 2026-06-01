@@ -169,7 +169,7 @@ public sealed partial class BuildingPartSolid
                     var currentPoint = Points[vertex];
                     if (!IPlane.ProjectToIntersectionLine(planeA, planeB, currentPoint,
                         out var adjusted, out double differenceSquared)
-                        || differenceSquared > Precision.PointThresholdSquared)
+                        || differenceSquared > 2 * Precision.PointThresholdSquared)
                     {
                         return false;
                     }
@@ -190,7 +190,7 @@ public sealed partial class BuildingPartSolid
                     var currentPoint = Points[vertex];
                     if (!IPlane.IntersectThreePlanes(planeA, planeB, planeC, currentPoint,
                         out var adjusted, out double differenceSquared)
-                        || differenceSquared > Precision.PointThresholdSquared)
+                        || differenceSquared > 3 * Precision.PointThresholdSquared)
                     {
                         return false;
                     }

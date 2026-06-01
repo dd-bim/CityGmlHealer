@@ -18,4 +18,5 @@ public enum SurfaceCorrection
     HasTouchingPoint = 1 << 11,
     SelfintersectionHealed = 1 << 12,
     GeometryChanged = 1 << 13,
+    NewSurface = 1 << 14,
 }
