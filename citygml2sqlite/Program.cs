@@ -180,22 +180,22 @@ internal class Program
             var arg = args[i];
             if (arg.StartsWith("--decimals=", StringComparison.OrdinalIgnoreCase))
             {
-                if (!int.TryParse(arg.Substring(11), out decimals))
+                if (!int.TryParse(arg.AsSpan(11), out decimals))
                     decimals = 3;
             }
             else if (arg.StartsWith("--point-threshold=", StringComparison.OrdinalIgnoreCase))
             {
-                if (!double.TryParse(arg.Substring(18), CultureInfo.InvariantCulture, out pointThreshold))
+                if (!double.TryParse(arg.AsSpan(18), CultureInfo.InvariantCulture, out pointThreshold))
                     pointThreshold = 0.001;
             }
             else if (arg.StartsWith("--plane-threshold=", StringComparison.OrdinalIgnoreCase))
             {
-                if (!double.TryParse(arg.Substring(18), CultureInfo.InvariantCulture, out planeThreshold))
+                if (!double.TryParse(arg.AsSpan(18), CultureInfo.InvariantCulture, out planeThreshold))
                     planeThreshold = 0.001;
             }
             else if (arg.StartsWith("--functions=", StringComparison.OrdinalIgnoreCase))
             {
-                var functionsStr = arg.Substring(12);
+                var functionsStr = arg[12..];
                 buildingFunctions = functionsStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             }
         }

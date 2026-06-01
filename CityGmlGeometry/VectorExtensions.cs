@@ -251,31 +251,28 @@ public static class VectorExtensions
         Vector128<long> bd = b - p;
         Vector128<long> cd = c - p;
 
-        // 2. Quadrate der Längen über SIMD vorbereiten
-        Vector128<long> sqA = ad * ad;
-        Vector128<long> sqB = bd * bd;
-        Vector128<long> sqC = cd * cd;
-
         // Längen komponentenweise in Int128 überführen (Überlaufsicher)
-        Int128 lenA = (Int128)sqA.GetElement(0) + sqA.GetElement(1);
-        Int128 lenB = (Int128)sqB.GetElement(0) + sqB.GetElement(1);
-        Int128 lenC = (Int128)sqC.GetElement(0) + sqC.GetElement(1);
+        Int128 lenA = (Int128)Vector128.Dot(ad, ad);
+        Int128 lenB = (Int128)Vector128.Dot(bd, bd);
+        Int128 lenC = (Int128)Vector128.Dot(cd, cd);
 
-        // 3. Variablen extrahieren
-        long ax = ad.GetElement(0), ay = ad.GetElement(1);
-        long bx = bd.GetElement(0), by = bd.GetElement(1);
-        long cx = cd.GetElement(0), cy = cd.GetElement(1);
+        var cdShuffled = Vector128.Shuffle(cd, MaskYX);
+        var bdShuffled = Vector128.Shuffle(bd, MaskYX);
 
-        // 4. KORREKTUR: Einzelne Faktoren VOR der Multiplikation in Int128 casten!
-        Int128 minorA = ((Int128)bx * cy) - ((Int128)by * cx);
-        Int128 minorB = ((Int128)ax * cy) - ((Int128)ay * cx);
-        Int128 minorC = ((Int128)ax * by) - ((Int128)ay * bx);
+        var prodac = ad * cdShuffled;
+        var prodbc = bd * cdShuffled;
+        var prodab = ad * bdShuffled;
+
+        Int128 minorA = (Int128)prodbc[0] - prodbc[1];
+        Int128 minorB = (Int128)prodac[0] - prodac[1];
+        Int128 minorC = (Int128)prodab[0] - prodab[1];
 
         // 5. Finale 3x3 Determinante berechnen (Komplett im Int128 Raum)
         Int128 det = (lenA * minorA) - (lenB * minorB) + (lenC * minorC);
 
         return det > 0;
     }
+
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool PositionOf(this Vector128<long> p, Vector128<long> src, Vector128<long> tgt, out Fraction position)
