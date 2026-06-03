@@ -21,14 +21,10 @@ public sealed partial class Partition
     {
         if (!IsTriangulation) throw new ArgumentException("Partition must be in triangulation mode to insert points.");
 
-        // Check if coordinate already exists
-        if (ExistsOrNew(coordinate, out Vertex vertex))
-        {
-            return vertex;
-        }
+        var vertex = CreateVertex(coordinate);
 
         // Start coordinate location walk from cached position
-        var ab = _startSubHalfEdgeId;
+        var ab = SubHalfEdges[_startSubHalfEdgeId];
         int abSign = SideSign(ab, coordinate);
 
         // Ensure we start from a half-edge with the coordinate on the left
@@ -43,9 +39,31 @@ public sealed partial class Partition
         {
             searching = false;
 
-            // Avoid exterior faces when on boundary
-            if (abSign == 0 && ab.Face == Exterior)
-                ab = ab.Twin;
+            
+            if (ab.Face == Exterior)
+            {
+                if(abSign == 0)
+                {
+                    // Avoid exterior faces when on boundary
+                    ab = ab.Twin;
+                }
+                else if (abSign == 1)
+                {
+                    // Point outside triangulation - extend triangle from edge
+                    ExtendTriangle(ab, vertex);
+                    var curr = ab.Next.Twin;
+                    while(CloseIfConcave(curr, out var ac))
+                    {
+                        curr = ac;
+                    }
+                    curr = ab.Prev.Twin.Prev;
+                    while (CloseIfConcave(curr, out var ac))
+                    {
+                        curr = ac.Prev;
+                    }
+                    break;
+                }
+            }
 
             var bc = ab.Next;
             var ca = bc.Next;
@@ -101,10 +119,83 @@ public sealed partial class Partition
         }
 
         // Cache starting position for next insertion
-        _startSubHalfEdgeId = ab.Face != Exterior ? ab : ab.Twin;
-        //WriteSvg($"insert_{Vertices.Count}.svg", null);
+        _startSubHalfEdgeId = ab.Face != Exterior ? ab.Id : ab.Twin.Id;
+#if DEBUG
+        WriteSvg($"insert_{Vertices.Count}.svg", []);
+#endif
         return vertex;
     }
+
+    private void ExtendTriangle(SubHalfEdge ab, Vertex v)
+    {
+        var ba = ab.Twin;
+        var abNext = ab.Next;
+        var abPrev = ab.Prev;
+        var a = ab.Origin.Vertex!;
+        var b = ab.Destination.Vertex!;
+
+        var bv = CreateHalfEdge(b, v).FirstSub;
+        var va = CreateHalfEdge(v, a).FirstSub;
+        CreateFace(ab, bv, va);
+        var av = va.Twin;
+        var vb = bv.Twin;
+        if(Exterior.Anchor == ab)
+        {
+            Exterior.Anchor = abPrev;
+        }
+        abPrev.Next = av;
+        av.Prev = abPrev;
+        av.Next = vb;
+        vb.Prev = av;
+        vb.Next = abNext;
+        abNext.Prev = vb;
+        av.Face = Exterior;
+        vb.Face = Exterior;
+
+        _subHalfEdgeQueueCache.Clear();
+        _subHalfEdgeSetCache.Clear();
+        _subHalfEdgeSetCache.Add(ba);
+        _subHalfEdgeQueueCache.Enqueue(ba);
+        EnforceDelaunay();
+    }
+
+    private bool CloseIfConcave(SubHalfEdge ab, out SubHalfEdge ac)
+    {
+        var bc = ab.Next;
+        var abPrev = ab.Prev;
+        var bcNext = bc.Next;
+        var a = ab.Origin.Vertex!;
+        var b = ab.Destination.Vertex!;
+        var c = bc.Destination.Vertex!;
+        if (!IsCCW(a.Coordinate, b.Coordinate, c.Coordinate))
+        {
+            ac = ab;
+            return false;
+        }
+        var ba = ab.Twin;
+        var cb = bc.Twin;
+        var ca = CreateHalfEdge(c, a).FirstSub;
+        ac = ca.Twin;
+        CreateFace(ab, bc, ca);
+        if(Exterior.Anchor == ab || Exterior.Anchor == bc)
+        {
+            Exterior.Anchor = ac;
+        }
+        abPrev.Next = ac;
+        ac.Prev = abPrev;
+        ac.Next = bcNext;
+        bcNext.Prev = ac;
+        ac.Face = Exterior;
+        _subHalfEdgeQueueCache.Clear();
+        _subHalfEdgeSetCache.Clear();
+        _subHalfEdgeSetCache.Add(ba);
+        _subHalfEdgeQueueCache.Enqueue(ba);
+        _subHalfEdgeSetCache.Add(cb);
+        _subHalfEdgeQueueCache.Enqueue(cb);
+        EnforceDelaunay();
+        return true;
+    }
+
 
     /// <summary>
     /// Splits an edge by inserting a vertex, creating new triangles on both sides (or one side if on boundary).

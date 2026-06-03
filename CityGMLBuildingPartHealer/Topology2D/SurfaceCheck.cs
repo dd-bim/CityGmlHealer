@@ -40,14 +40,14 @@ public static class SurfaceCheck
 
         if (!Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
             out var scaleToInteger, out var scaleToDouble,
-            out double deduplicationTolerance, out var maxIntegerCoords))
+            out double deduplicationTolerance))
         {
             surfaceErrors = SurfaceError.InvalidTopology;
             goto Failure;
         }
 
         if (!TryInner(surfaceId, 5, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
-         maxIntegerCoords, min, max, inputPoints, inputBoundaryEdges, out var subVertices,
+         min, max, inputPoints, inputBoundaryEdges, out var subVertices,
          out OrientedEdge[] boundaryEdges, out var usedSubVertices, out surfaceErrors))
         {
             goto Failure;
@@ -115,7 +115,7 @@ public static class SurfaceCheck
 
         if (!Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
             out var scaleToInteger, out var scaleToDouble,
-            out double deduplicationTolerance, out var maxIntegerCoords))
+            out double deduplicationTolerance))
         {
             goto Failure;
         }
@@ -128,7 +128,7 @@ public static class SurfaceCheck
         }
 
         if (!TryInner(surfaceId, 5, true, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
-             maxIntegerCoords, min, max, points2d, edges, out var subVertices,
+             min, max, points2d, edges, out var subVertices,
              out OrientedEdge[] boundaryEdges, out var usedSubVertices,
              out _))
         {
@@ -219,34 +219,25 @@ public static class SurfaceCheck
             max = Vector128.Max(max, p);
         }
 
-        if (!Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
-            out var scaleToInteger, out var scaleToDouble,
-            out double deduplicationTolerance, out var maxIntegerCoords))
+        if (!Partition.TryCreate(precision, points2d,min, max,
+            out double deduplicationTolerance, out var partition, out var mapping) || partition is null)
         {
             goto Failure;
         }
 
-        // deduplicate points and average their positions, to avoid issues with coincident points
-        var uniquePoints = Partition.DeduplicateAndAverage(points2d, min, scaleToInteger,
-            deduplicationTolerance, out int[] mapping);
-
-        var partition = new Partition(uniquePoints.Length, min, max, scaleToInteger, scaleToDouble, maxIntegerCoords);
-
         var inputSubVertices = new SubVertex[points2d.Length];
-        var vertexMap = new Dictionary<int, int>(uniquePoints.Length + 4);
+        var vertexMap = new int[partition.Vertices.Count];
         //var partition = new Partition(inputPoints.Length, min, max);
-        for (int i = 0; i < mapping.Length; i++)
+        for (int i = mapping.Length - 1; i >= 0; i--)
         {
-            var v = partition.InsertPoint(uniquePoints[mapping[i]]).SubVertex;
-            inputSubVertices[i] = v;
-            vertexMap[v.Id] = point2dto3dMapping[mapping[i]];
+            vertexMap[mapping[i]] = point2dto3dMapping[i];
         }
 
         foreach (var edge in surfaceContour.Edges)
         {
             if (!partition.TryConstraintSegment(
-                inputSubVertices[point3dto2dMapping[edge.Source]].Vertex!,
-                inputSubVertices[point3dto2dMapping[edge.Target]].Vertex!))
+                partition.Vertices[mapping[point3dto2dMapping[edge.Source]]],
+                partition.Vertices[mapping[point3dto2dMapping[edge.Target]]]))
             {
 #if false
                 partition.WriteSvg("debug_constraint.svg", []);
@@ -286,7 +277,6 @@ public static class SurfaceCheck
          Vector128<double> scaleToInteger,
          Vector128<double> scaleToDouble,
          double deduplicationTolerance,
-         Vector128<long> maxIntegerCoords,
          Vector128<double> min,
          Vector128<double> max,
          ReadOnlySpan<Vector128<double>> inputPoints,
@@ -308,32 +298,19 @@ public static class SurfaceCheck
         }
         surfaceErrors = SurfaceError.None;
 
-        // deduplicate points and average their positions, to avoid issues with coincident points
-        var uniquePoints = Partition.DeduplicateAndAverage(inputPoints, min, scaleToInteger,
-            deduplicationTolerance, out int[] mapping);
-
-        var partition = new Partition(uniquePoints.Length, min, max, scaleToInteger, scaleToDouble, maxIntegerCoords);
-
-        var inputSubVertices = new SubVertex[inputPoints.Length];
-        //var partition = new Partition(inputPoints.Length, min, max);
-        for (int i = 0; i < mapping.Length; i++)
+        if(!Partition.TryCreate(inputPoints, min, max, scaleToInteger, scaleToDouble, deduplicationTolerance,
+            out var partition, out var mapping) || partition is null)
         {
-            inputSubVertices[i] = partition.InsertPoint(uniquePoints[mapping[i]]).SubVertex;
-#if false
-            partition.WriteSvg($"initial_inner.svg", []);
-#endif
+            surfaceErrors = SurfaceError.InvalidTopology;
+            goto Failure;
         }
-
-#if false
-        partition.WriteSvg($"initial.svg", []);
-#endif
 
         var constraintEdges = new List<OrientedEdge>();
         foreach (var edge in inputBoundaryEdges)
         {
             if (!partition.TryConstraintSegment(
-                inputSubVertices[edge.Source].Vertex!,
-                inputSubVertices[edge.Target].Vertex!))
+                partition.Vertices[mapping[edge.Source]],
+                partition.Vertices[mapping[edge.Target]]))
             {
                 constraintEdges.Add(edge);
             }
@@ -345,8 +322,8 @@ public static class SurfaceCheck
         foreach (var edge in constraintEdges)
         {
             if (!partition.InsertConstraintSegment(
-                inputSubVertices[edge.Source].Vertex!,
-                inputSubVertices[edge.Target].Vertex!))
+                partition.Vertices[mapping[edge.Source]],
+                partition.Vertices[mapping[edge.Target]]))
             {
                 surfaceErrors = SurfaceError.InvalidTopology;
                 goto Failure;
@@ -390,7 +367,7 @@ public static class SurfaceCheck
                 var edge = boundaryEdges[i];
                 boundaryEdges[i] = new OrientedEdge(newMapping[edge.Source], newMapping[edge.Target]);
             }
-            return TryInner(surfaceId, --count, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance, maxIntegerCoords,
+            return TryInner(surfaceId, --count, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
                 min, max, newInputPoints, boundaryEdges, out subVertices, out boundaryEdges,
                 out usedSubVertices, out surfaceErrors);
         }

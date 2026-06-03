@@ -511,7 +511,7 @@ without rowid;
             : $"Poly_{surfaceGmlId}_{polygonIndex}";
     }
 
-    private bool WriteSurfaceToSqlite(Surface surface, int buildingPartSqlId, SqliteConnection connection)
+    private static bool WriteSurfaceToSqlite(Surface surface, int buildingPartSqlId, SqliteConnection connection)
     {
         try
         {
@@ -552,7 +552,7 @@ without rowid;
         }
     }
 
-    private bool WritePolygonToSqlite(Polygon polygon, int surfaceSqlId, SqliteConnection connection)
+    private static bool WritePolygonToSqlite(Polygon polygon, int surfaceSqlId, SqliteConnection connection)
     {
         try
         {

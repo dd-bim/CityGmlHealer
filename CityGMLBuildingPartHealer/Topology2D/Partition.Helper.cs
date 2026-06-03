@@ -21,8 +21,7 @@ public sealed partial class Partition
         double tolerance,
         out Vector128<double> scaleToInteger,
         out Vector128<double> scaleToDouble,
-        out double deduplicationTolerance,
-        out Vector128<long> maxIntegerCoords)
+        out double deduplicationTolerance)
     {
         // 1. Die echte Ausdehnung (Breite und Höhe) im Raum parallel berechnen
         Vector128<double> size = max - min;
@@ -49,7 +48,6 @@ public sealed partial class Partition
                 scaleToInteger = Vector128<double>.Zero;
                 scaleToDouble = Vector128<double>.Zero;
                 deduplicationTolerance = 0.0;
-                maxIntegerCoords = Vector128<long>.Zero;
                 return false; // Polygon ist schlicht zu riesig für diesen Zahlenraum
             }
         }
@@ -58,30 +56,29 @@ public sealed partial class Partition
         scaleToInteger = Vector128.Create(targetScale);
         scaleToDouble = Vector128.Create(1.0 / targetScale);
 
-        // Die Toleranz umgerechnet in Gittereinheiten für deine "DeduplicateAndAverage"-Methode
+        // Die Toleranz umgerechnet in Gittereinheiten für deine "DeduplicateAndAverageAndSortFirstFace"-Methode
         deduplicationTolerance = tolerance * targetScale;
-
-        // 5. Maximale Ganzzahlen-Koordinaten berechnen, die real auftreten werden
-        // Wir skalieren die tatsächliche maximale Ausdehnung und runden sie mathematisch korrekt
-        Vector128<double> scaledMax = size * scaleToInteger;
-        Vector128<double> roundedMax = Vector128.Ceiling(scaledMax);
-        maxIntegerCoords = Vector128.ConvertToInt64(roundedMax);
 
         return true;
     }
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static Vector128<long>[] DeduplicateAndAverage(
+    internal static bool DeduplicateAndAverageAndSortFirstFace(
         ReadOnlySpan<Vector128<double>> inputPoints,
         Vector128<double> min,
         Vector128<double> scaleToInteger,
         double deduplicationTolerance,
+        out Vector128<long>[] finalVertices,
         out int[] mapping)
     {
         int vertexCount = inputPoints.Length;
         mapping = new int[vertexCount];
-        if (vertexCount == 0) return [];
+        if (vertexCount < 3)
+        {
+            finalVertices = [];
+            return false;
+        }
 
         // 1. Alle Punkte mithilfe der vorbereiteten Werte in das feine Integer-Gitter konvertieren
         // Nutzt deine optimierte ToIntegerGrid-Logik parallel im Register
@@ -148,7 +145,7 @@ public sealed partial class Partition
         }
 
         // 5. Die gemittelten finalen Integer-Punkte berechnen
-        var finalVertices = new Vector128<long>[uniqueCount];
+        finalVertices = new Vector128<long>[uniqueCount];
         for (int i = 0; i < uniqueCount; i++)
         {
             // Ganzzahl-Mittelung (Schwerpunktbildung im Grid)
@@ -163,7 +160,63 @@ public sealed partial class Partition
         ArrayPool<Vector128<long>>.Shared.Return(sums);
         ArrayPool<int>.Shared.Return(counts);
 
-        return finalVertices;
+        // ==========================================
+        // ERWEITERUNG: Erstes Face stabil aufbauen
+        // ==========================================
+        if (uniqueCount < 3)
+        {
+            // Sonderfall: Nicht genug eindeutige Punkte für ein Dreieck
+            return false;
+        }
+
+        // 6. Suchen des ersten nicht-kollinearen dritten Punktes
+        int nonCollinearIdx = -1;
+        int detSign = -1;
+        var p0 = finalVertices[0];
+        var p1 = finalVertices[1];
+
+        for (int i = 2; i < uniqueCount; i++)
+        {
+            if ((detSign = DeterminantSign(p0, p1, finalVertices[i])) != 0)
+            {
+                nonCollinearIdx = i;
+                break;
+            }
+        }
+
+        // Falls alle Punkte im Polygon kollinear sind (Sonderfall/Fehlerhafte Geometrie)
+        if (nonCollinearIdx == -1)
+        {
+            return false;
+        }
+
+        // 7. Array-Plätze tauschen (Index 2 mit dem gefundenen nonCollinearIdx)
+        if (nonCollinearIdx != 2)
+        {
+            (finalVertices[nonCollinearIdx], finalVertices[2]) = (finalVertices[2], finalVertices[nonCollinearIdx]);
+
+            // Mapping-Array aktualisieren: Jede 2 wird zu nonCollinearIdx und umgekehrt
+            for (int i = 0; i < vertexCount; i++)
+            {
+                if (mapping[i] == 2) mapping[i] = nonCollinearIdx;
+                else if (mapping[i] == nonCollinearIdx) mapping[i] = 2;
+            }
+        }
+
+        // 8. Orientierung prüfen: Wenn negativ (Uhrzeigersinn), dann Index 0 und 1 tauschen
+        if (detSign < 0)
+        {
+            (finalVertices[1], finalVertices[0]) = (finalVertices[0], finalVertices[1]);
+
+            // Mapping-Array aktualisieren: Jede 0 wird zu 1 und jede 1 zu 0
+            for (int i = 0; i < vertexCount; i++)
+            {
+                if (mapping[i] == 0) mapping[i] = 1;
+                else if (mapping[i] == 1) mapping[i] = 0;
+            }
+        }
+
+        return true;
     }
 
     private static int FindRoot(int[] parents, int i)

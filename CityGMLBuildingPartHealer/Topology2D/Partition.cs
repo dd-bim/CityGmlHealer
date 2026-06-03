@@ -30,7 +30,7 @@ public sealed partial class Partition
     public readonly Vector128<double> MinVector;
     public readonly Vector128<double> MaxVector;
 
-    public readonly Dictionary<Vector128<long>, Vertex> VertexLookup;
+    //public readonly Dictionary<Vector128<long>, Vertex> VertexLookup;
     public List<Vertex> Vertices;
     public List<SubVertex> SubVertices;
     public List<HalfEdge> HalfEdges;
@@ -53,113 +53,13 @@ public sealed partial class Partition
     private int[] _faceWindingCache;
     private int[] _faceNextWindingCache;
 
-    private int _usedCorners = 0;
+    //private int _usedCorners = 0;
 
     public bool IsTriangulation { get; private set; }
 
     #endregion
 
     #region Construction
-
-    /// <summary>
-    /// Initializes aId new partition builder with aId rectangular bounding box.
-    /// Creates four corner vertices and two initial triangles dividing the rectangle.
-    /// </summary>
-    /// <remarks>
-    /// Initial topology with right-handed Cartesian coordinates (y-axis points upward):
-    /// <code>
-    ///   tl(0,RangeY)----------tr(RangeX,RangeY)
-    ///               |       /|
-    ///               |  2   / |
-    ///               |     /  |
-    ///               |    /   |
-    ///               |   /    |  Face 0 (Exterior) surrounds 
-    ///               |  /  1  |  the rectangle clockwise
-    ///               | /      |
-    ///        bl(0,0)----------br(RangeX,0)
-    /// </code>
-    /// Face 1 (interior): bl?tr?tl (counter-clockwise)
-    /// Face 2 (interior): tr?bl?br (counter-clockwise)
-    /// Shared diagonal edge: bl?tr (HalfEdges 8?9)
-    /// </remarks>
-    internal Partition(int pointCount, 
-        Vector128<double> min, 
-        Vector128<double> max,
-        Vector128<double> scaleToInteger,
-        Vector128<double> scaleToDouble,
-        Vector128<long> maxIntegerCoords)
-    {
-        ScaleToDoubleVector = scaleToDouble;
-        ScaleToIntegerVector = scaleToInteger;
-        MinVector = min;
-        MaxVector = max;
-
-
-        const int h = 4; // hull edges, and also corner vertices for bounding box
-        int vCapacity = pointCount + h;         // Points + 4 corner vertices for bounding box
-        int hCapacity = (vCapacity * 6) - 14;   // 6 * V - 6 - 2 * h (h = 4 hull edges)
-        int fCapacity = (2 * vCapacity) - 1 - h;// 2 * V - 1 - h (h = 4 hull edges, 1 exterior fId)         
-
-        VertexLookup = new Dictionary<Vector128<long>, Vertex>(vCapacity);
-        Vertices = new List<Vertex>(vCapacity);
-        SubVertices = new List<SubVertex>(vCapacity);
-        HalfEdges = new List<HalfEdge>(hCapacity);
-        SubHalfEdges = new List<SubHalfEdge>(hCapacity);
-        Faces = new List<Face>(fCapacity);
-        _halfEdgeListCache = new List<HalfEdge>(16);
-        _halfEdgeQueueCache = new Queue<HalfEdge>(16);
-        _halfEdgeSetCache = new HashSet<HalfEdge>(16);
-        _subHalfEdgeQueueCache = new Queue<SubHalfEdge>(16);
-        _subHalfEdgeSetCache = new HashSet<SubHalfEdge>(16);
-        _subsegmentCache = new List<(SubHalfEdge a, Fraction bPos, SubHalfEdge b)>(16);
-        _faceQueueCache = new Queue<Face>(16);
-        _faceSetCache = new HashSet<Face>(16);
-        _faceLevelListCache = new List<Face>(16);
-        _faceNextLevelListCache = new List<Face>(16);
-        _faceTouchedIdsCache = new List<int>(16);
-        _faceWindingCache = new int[fCapacity];
-        _faceNextWindingCache = new int[fCapacity];
-
-        // Create bounding box corner vertices (right-handed Cartesian: y-axis points upward)
-        var v0 = CreateVertex(Vector128.Create(0, 0));                                             // bl = bottom-left
-        var v1 = CreateVertex(maxIntegerCoords.WithElement(1, 0)); // br = bottom-right
-        var v2 = CreateVertex(maxIntegerCoords);   // tr = top-right
-        var v3 = CreateVertex(maxIntegerCoords.WithElement(0, 0)); // tl = top-left
-        // SubVertices correspond 1:1 to VertexSums at initialization
-
-        // --- Face 0 (Exterior: v0 -> v3 -> v2 -> v1 -> v0) CW ---
-        // --- Face 1 (Unten-Rechts: v0 -> v1 -> v2) CCW ---
-        // --- Face 2 (Oben-Links: v0 -> v2 -> v3) CCW ---
-
-        var h0 = CreateHalfEdge(v0, v1);
-        var h1 = h0.Twin;
-        var h2 = CreateHalfEdge(v1, v2);
-        var h3 = h2.Twin;
-        var h4 = CreateHalfEdge(v2, v3);
-        var h5 = h4.Twin;
-        var h6 = CreateHalfEdge(v3, v0);
-        var h7 = h6.Twin;
-        var h8 = CreateHalfEdge(v0, v2);
-        var h9 = h8.Twin;
-        var sh0 = h0.FirstSub;
-        var sh1 = h1.FirstSub;
-        var sh2 = h2.FirstSub;
-        var sh3 = h3.FirstSub;
-        var sh4 = h4.FirstSub;
-        var sh5 = h5.FirstSub;
-        var sh6 = h6.FirstSub;
-        var sh7 = h7.FirstSub;
-        var sh8 = h8.FirstSub;
-        var sh9 = h9.FirstSub;
-
-        Exterior = CreateFace(sh1, sh7, sh5, sh3);
-        CreateFace(sh9, sh0, sh2);
-        CreateFace(sh8, sh4, sh6);
-
-        _startSubHalfEdgeId = sh8.Id;
-
-        IsTriangulation = true;
-    }
 
     private Partition(int pointCount,
         Vector128<double> min,
@@ -177,7 +77,7 @@ public sealed partial class Partition
         int hCapacity = (vCapacity * 6) - 6;   // 6 * V - 6
         int fCapacity = (2 * vCapacity) - 1;// 2 * V - 1 (1 exterior fId)         
 
-        VertexLookup = new Dictionary<Vector128<long>, Vertex>(vCapacity);
+        //VertexLookup = new Dictionary<Vector128<long>, Vertex>(vCapacity);
         Vertices = new List<Vertex>(vCapacity);
         SubVertices = new List<SubVertex>(vCapacity);
         HalfEdges = new List<HalfEdge>(hCapacity);
@@ -215,13 +115,13 @@ public sealed partial class Partition
     {
         if (!TryDetermineGridScale(min, max, precision.PointThreshold,
             out var scaleToInteger, out var scaleToDouble,
-            out deduplicationTolerance, out var maxIntegerCoords))
+            out deduplicationTolerance))
         {
             partition = null;
             mapping = [];
             return false;
         }
-        return TryCreate(points, min, max, scaleToInteger, scaleToDouble, maxIntegerCoords, deduplicationTolerance, out partition, out mapping);
+        return TryCreate(points, min, max, scaleToInteger, scaleToDouble, deduplicationTolerance, out partition, out mapping);
     }
 
     internal static bool TryCreate(ReadOnlySpan<Vector128<double>> points, 
@@ -229,7 +129,6 @@ public sealed partial class Partition
         Vector128<double> max, 
         Vector128<double> scaleToInteger,
         Vector128<double> scaleToDouble,
-        Vector128<long> maxIntegerCoords,
         double deduplicationTolerance,
         out Partition? partition,
         out int[] mapping)
@@ -241,15 +140,28 @@ public sealed partial class Partition
             return false;
         }
         // deduplicate points and average their positions, to avoid issues with coincident points
-        var uniquePoints = DeduplicateAndAverage(points, min, scaleToInteger, deduplicationTolerance, out mapping);
-        if (uniquePoints.Length < 3)
+        if (!DeduplicateAndAverageAndSortFirstFace(points, min, scaleToInteger, deduplicationTolerance, out var uniquePoints, out mapping))
         {
             partition = null;
             mapping = [];
             return false;
         }
 
+        // Create partition and initial triangle from the first three unique points
         partition = new Partition(uniquePoints.Length, min, max, scaleToInteger, scaleToDouble);
+        var va = partition.CreateVertex(uniquePoints[0]);
+        var vb = partition.CreateVertex(uniquePoints[1]);
+        var vc = partition.CreateVertex(uniquePoints[2]);
+        var ab = partition.CreateHalfEdge(va, vb).FirstSub;
+        var bc = partition.CreateHalfEdge(vb, vc).FirstSub;
+        var ca = partition.CreateHalfEdge(vc, va).FirstSub;
+        partition.CreateFace(ab, bc, ca);
+        SetFace(partition.Exterior, ab.Twin, ca.Twin, bc.Twin);
+
+        for(int i = 3; i < uniquePoints.Length; i++)
+        {
+            partition.InsertPoint(uniquePoints[i]);
+        }
 
         return true;
     }
@@ -262,7 +174,7 @@ public sealed partial class Partition
         v.SubVertex = sv;
         Vertices.Add(v);
         SubVertices.Add(sv);
-        VertexLookup[coordinate] = v;
+        //VertexLookup[coordinate] = v;
         return v;
     }
 
@@ -355,22 +267,22 @@ public sealed partial class Partition
         } while (curr != anchor);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool ExistsOrNew(Vector128<long> coordinate, out Vertex v)
-    {
-        // Suche im existierenden Bereich
-        if(VertexLookup.TryGetValue(coordinate, out var tv))
-        {
-            v = tv;
-            if (v.Id < 4)
-            {
-                _usedCorners |= (1 << v.Id); // Markiere die Ecke
-            }
-            return true;
-        }
-        v = CreateVertex(coordinate);
-        return false;
-    }
+    //[MethodImpl(MethodImplOptions.AggressiveInlining)]
+    //public bool ExistsOrNew(Vector128<long> coordinate, out Vertex v)
+    //{
+    //    // Suche im existierenden Bereich
+    //    if(VertexLookup.TryGetValue(coordinate, out var tv))
+    //    {
+    //        v = tv;
+    //        if (v.Id < 4)
+    //        {
+    //            _usedCorners |= (1 << v.Id); // Markiere die Ecke
+    //        }
+    //        return true;
+    //    }
+    //    v = CreateVertex(coordinate);
+    //    return false;
+    //}
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector128<double> PointAt(Fraction position, Vector128<long> src, Vector128<long> tgt)
