@@ -1,4 +1,6 @@
-﻿using CityGmlGeometry;
+﻿using CityGMLBuildingPartHealer.Topology2D.Core;
+
+using CityGmlGeometry;
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;

@@ -2,7 +2,7 @@ using CityGmlGeometry;
 
 using System.Runtime.Intrinsics;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Represents a coarse vertex in the partition topology.

@@ -1,10 +1,7 @@
-using CityGmlGeometry;
-
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Represents a face in the topology graph.

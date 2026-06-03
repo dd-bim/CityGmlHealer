@@ -1,15 +1,10 @@
-using CityGMLBuildingPartHealer.Topology2D.Core;
-
 using CityGmlGeometry;
 
-using System;
 using System.Buffers;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Text;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Represents a surface boundary contour.

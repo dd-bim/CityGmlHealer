@@ -1,3 +1,5 @@
+using CityGMLBuildingPartHealer.Topology2D.Core;
+
 using CityGmlGeometry;
 
 using System.Globalization;

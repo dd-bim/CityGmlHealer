@@ -1,11 +1,6 @@
-using CityGMLBuildingPartHealer.Topology2D.Core;
-
-using System;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Text;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Extracts safe rings from a set of oriented edges.

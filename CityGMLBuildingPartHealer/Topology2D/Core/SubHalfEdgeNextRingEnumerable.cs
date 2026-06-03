@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 public readonly struct SubHalfEdgeNextRingEnumerable(SubHalfEdge anchor)
 {

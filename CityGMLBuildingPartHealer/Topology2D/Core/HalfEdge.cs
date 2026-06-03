@@ -1,8 +1,6 @@
-using CityGmlGeometry;
-
 using System.Runtime.Intrinsics;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Represents a directed half-edge in the DCEL topology.

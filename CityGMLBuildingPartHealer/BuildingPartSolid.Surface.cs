@@ -1,4 +1,5 @@
 using CityGMLBuildingPartHealer.Topology2D;
+using CityGMLBuildingPartHealer.Topology2D.Core;
 
 using CityGmlElements.Elements;
 using CityGmlElements.Errors;

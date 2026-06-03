@@ -1,10 +1,9 @@
 using CityGmlGeometry;
 
-using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Cleans a polygon boundary in 2D and returns the repaired vertex count.
@@ -81,14 +80,8 @@ public static class PolygonPure2DCleaner
             var nextA = rawLinesA[nextIdx];
             var nextB = rawLinesB[nextIdx];
 
-            if (TryGetLineIntersection(currentA, currentB, nextA, nextB, out var vertex))
-            {
-                target[targetIdx++] = vertex;
-            }
-            else
-            {
-                target[targetIdx++] = currentB;
-            }
+            target[targetIdx++] = TryGetLineIntersection(currentA, currentB, nextA, nextB, out var vertex) 
+                ? vertex : currentB;
         }
 
         finalCount = targetIdx;
@@ -101,7 +94,7 @@ public static class PolygonPure2DCleaner
         double lenSq = Vector128.Dot(v, v);
         if (lenSq < 1e-20) return Vector128.Dot(p - lineA, p - lineA);
 
-        double area = v.GetElement(0) * (p.GetElement(1) - lineA.GetElement(1)) - v.GetElement(1) * (p.GetElement(0) - lineA.GetElement(0));
+        double area = (v.GetElement(0) * (p.GetElement(1) - lineA.GetElement(1))) - (v.GetElement(1) * (p.GetElement(0) - lineA.GetElement(0)));
         return Math.Abs(area) / Math.Sqrt(lenSq);
     }
 
@@ -114,12 +107,12 @@ public static class PolygonPure2DCleaner
         double x3 = p3.GetElement(0), y3 = p3.GetElement(1);
         double x4 = p4.GetElement(0), y4 = p4.GetElement(1);
 
-        double denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+        double denom = ((x1 - x2) * (y3 - y4)) - ((y1 - y2) * (x3 - x4));
         if (Math.Abs(denom) < 1e-12) return false;
 
-        double t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+        double t = (((x1 - x3) * (y3 - y4)) - ((y1 - y3) * (x3 - x4))) / denom;
 
-        intersection = Vector128.Create(x1 + t * (x2 - x1), y1 + t * (y2 - y1));
+        intersection = Vector128.Create(x1 + (t * (x2 - x1)), y1 + (t * (y2 - y1)));
         return true;
     }
 }
