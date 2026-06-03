@@ -11,8 +11,6 @@ using CityGmlGeometry.Plane;
 using Microsoft.Data.Sqlite;
 
 using System.Globalization;
-using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 

@@ -7,6 +7,7 @@ using CityGmlElements.Errors;
 using CityGmlGeometry;
 using CityGmlGeometry.Plane;
 
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
@@ -89,63 +90,92 @@ public static class SurfaceBuilder
         }
 
         var points2d = plane.ProjectToLocal(points3d).AsSpan();
-        int writePtr = 0; // Zeigt immer auf die nächste freie Speicherstelle im Ziel-Array
-        var boundaryEdgesList = new List<OrientedEdge>(points2d.Length);
+        int writePtr = 0; // Zeigt immer auf die nächste freie Stelle im Ziel-Array
 
-        for (var i = 0; i < ringOffsets.Count - 1; i++)
+        // OPTIMIERUNG 1: ArrayPool statt List<T>, um Heap-Allokationen zu vermeiden
+        // Maximal werden points2d.Length Edges benötigt
+        OrientedEdge[]? pooledEdges = ArrayPool<OrientedEdge>.Shared.Rent(points2d.Length);
+        Span<OrientedEdge> boundaryEdges = pooledEdges.AsSpan(0, points2d.Length);
+        int edgeCount = 0;
+
+        // Bounds-Initialisierung für die Inline-Berechnung
+        Vector128<double> min = Vector128.Create(double.MaxValue);
+        Vector128<double> max = Vector128.Create(double.MinValue);
+        bool hasValidPoints = false;
+
+        try
         {
-            int origStart = ringOffsets[i];
-            int origEnd = ringOffsets[i + 1];
-
-            var source2d = points2d[origStart..origEnd];
-
-            var target2d = points2d[writePtr..(writePtr + source2d.Length)];
-
-            if (!PolygonPure2DCleaner.CleanPolygon2D(buildingPartSolid.Precision, source2d, target2d, out int finalCount))
+            for (var i = 0; i < ringOffsets.Count - 1; i++)
             {
-                if (i == 0)
+                int origStart = ringOffsets[i];
+                int origEnd = ringOffsets[i + 1];
+
+                var source2d = points2d[origStart..origEnd];
+                var target2d = points2d[writePtr..(writePtr + source2d.Length)];
+
+                // OPTIMIERUNG 2: Wir übergeben min/max per 'ref' direkt in die Methode
+                if (!PolygonPure2DCleaner.CleanPolygon2D(
+                    buildingPartSolid.Precision,
+                    source2d,
+                    target2d,
+                    ref min,
+                    ref max,
+                    ref hasValidPoints,
+                    out int finalCount))
                 {
-                    surfaceErrors = SurfaceError.NoValidPolygons;
-                    goto Failed;
+                    if (i == 0)
+                    {
+                        surfaceErrors = SurfaceError.NoValidPolygons;
+                        goto Failed;
+                    }
+                    continue; // Ein fehlerhaftes Loch wird übersprungen
                 }
-                continue; // Ein fehlerhaftes Loch wird einfach übersprungen
+
+                // OPTIMIERUNG 3: Edges direkt im Span erzeugen (Vermeidung von List.Add-Overhead)
+                for (int j = 0; j < finalCount - 1; j++)
+                {
+                    boundaryEdges[edgeCount++] = new OrientedEdge { Source = writePtr + j, Target = writePtr + j + 1 };
+                }
+                boundaryEdges[edgeCount++] = new OrientedEdge { Source = writePtr + finalCount - 1, Target = writePtr };
+
+                writePtr += finalCount;
             }
 
-            for (int j = 0; j < finalCount - 1; j++)
+            points2d = points2d[..writePtr];
+
+            // TryGetBounds wurde komplett wegrationalisiert
+            if (!hasValidPoints)
             {
-                int idx0 = writePtr + j;
-                int idx1 = writePtr + j + 1;
-                boundaryEdgesList.Add(new OrientedEdge { Source = idx0, Target = idx1 });
+                surfaceErrors = SurfaceError.NoValidPolygons;
+                goto Failed;
             }
-            boundaryEdgesList.Add(new OrientedEdge { Source = writePtr + finalCount - 1, Target = writePtr });
 
-            writePtr += finalCount;
+            // Wir schneiden den Edge-Span exakt auf die geschriebene Länge zu
+            var validEdgesSpan = boundaryEdges[..edgeCount];
+
+            if (!SurfaceCheck.TryCreatePolygonPatch(surface.GmlId, buildingPartSolid.Points.Count, buildingPartSolid.Precision, min, max, points2d,
+                validEdgesSpan, // Übergabe direkt als Span
+                out var outputPoints2d, out var surfaceContour, out surfaceErrors) || surfaceContour is null)
+            {
+                goto Failed;
+            }
+            var vertices = plane.ProjectToGlobal(outputPoints2d);
+            buildingPartSolid.Points.AddRange(vertices);
+            buildingPartSolid.SurfaceContours.Add(surfaceContour);
+            buildingPartSolid.SurfaceTypes.Add(surface.SurfaceType);
+            buildingPartSolid.SurfaceGmlIds.Add(surface.GmlId);
+            buildingPartSolid.SurfaceAttributes.Add(surface.Attributes);
+            buildingPartSolid.SurfaceErrors.Add(SurfaceError.None);
+            buildingPartSolid.SurfaceCorrections.Add(surface.SurfaceCorrections);
+            buildingPartSolid.SurfacePlanes.Add(plane);
+            buildingPartSolid.SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
         }
-        points2d = points2d[..writePtr];
-
-        if (!TryGetBounds(points2d, out var min, out var max))
+        finally
         {
-            surfaceErrors = SurfaceError.NoValidPolygons;
-            goto Failed;
+            // Speicher sicher zurückgeben
+            if (pooledEdges != null) ArrayPool<OrientedEdge>.Shared.Return(pooledEdges);
         }
 
-        if (!SurfaceCheck.TryCreatePolygonPatch(surface.GmlId, buildingPartSolid.Points.Count, buildingPartSolid.Precision, min, max, points2d,
-            CollectionsMarshal.AsSpan(boundaryEdgesList),
-            out var outputPoints2d, out var surfaceContour, out surfaceErrors) || surfaceContour is null)
-        {
-            goto Failed;
-        }
-
-        var vertices = plane.ProjectToGlobal(outputPoints2d);
-        buildingPartSolid.Points.AddRange(vertices);
-        buildingPartSolid.SurfaceContours.Add(surfaceContour);
-        buildingPartSolid.SurfaceTypes.Add(surface.SurfaceType);
-        buildingPartSolid.SurfaceGmlIds.Add(surface.GmlId);
-        buildingPartSolid.SurfaceAttributes.Add(surface.Attributes);
-        buildingPartSolid.SurfaceErrors.Add(SurfaceError.None);
-        buildingPartSolid.SurfaceCorrections.Add(surface.SurfaceCorrections);
-        buildingPartSolid.SurfacePlanes.Add(plane);
-        buildingPartSolid.SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
         return true;
     Failed:
         buildingPartSolid.InvalidSurfaces.Add(surface with { SurfaceErrors = surfaceErrors, Polygons = [] });
@@ -155,32 +185,6 @@ public static class SurfaceBuilder
     #endregion
 
     #region Helpers
-
-    /// <summary>
-    /// Computes the axis-aligned bounds of a 2D point set.
-    /// </summary>
-    internal static bool TryGetBounds(
-        ReadOnlySpan<Vector128<double>> points2d,
-        out Vector128<double> min,
-        out Vector128<double> max)
-    {
-        if (points2d.IsEmpty)
-        {
-            min = default;
-            max = default;
-            return false;
-        }
-
-        min = Vector128.Create(double.MaxValue);
-        max = Vector128.Create(double.MinValue);
-        foreach (var pt in points2d)
-        {
-            min = Vector128.Min(min, pt);
-            max = Vector128.Max(max, pt);
-        }
-
-        return true;
-    }
 
     /// <summary>
     /// Creates the best-fit plane for a surface based on its 3D points.

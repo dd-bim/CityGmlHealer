@@ -589,7 +589,7 @@ without rowid;
         }
     }
 
-    private bool WriteLinearRingToSqlite(LinearRing linearRing, int polygonSqlId, int ringIndex, SqliteConnection connection)
+    private static bool WriteLinearRingToSqlite(LinearRing linearRing, int polygonSqlId, int ringIndex, SqliteConnection connection)
     {
         try
         {

@@ -28,7 +28,7 @@ public sealed partial class Partition
         }
 
         // Start coordinate location walk from cached position
-        var ab = _startEdge;
+        var ab = _startSubHalfEdgeId;
         int abSign = SideSign(ab, coordinate);
 
         // Ensure we start from a half-edge with the coordinate on the left
@@ -101,7 +101,7 @@ public sealed partial class Partition
         }
 
         // Cache starting position for next insertion
-        _startEdge = ab.Face != Exterior ? ab : ab.Twin;
+        _startSubHalfEdgeId = ab.Face != Exterior ? ab : ab.Twin;
         //WriteSvg($"insert_{Vertices.Count}.svg", null);
         return vertex;
     }

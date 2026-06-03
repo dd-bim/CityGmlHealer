@@ -37,7 +37,7 @@ public sealed partial class Partition
     public List<SubHalfEdge> SubHalfEdges;
     public List<Face> Faces;
 
-    private SubHalfEdge _startEdge;
+    private int _startSubHalfEdgeId;
     private readonly List<HalfEdge> _halfEdgeListCache;
     private readonly Queue<HalfEdge> _halfEdgeQueueCache;
     private readonly HashSet<HalfEdge> _halfEdgeSetCache;
@@ -82,7 +82,7 @@ public sealed partial class Partition
     /// Face 2 (interior): tr?bl?br (counter-clockwise)
     /// Shared diagonal edge: bl?tr (HalfEdges 8?9)
     /// </remarks>
-    public Partition(int pointCount, 
+    internal Partition(int pointCount, 
         Vector128<double> min, 
         Vector128<double> max,
         Vector128<double> scaleToInteger,
@@ -156,9 +156,102 @@ public sealed partial class Partition
         CreateFace(sh9, sh0, sh2);
         CreateFace(sh8, sh4, sh6);
 
-        _startEdge = sh8;
+        _startSubHalfEdgeId = sh8.Id;
 
         IsTriangulation = true;
+    }
+
+    private Partition(int pointCount,
+        Vector128<double> min,
+        Vector128<double> max,
+        Vector128<double> scaleToInteger,
+        Vector128<double> scaleToDouble)
+    {
+        ScaleToDoubleVector = scaleToDouble;
+        ScaleToIntegerVector = scaleToInteger;
+        MinVector = min;
+        MaxVector = max;
+
+
+        int vCapacity = pointCount;         // Points
+        int hCapacity = (vCapacity * 6) - 6;   // 6 * V - 6
+        int fCapacity = (2 * vCapacity) - 1;// 2 * V - 1 (1 exterior fId)         
+
+        VertexLookup = new Dictionary<Vector128<long>, Vertex>(vCapacity);
+        Vertices = new List<Vertex>(vCapacity);
+        SubVertices = new List<SubVertex>(vCapacity);
+        HalfEdges = new List<HalfEdge>(hCapacity);
+        SubHalfEdges = new List<SubHalfEdge>(hCapacity);
+        Faces = new List<Face>(fCapacity);
+        _halfEdgeListCache = new List<HalfEdge>(16);
+        _halfEdgeQueueCache = new Queue<HalfEdge>(16);
+        _halfEdgeSetCache = new HashSet<HalfEdge>(16);
+        _subHalfEdgeQueueCache = new Queue<SubHalfEdge>(16);
+        _subHalfEdgeSetCache = new HashSet<SubHalfEdge>(16);
+        _subsegmentCache = new List<(SubHalfEdge a, Fraction bPos, SubHalfEdge b)>(16);
+        _faceQueueCache = new Queue<Face>(16);
+        _faceSetCache = new HashSet<Face>(16);
+        _faceLevelListCache = new List<Face>(16);
+        _faceNextLevelListCache = new List<Face>(16);
+        _faceTouchedIdsCache = new List<int>(16);
+        _faceWindingCache = new int[fCapacity];
+        _faceNextWindingCache = new int[fCapacity];
+
+        Exterior = new Face(0);
+        Faces.Add(Exterior);
+
+        _startSubHalfEdgeId = -1;
+
+        IsTriangulation = true;
+    }
+
+    internal static bool TryCreate(in Precision precision,
+        ReadOnlySpan<Vector128<double>> points, 
+        Vector128<double> min, 
+        Vector128<double> max,
+        out double deduplicationTolerance, 
+        out Partition? partition,
+        out int[] mapping)
+    {
+        if (!TryDetermineGridScale(min, max, precision.PointThreshold,
+            out var scaleToInteger, out var scaleToDouble,
+            out deduplicationTolerance, out var maxIntegerCoords))
+        {
+            partition = null;
+            mapping = [];
+            return false;
+        }
+        return TryCreate(points, min, max, scaleToInteger, scaleToDouble, maxIntegerCoords, deduplicationTolerance, out partition, out mapping);
+    }
+
+    internal static bool TryCreate(ReadOnlySpan<Vector128<double>> points, 
+        Vector128<double> min, 
+        Vector128<double> max, 
+        Vector128<double> scaleToInteger,
+        Vector128<double> scaleToDouble,
+        Vector128<long> maxIntegerCoords,
+        double deduplicationTolerance,
+        out Partition? partition,
+        out int[] mapping)
+    {
+        if (points.Length < 3)
+        {
+            partition = null;
+            mapping = [];
+            return false;
+        }
+        // deduplicate points and average their positions, to avoid issues with coincident points
+        var uniquePoints = DeduplicateAndAverage(points, min, scaleToInteger, deduplicationTolerance, out mapping);
+        if (uniquePoints.Length < 3)
+        {
+            partition = null;
+            mapping = [];
+            return false;
+        }
+
+        partition = new Partition(uniquePoints.Length, min, max, scaleToInteger, scaleToDouble);
+
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
