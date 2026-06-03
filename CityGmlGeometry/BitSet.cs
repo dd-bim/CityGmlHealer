@@ -13,7 +13,38 @@ namespace CityGmlGeometry;
 /// </summary>
 public class BitSet : IEquatable<BitSet>
 {
-    private const int CHUNK_SIZE = 128; // Bits pro UInt128 Element
+#if false
+    private static long _totalSamples;
+    private static long _totalSum;
+    private static int _maxObservedValue;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RecordValue(int value)
+    {
+        Interlocked.Increment(ref _totalSamples);
+        Interlocked.Add(ref _totalSum, value);
+
+        // update max observed (lock-free CAS loop)
+        int prev;
+        do
+        {
+            prev = System.Threading.Volatile.Read(ref _maxObservedValue);
+            if (value <= prev) break;
+        }
+        while (Interlocked.CompareExchange(ref _maxObservedValue, value, prev) != prev);
+    }
+
+
+    public static long CumulativeSampleCount => Interlocked.Read(ref _totalSamples);
+    public static long CumulativeValueSum => Interlocked.Read(ref _totalSum);
+    public static int CumulativeMaxValue => Volatile.Read(ref _maxObservedValue);
+    public static double CumulativeAverageValue => CumulativeSampleCount == 0 ? 0.0 : (double)CumulativeValueSum / CumulativeSampleCount;
+
+
+#endif
+
+
+
     private UInt128[] _chunks;
     private int _count; // Gecachter Bitcount
 
@@ -306,6 +337,34 @@ public class BitSet : IEquatable<BitSet>
         }
 
         first = -1;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetLast(out int last)
+    {
+        ReadOnlySpan<UInt128> chunks = _chunks;
+
+        // Von hinten nach vorne durchsuchen
+        for (int i = chunks.Length - 1; i >= 0; i--)
+        {
+            UInt128 chunk = chunks[i];
+            if (chunk != UInt128.Zero)
+            {
+                // Führende Nullen des 128-Bit-Blocks zählen
+                int lzc = (int)UInt128.LeadingZeroCount(chunk);
+
+                // Höchstes gesetztes Bit im aktuellen Chunk berechnen
+                // (127 ist das am weitesten links stehende Bit in einem UInt128)
+                int highestBitInChunk = 127 - lzc;
+
+                // i << 7 entspricht i * 128
+                last = (i << 7) + highestBitInChunk;
+                return true;
+            }
+        }
+
+        last = -1;
         return false;
     }
 

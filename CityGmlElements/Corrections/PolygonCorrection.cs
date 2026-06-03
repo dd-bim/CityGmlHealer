@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Corrections;
 
 [Flags]
+/// <summary>
+/// Correction flags that describe how a polygon was repaired or normalized.
+/// </summary>
 public enum PolygonCorrection
 {
     None = 0,

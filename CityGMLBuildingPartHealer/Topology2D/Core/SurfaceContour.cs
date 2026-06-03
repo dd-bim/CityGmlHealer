@@ -1,4 +1,6 @@
-﻿using CityGmlGeometry;
+using CityGMLBuildingPartHealer.Topology2D.Core;
+
+using CityGmlGeometry;
 
 using System;
 using System.Buffers;
@@ -9,6 +11,9 @@ using System.Text;
 
 namespace CityGMLBuildingPartHealer.Topology2D;
 
+/// <summary>
+/// Represents a surface boundary contour.
+/// </summary>
 public sealed class SurfaceContour
 {
     private static readonly SurfaceContour _empty = new();
@@ -35,7 +40,7 @@ public sealed class SurfaceContour
         PointIndices = new BitSet();
         foreach (var edge in edges)
         {
-            PointIndices.Add(edge.Source); // since all Edges should be closed, target is not neccessary
+            PointIndices.Add(edge.Source);
         }
         Edges = edges;
     }
@@ -65,7 +70,7 @@ public sealed class SurfaceContour
     }
 
     /// <summary>
-    /// Kehrt die Orientierung aller Kanten um.
+    /// Reverses the orientation of all edges.
     /// </summary>
     public SurfaceContour InvertedOrientation()
     {
@@ -93,12 +98,12 @@ public sealed class SurfaceContour
             {
                 var src = points3d[edge.Source];
                 var tgt = points3d[edge.Target];
-                if(p.IsCollinearBetween(precision, src, tgt))
+                if (p.IsCollinearBetween(precision, src, tgt))
                 {
                     PointIndices.Add(pi);
                     SplitEdge(edge, pi);
                     added = true;
-                    break; // Punkt gehört nur zu einer Kante
+                    break;
                 }
             }
         }
@@ -106,12 +111,12 @@ public sealed class SurfaceContour
     }
 
     /// <summary>
-    /// Teilt eine Kante an einem Point-Index auf.
+    /// Splits an edge at a point index.
     /// </summary>
     public bool SplitEdge(OrientedEdge oldEdge, int splitPointIdx)
     {
-        if(!Edges.Remove(oldEdge))
-            return false; // Kante nicht gefunden
+        if (!Edges.Remove(oldEdge))
+            return false;
         PointIndices.Add(splitPointIdx);
 
         var newEdge1 = new OrientedEdge { Source = oldEdge.Source, Target = splitPointIdx };
@@ -122,8 +127,8 @@ public sealed class SurfaceContour
     public SurfaceContour Merge(in Precision precision, ReadOnlySpan<Vector256<double>> points, SurfaceContour other)
     {
         var mergedEdges = new HashSet<OrientedEdge>(Edges.Count + other.Edges.Count);
-        var edgeLengths = new List<double>(); // Temporäre Liste für die Längen der Kanten, die aufgeteilt werden sollen
-        var edgeIndices = new List<int>(); // Temporäre Liste für die Indizes der Punkte, die auf den Kanten liegen und aufgeteilt werden sollen
+        var edgeLengths = new List<double>();
+        var edgeIndices = new List<int>();
         SplitEdges(precision, points, mergedEdges, Edges, other.PointIndices, edgeLengths, edgeIndices);
         SplitEdges(precision, points, mergedEdges, other.Edges, PointIndices, edgeLengths, edgeIndices);
         var mergedPointIndices = PointIndices.Union(other.PointIndices);
@@ -185,7 +190,6 @@ public sealed class SurfaceContour
         double crossSq = Vector256.Dot(cross, cross);
         if (crossSq > precision.PointThresholdSquared * abSq)
         {
-            // Nicht auf der Linie
             dot = default;
             return false;
         }
@@ -194,7 +198,10 @@ public sealed class SurfaceContour
         return dot > 0d && dot < abSq;
     }
 
-    public bool GetSurfacePolygon(ReadOnlySpan<Vector256<double>> points3d, Vector256<double> normal, 
+    /// <summary>
+    /// Reconstructs ordered rings from the stored contour edges.
+    /// </summary>
+    public bool GetSurfacePolygon(ReadOnlySpan<Vector256<double>> points3d, Vector256<double> normal,
         out int[] ringPointIndices, out int[] ringOffsets)
     {
         if (Edges == null || Edges.Count == 0)
@@ -204,29 +211,24 @@ public sealed class SurfaceContour
             return false;
         }
 
-        // 1. Map für schnellen O(1) Zugriff aufbauen (Source -> Target)
         var nextLookup = new Dictionary<int, int>(PointIndices.Count);
         foreach (var edge in Edges)
         {
             nextLookup[edge.Source] = edge.Target;
         }
 
-        // Ergebnis-Strukturen vorallokieren
         ringPointIndices = new int[Edges.Count];
         var offsetsList = new List<int>();
 
         int currentIndex = 0;
 
-        // 2. Ringe verfolgen, bis alle Kanten aufgebraucht sind
         while (nextLookup.Count > 0)
         {
-            // Startpunkt des aktuellen Rings bestimmen
             var enumerator = nextLookup.Keys.GetEnumerator();
             enumerator.MoveNext();
             int startNode = enumerator.Current;
             enumerator.Dispose();
 
-            // Neuen Offset registrieren
             offsetsList.Add(currentIndex);
 
             int currentNode = startNode;
@@ -234,7 +236,6 @@ public sealed class SurfaceContour
             {
                 ringPointIndices[currentIndex++] = currentNode;
 
-                // Nächsten Knoten holen und aus der Map entfernen, um ihn als "besucht" zu markieren
                 if (nextLookup.Remove(currentNode, out int nextNode))
                 {
                     currentNode = nextNode;
@@ -246,11 +247,11 @@ public sealed class SurfaceContour
                     return false;
                 }
 
-            } while (currentNode != startNode); // Schleife schließt sich, wenn wir wieder am Start sind
+            } while (currentNode != startNode);
         }
-        offsetsList.Add(currentIndex); // End-Offset für die letzte Ring
+        offsetsList.Add(currentIndex);
         var offsetsSpan = CollectionsMarshal.AsSpan(offsetsList);
-        if(!OrderRingsWithExteriorFirst(ringPointIndices, offsetsSpan, points3d, normal))
+        if (!OrderRingsWithExteriorFirst(ringPointIndices, offsetsSpan, points3d, normal))
         {
             ringPointIndices = [];
             ringOffsets = [];
@@ -269,40 +270,34 @@ public sealed class SurfaceContour
         Vector256<double> normal)
     {
         if (offsets.Length < 2 || rings.Length < 3) return false;
-        if(offsets.Length == 2) return true;
+        if (offsets.Length == 2) return true;
 
-        // 1. Dominante Achse der Normale bestimmen
         double nx = Math.Abs(normal.GetElement(0));
         double ny = Math.Abs(normal.GetElement(1));
         double nz = Math.Abs(normal.GetElement(2));
 
-        // SIMD-Masken vorbereiten basierend auf [X, Y, Z, W] Indizes: X=0, Y=1, Z=2, W=3
         Vector256<long> selectMask;
-        Vector256<long> shuffleMask = Vector256.Create(1, 0, 2, 3); // Tauscht immer Index 0 und 1
+        Vector256<long> shuffleMask = Vector256.Create(1, 0, 2, 3);
         double normalSign;
 
         if (nz >= nx && nz >= ny)
         {
-            // Z ist dominant -> Nutze X (0) und Y (1)
             selectMask = Vector256.Create(0, 1, 3, 3);
             normalSign = Math.Sign(normal.GetElement(2));
         }
         else if (ny >= nx)
         {
-            // Y ist dominant -> Nutze X (0) und Z (2)
             selectMask = Vector256.Create(2, 0, 3, 3);
             normalSign = Math.Sign(normal.GetElement(1));
         }
         else
         {
-            // X ist dominant -> Nutze Y (1) und Z (2)
             selectMask = Vector256.Create(1, 2, 3, 3);
             normalSign = Math.Sign(normal.GetElement(0));
         }
 
         int exteriorRingIndex = -1;
 
-        // 2. Flächen der Ringe prüfen
         for (int r = 1; r < offsets.Length; r++)
         {
             int start = offsets[r - 1];
@@ -323,17 +318,15 @@ public sealed class SurfaceContour
                 Vector256<double> products = a * bShuffled;
                 Vector256<double> preparedForSum = products ^ SignFlipSecond;
                 area += Vector256.Sum(preparedForSum);
-                a = b; // Der nächste Punkt wird zum aktuellen Punkt
+                a = b;
             }
-            // Exterior ist CCW -> Positive Fläche
             if (area * normalSign > 0.0)
             {
                 exteriorRingIndex = r - 1;
-                break; // Gefunden! Da es nur einen Exterior-Ring gibt, können wir abbrechen.
+                break;
             }
         }
 
-        // 3. Wenn der Exterior-Ring nicht bereits der erste ist, Arrays umsortieren
         if (exteriorRingIndex > 0)
         {
             int extStart = offsets[exteriorRingIndex];
@@ -343,12 +336,11 @@ public sealed class SurfaceContour
             var tempSpan = temp.AsSpan(0, rings.Length);
             rings.CopyTo(tempSpan);
             tempSpan[extStart..extEnd].CopyTo(rings[..extCount]);
-            tempSpan[..extStart].CopyTo(rings[extCount..(extCount + extStart)]);
+            tempSpan[..extStart].CopyTo(rings[(extCount)..(extCount + extStart)]);
             if (extEnd < rings.Length)
             {
                 tempSpan[extEnd..].CopyTo(rings[(extCount + extStart)..]);
             }
-            // Offsets in der Liste anpassen
             for (int i = 0; i < exteriorRingIndex; i++)
             {
                 offsets[i] += extCount;
@@ -361,5 +353,4 @@ public sealed class SurfaceContour
 
         return true;
     }
-
 }

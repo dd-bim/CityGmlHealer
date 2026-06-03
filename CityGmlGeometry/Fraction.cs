@@ -5,7 +5,7 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry;
 
-// <summary>
+/// <summary>
 /// Represents an immutable fraction in the closed interval [0,1] with 64-bit precision.
 /// </summary>
 /// <remarks>

@@ -9,6 +9,9 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlElements.Elements;
 
+/// <summary>
+/// Represents a linear ring and its parsed coordinates.
+/// </summary>
 public sealed record LinearRing(
     LinearRingError LinearRingErrors,
     LinearRingCorrection LinearRingCorrections,
@@ -16,6 +19,17 @@ public sealed record LinearRing(
     Vector256<double>[] Points)
 {
 
+    /// <summary>
+    /// Parses a GML posList into a closed ring of 3D points.
+    /// </summary>
+    /// <param name="precision">Numeric precision settings used for tolerance checks.</param>
+    /// <param name="posList">The raw GML position list.</param>
+    /// <param name="points">The parsed points without the repeated closing point.</param>
+    /// <param name="linearRingError">Resulting validation error state.</param>
+    /// <param name="linearRingCorrection">Resulting correction flags.</param>
+    /// <param name="min">Updated minimum coordinate bounds.</param>
+    /// <param name="max">Updated maximum coordinate bounds.</param>
+    /// <returns><c>true</c> when the ring is valid.</returns>
     public static bool ParsePosList(in Precision precision, ReadOnlySpan<char> posList, out Vector256<double>[] points,
         out LinearRingError linearRingError, out LinearRingCorrection linearRingCorrection,
         ref Vector256<double> min, ref Vector256<double> max)

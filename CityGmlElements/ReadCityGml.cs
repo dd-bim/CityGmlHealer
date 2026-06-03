@@ -4,7 +4,6 @@ using CityGmlElements.Errors;
 
 using CityGmlGeometry;
 
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Intrinsics;
@@ -12,10 +11,18 @@ using System.Xml.Linq;
 
 namespace CityGmlElements;
 
+/// <summary>
+/// Reads CityGML building information and converts it into the internal domain model.
+/// </summary>
 public static class ReadCityGml
 {
-
-
+    /// <summary>
+    /// Loads a CityGML file, filters supported buildings, and extracts buildings and building parts.
+    /// </summary>
+    /// <param name="precision">Numeric precision settings used while parsing geometry.</param>
+    /// <param name="gmlFilePath">Path to the CityGML file.</param>
+    /// <param name="buildingFunctions">Supported building function values.</param>
+    /// <returns>A parsed CityGML file model.</returns>
     public static CityGmlFile ReadCityGmlFile(in Precision precision, in string gmlFilePath, string[] buildingFunctions)
     {
         if (string.IsNullOrWhiteSpace(gmlFilePath))
@@ -46,6 +53,8 @@ public static class ReadCityGml
         string log = isValid ? string.Empty : "No valid Buildings found in the GML file.";
         return new CityGmlFile(Path.GetFileName(gmlFilePath), [.. buildings], isValid, log);
     }
+
+    #region Readers
 
     private static bool ReadBuilding(in Precision precision, string[] buildingFunctions,
         XElement buildingElem, XNamespace nsBldg, XNamespace nsGml, XNamespace nsGen, out Building? building)
@@ -86,7 +95,6 @@ public static class ReadCityGml
         var parts = buildingElem.Elements(nsBldg + "consistsOfBuildingPart").ToList();
         if (parts.Count == 0)
         {
-            // Kein BuildingPart – Building selbst als Part behandeln
             var surfaces = ReadSurfaces(precision, buildingElem, nsBldg, nsGml, nsGen,
                 out var min, out var max);
             var part = GetBuildingPart(buildingId, null, attributes,
@@ -112,12 +120,12 @@ public static class ReadCityGml
                 {
                     validCount++;
                 }
-             }
+                }
             if (validCount == 0)
             {
                 logList.Add($"Building {buildingId} has no valid BuildingParts.");
                 isValid = false;
-            }
+                }
         }
 
         building = new Building(
@@ -132,35 +140,7 @@ public static class ReadCityGml
     private static BuildingPart GetBuildingPart(string buildingId, string? partId, Dictionary<string, string> attributes, BuildingPartError buildingPartErrors, BuildingPartCorrection buildingPartCorrections, Surface[] surfaces,
         in Vector256<double> min, in Vector256<double> max)
     {
-        if (surfaces.Length == 0)
-            buildingPartErrors |= BuildingPartError.NoValidSurfaces;
-        else
-        {
-            bool hasGround = false;
-            bool hasRoof = false;
-            int wallCount = 0;
-            foreach (var surface in surfaces)
-            {
-                switch (surface.SurfaceType)
-                {
-                    case SurfaceType.Ground:
-                        hasGround = true;
-                        break;
-                    case SurfaceType.Roof:
-                        hasRoof = true;
-                        break;
-                    case SurfaceType.Wall:
-                        wallCount++;
-                        break;
-                }
-            }
-            if (!hasGround)
-                buildingPartErrors |= BuildingPartError.MissingGroundSurface;
-            if (!hasRoof)
-                buildingPartErrors |= BuildingPartError.MissingRoofSurface;
-            if (wallCount < 3)
-                buildingPartErrors |= BuildingPartError.TooFewWallSurfaces;
-        }
+        buildingPartErrors |= GetBuildingPartErrorFlags(surfaces);
 
         return new BuildingPart(
             BuildingGmlId: buildingId,
@@ -174,6 +154,50 @@ public static class ReadCityGml
             Min: min,
             Max: max,
             Surfaces: surfaces);
+    }
+
+    private static BuildingPartError GetBuildingPartErrorFlags(Surface[] surfaces)
+    {
+        if (surfaces.Length == 0)
+        {
+            return BuildingPartError.NoValidSurfaces;
+        }
+
+        bool hasGround = false;
+        bool hasRoof = false;
+        int wallCount = 0;
+
+        foreach (var surface in surfaces)
+        {
+            switch (surface.SurfaceType)
+            {
+                case SurfaceType.Ground:
+                    hasGround = true;
+                    break;
+                case SurfaceType.Roof:
+                    hasRoof = true;
+                    break;
+                case SurfaceType.Wall:
+                    wallCount++;
+                    break;
+            }
+        }
+
+        var buildingPartErrors = BuildingPartError.None;
+        if (!hasGround)
+        {
+            buildingPartErrors |= BuildingPartError.MissingGroundSurface;
+        }
+        if (!hasRoof)
+        {
+            buildingPartErrors |= BuildingPartError.MissingRoofSurface;
+        }
+        if (wallCount < 3)
+        {
+            buildingPartErrors |= BuildingPartError.TooFewWallSurfaces;
+        }
+
+        return buildingPartErrors;
     }
 
     private static BuildingPart ReadBuildingPart(in Precision precision,
@@ -306,6 +330,10 @@ public static class ReadCityGml
         return [.. surfaces];
     }
 
+    #endregion
+
+    #region Helpers
+
     private static Dictionary<string, string> ReadAttributes(XElement elem, XNamespace nsGen)
     {
         var attrs = new Dictionary<string, string>();
@@ -318,5 +346,7 @@ public static class ReadCityGml
         }
         return attrs;
     }
+
+    #endregion
 
 }

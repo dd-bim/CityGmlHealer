@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Errors;
 
 [Flags]
+/// <summary>
+/// Validation errors that can occur on a linear ring.
+/// </summary>
 public enum LinearRingError
 {
     None = 0,
@@ -16,15 +19,4 @@ public enum LinearRingError
     SelfTouchingPoint = 1 << 9,
     RemovedDueTopology = 1 << 10,
     Removed = 1 << 11,
-    //NotClosed = 1 << 1,
-    //DuplicateConsecutivePoints = 1 << 2,
-    //ZeroArea = 1 << 3,
-    //CollapsedToLower = 1 << 4,
-    //SelfIntersection = 1 << 5,
-    //SelfTouchingPoint = 1 << 6,
-    //SelfTouchingEdge = 1 << 7,
-    //Decomposed = 1 << 8,
-    //InvalidRepresentation = 1 << 9,
-    //WrongOrientationInPolygon = 1 << 10,
-    //UnstableCorners = 1 << 11,
 }

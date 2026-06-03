@@ -5,6 +5,9 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlElements.Elements;
 
+/// <summary>
+/// Represents a building part together with its surfaces, bounds, and validation state.
+/// </summary>
 public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Dictionary<string, string> Attributes,
     BuildingPartError BuildingPartErrors,
@@ -16,6 +19,12 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Vector256<double> Max,
     Surface[] Surfaces)
 {
+    /// <summary>
+    /// Exports the valid part geometry as a Wavefront OBJ file for debugging or inspection.
+    /// </summary>
+    /// <param name="directoryPath">Optional output directory.</param>
+    /// <param name="suffix">Optional filename suffix.</param>
+    /// <returns><c>true</c> when at least one valid face was exported.</returns>
     public bool WriteObj(string? directoryPath = null, string? suffix = null)
     {
         if (Surfaces.Length == 0) return false;

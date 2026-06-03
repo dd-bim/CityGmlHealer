@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Errors;
 
 [Flags]
+/// <summary>
+/// Validation errors that can occur on a building part.
+/// </summary>
 public enum BuildingPartError
 {
     None = 0,

@@ -1,10 +1,10 @@
-﻿using CityGmlElements.Errors;
+﻿using CityGMLBuildingPartHealer.Topology2D.Core;
+
+using CityGmlElements.Errors;
 
 using CityGmlGeometry;
 
-using System.ComponentModel.Design;
 using System.Runtime.CompilerServices;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
@@ -13,7 +13,7 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 
 public sealed partial class Partition
 {
-    public const double AreaRatioTolerance = 0.9; // Minimum ratio of largest component area to total area to consider it a valid main component
+    public const double AreaRatioTolerance = 0.9;
 
     public SurfaceError GetPolygonFaces(out List<Face> polygonFaces, bool doUnion = false)
     {
@@ -37,7 +37,6 @@ public sealed partial class Partition
         {
             components.AddRange(GetComponents(neg));
         }
-        int negCount = components.Count;
         if (hasPositive)
         {
             components.AddRange(GetComponents(pos));
@@ -71,7 +70,7 @@ public sealed partial class Partition
                 surfaceError = SurfaceError.Decomposed;
                 goto Failure;
             }
-            components[0] = components[maxAreaIndex]; // Behalte nur die größte Komponente und ignoriere den Rest0
+            components[0] = components[maxAreaIndex];
         }
         polygonFaces = components[0];
         if (polygonFaces.Count == 0)
@@ -168,141 +167,8 @@ public sealed partial class Partition
 
         return true;
     }
-
-    private bool GetComponentRingsInternal(
-        in Precision precision,
-        BitSet boundarySubHalfEdges,
-        out List<int> ringOffsetsList,
-        out List<int> ringSubVerticesList,
-        out bool removedCollinear)
-    {
-        removedCollinear = false;
-        int n = boundarySubHalfEdges.Count;
-        ringOffsetsList = [0];
-        ringSubVerticesList = new List<int>(n);
-        var ringPoints = new Vector128<double>[n];
-        while (boundarySubHalfEdges.TryGetFirst(out int startEdge))
-        {
-            var firstVertex = SubHalfEdges[startEdge].Origin;
-            var currentEdge = startEdge;
-            int startIndex = ringSubVerticesList.Count;
-            // Trace complete ring by following boundary edges
-            while (boundarySubHalfEdges.Remove(currentEdge))
-            {
-                var ce = SubHalfEdges[currentEdge];
-                ringPoints[ringSubVerticesList.Count] = ce.Origin.Point;
-                ringSubVerticesList.Add(ce.Origin.Id);
-                if (ce.Destination == firstVertex)
-                {
-                    currentEdge = startEdge;
-                    break;
-                }
-
-                // Find next boundary she, rotate ccw around destination vertex
-                var breakEdge = ce.Twin;
-                var nextEdge = breakEdge.Left;
-
-                while (nextEdge != breakEdge)
-                {
-                    if (boundarySubHalfEdges.Contains(nextEdge.Id))
-                    {
-                        // Found next boundary she
-                        break;
-                    }
-                    // Continue rotating around current vertex
-                    nextEdge = nextEdge.Left;
-                }
-
-                // Check if we found a valid continuation
-                if (nextEdge == breakEdge)
-                {
-                    // No boundary continuation found - malformed boundary
-                    return false;
-                }
-
-                currentEdge = nextEdge.Id;
-            }
-
-            // Step 3: Validate and close ring
-            if (ringSubVerticesList.Count - startIndex < 3 || startEdge != currentEdge)
-            {
-                // Degenerate ring - skip (should never happen with valid topology)
-                return false;
-            }
-            ringOffsetsList.Add(ringSubVerticesList.Count);
-        }
-        if (ringSubVerticesList.Count != ringPoints.Length)
-        {
-            return false;
-        }
-        int extindex = -1;
-        var pointsSpan = ringPoints.AsSpan();
-        var verticesSpan = CollectionsMarshal.AsSpan(ringSubVerticesList);
-        int write = 0;
-        for (int i = 0; i < ringOffsetsList.Count - 1; i++)
-        {
-            int start = ringOffsetsList[i];
-            int end = ringOffsetsList[i + 1];
-            var source = pointsSpan[start..end];
-            var sourceData = verticesSpan[start..end];
-            var target = pointsSpan[write..(write + source.Length)];
-            var targetData = verticesSpan[write..(write + source.Length)];
-            VectorExtensions.CleanPolygonContourExact(precision, source, sourceData, target, targetData, out int finalCount, out double area2);
-            if (area2 > 0)
-            {
-                if (extindex != -1)
-                {
-                    // Multiple exterior ringSubVertices - topologically invalid!
-                    return false;
-                }
-                extindex = i;
-            }
-            if (finalCount < 3)
-            {
-                return false;
-            }
-            if (finalCount < end - start)
-            {
-                removedCollinear = true;
-            }
-            ringOffsetsList[i] = write;
-            write += finalCount;
-        }
-        if (extindex < 0)
-        {
-            // No exterior ring found - topologically invalid!
-            return false;
-        }
-        verticesSpan = verticesSpan[..write];
-        ringOffsetsList[^1] = write;
-        if (extindex > 0)
-        {
-            int extStart = ringOffsetsList[extindex];
-            int extEnd = ringOffsetsList[extindex + 1];
-            int extCount = extEnd - extStart;
-            var tempSpan = new int[write].AsSpan(); // Nutzung als sicherer Zwischenspeicher
-            verticesSpan.CopyTo(tempSpan);
-            tempSpan[extStart..extEnd].CopyTo(verticesSpan[..extCount]);
-            tempSpan[..extStart].CopyTo(verticesSpan[extCount..(extCount + extStart)]);
-            if (extEnd < verticesSpan.Length)
-            {
-                tempSpan[extEnd..].CopyTo(verticesSpan[(extCount + extStart)..]);
-            }
-            // Offsets in der Liste anpassen
-            for (int i = 0; i < extindex; i++)
-            {
-                ringOffsetsList[i] += extCount;
-            }
-            ringOffsetsList.RemoveRange(extindex, 2);
-            ringOffsetsList.Insert(0, extCount);
-            ringOffsetsList.Insert(0, 0);
-        }
-        ringSubVerticesList.RemoveRange(write, ringSubVerticesList.Count - write);
-        return true;
-    }
-
     public bool GetComponentRings(
-        in Precision precision,
+        in Precision precision, // Die Toleranz wird nun für den geometrischen Check benötigt
         BitSet boundarySubHalfEdges,
         out BitSet subVertices,
         out OrientedEdge[] boundaryEdges,
@@ -310,35 +176,202 @@ public sealed partial class Partition
         out bool hasNewVertices)
     {
         hasNewVertices = false;
+        removedCollinear = false;
         subVertices = new BitSet();
-        if (!GetComponentRingsInternal(precision, boundarySubHalfEdges,
-            out var ringOffsets, out var ringPointIndices, out removedCollinear))
+
+        int totalEdgesCount = boundarySubHalfEdges.Count;
+        boundaryEdges = new OrientedEdge[totalEdgesCount];
+        int edgeWriteIdx = 0;
+
+        double maxDistance = precision.PointThreshold;
+
+        // Temporärer Buffer für die Ecken des aktuellen Rings
+        Span<int> currentRingVertices = totalEdgesCount <= 256 ? stackalloc int[totalEdgesCount] : new int[totalEdgesCount];
+
+        while (boundarySubHalfEdges.TryGetFirst(out int startEdge))
         {
-            goto Failure;
-        }
-        boundaryEdges = new OrientedEdge[ringPointIndices.Count];
-        var pointsSpan = CollectionsMarshal.AsSpan(ringPointIndices);
-        for (int i = 0; i < ringOffsets.Count - 1; i++)
-        {
-            int start = ringOffsets[i];
-            int end = ringOffsets[i + 1];
-            subVertices.Add(pointsSpan[start]);
-            for (int j = start + 1; j < end; j++)
+            var firstVertex = SubHalfEdges[startEdge].Origin;
+            var currentEdge = startEdge;
+
+            int ringVerticesCount = 0;
+            int lastParent = -1;// SubHalfEdges[startEdge].Parent;
+
+            // 1. Schritt: Ring topologisch ablaufen
+            while (true)
             {
-                int id = pointsSpan[j];
-                if (SubHalfEdges[id].Origin.Vertex is null)
-                    hasNewVertices = true;
-                boundaryEdges[j - 1] = new OrientedEdge(pointsSpan[j - 1], id);
-                subVertices.Add(id);
+                if (!boundarySubHalfEdges.Remove(currentEdge))
+                {
+                    // Erfolg: Die Schleife ist sauber ausgelaufen und hat sich geschlossen
+                    currentEdge = startEdge;
+                    break;
+                }
+                var ce = SubHalfEdges[currentEdge];
+                int currentParent = ce.Parent.Id;
+                int currentVertexId = ce.Origin.Id;
+
+                // --- STUFE 1: REIN TOPOLOGISCHER FILTER ---
+                // Wenn der Parent identisch ist, ist es ein innerer Split -> sofort überspringen
+                if (currentParent == lastParent)
+                {
+                    removedCollinear = true;
+                    if (ce.Destination == firstVertex)
+                    {
+                        currentEdge = startEdge;
+                        break;
+                    }
+
+                    // Nächste Kante suchen und weiterrotieren
+                    goto FindNextEdge;
+                }
+
+                // --- STUFE 2: GEOMETRISCHER KOLINEARITÄTS-CHECK ---
+                if (ringVerticesCount >= 2)
+                {
+                    int vIdPrevPrev = currentRingVertices[ringVerticesCount - 2];
+                    int vIdPrev = currentRingVertices[ringVerticesCount - 1];
+
+                    if (IsGeometricallyCollinear(vIdPrevPrev, vIdPrev, currentVertexId, maxDistance))
+                    {
+                        currentRingVertices[ringVerticesCount - 1] = currentVertexId;
+                        lastParent = currentParent;
+                        removedCollinear = true;
+
+                        if (ce.Destination == firstVertex)
+                        {
+                            currentEdge = startEdge;
+                            break;
+                        }
+                        goto FindNextEdge;
+                    }
+                }
+
+                // Punkt als valide Ecke sichern
+                currentRingVertices[ringVerticesCount++] = currentVertexId;
+                lastParent = currentParent;
+
+                if (ce.Destination == firstVertex)
+                {
+                    if (SubHalfEdges[startEdge].Parent.Id == currentParent && ringVerticesCount > 0)
+                    {
+                        currentRingVertices[1..ringVerticesCount].CopyTo(currentRingVertices[..]);
+                        ringVerticesCount--;
+                        removedCollinear = true;
+                    }
+                    currentEdge = startEdge;
+                    break;
+                }
+
+            FindNextEdge:
+                // Nächste Rand-Halbkante über Rotation ermitteln
+                var breakEdge = ce.Twin;
+                var nextEdge = breakEdge.Left;
+                while (nextEdge != breakEdge)
+                {
+                    if (boundarySubHalfEdges.Contains(nextEdge.Id)) break;
+                    nextEdge = nextEdge.Left;
+                }
+
+                if (nextEdge == breakEdge)
+                {
+                    // Sackgassen-Schutz: Wenn keine Kante mehr im BitSet ist, aber wir am firstVertex stehen,
+                    // war das der erfolgreiche letzte Schritt.
+                    if (ce.Destination == firstVertex)
+                    {
+                        currentEdge = startEdge;
+                        break;
+                    }
+                    goto Failure; // Echter topologischer Abriss
+                }
+                currentEdge = nextEdge.Id;
             }
-            boundaryEdges[end - 1] = new OrientedEdge(pointsSpan[end - 1], pointsSpan[start]); // Close the ring
+            // --- STUFE 3: REINIGUNG DER NAHTSTELLEN AM RINGSCHLUSS ---
+            // Nach dem vollständigen Umlauf müssen wir Anfang und Ende des Rings geometrisch prüfen,
+            // da Verschmelzungsnähte exakt auf dem Start-/Endpunkt liegen können.
+            bool ringChanged;
+            do
+            {
+                ringChanged = false;
+                if (ringVerticesCount < 3) break;
+
+                // Check am Ende des Rings (Umlauf auf den Anfang)
+                if (IsGeometricallyCollinear(currentRingVertices[ringVerticesCount - 2], currentRingVertices[ringVerticesCount - 1], currentRingVertices[0], maxDistance))
+                {
+                    ringVerticesCount--;
+                    ringChanged = true;
+                    removedCollinear = true;
+                }
+                // Check am Anfang des Rings (Umlauf vom Ende her)
+                if (ringVerticesCount >= 3 && IsGeometricallyCollinear(currentRingVertices[ringVerticesCount - 1], currentRingVertices[0], currentRingVertices[1], maxDistance))
+                {
+                    currentRingVertices[1..ringVerticesCount].CopyTo(currentRingVertices[..]);
+                    ringVerticesCount--;
+                    ringChanged = true;
+                    removedCollinear = true;
+                }
+            } while (ringChanged);
+
+            if (ringVerticesCount < 3 || startEdge != currentEdge)
+            {
+                goto Failure;
+            }
+
+            // 2. Schritt: Strukturierte Daten (Edges & BitSets) fehlerfrei befüllen
+            int startVertexId = currentRingVertices[0];
+            subVertices.Add(startVertexId);
+
+            if (SubVertices[startVertexId].Vertex is null)
+                hasNewVertices = true;
+
+            for (int j = 1; j < ringVerticesCount; j++)
+            {
+                int currentVertexId = currentRingVertices[j];
+                subVertices.Add(currentVertexId);
+
+                if (SubVertices[currentVertexId].Vertex is null)
+                    hasNewVertices = true;
+
+                boundaryEdges[edgeWriteIdx++] = new OrientedEdge(currentRingVertices[j - 1], currentVertexId);
+            }
+
+            boundaryEdges[edgeWriteIdx++] = new OrientedEdge(currentRingVertices[ringVerticesCount - 1], startVertexId);
         }
+
+        if (edgeWriteIdx < totalEdgesCount)
+        {
+            Array.Resize(ref boundaryEdges, edgeWriteIdx);
+        }
+
         return true;
+
     Failure:
         boundaryEdges = [];
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsGeometricallyCollinear(int vId1, int vId2, int vId3, double threshold)
+    {
+        var p1 = Vertices[vId1].Point;
+        var p2 = Vertices[vId2].Point;
+        var p3 = Vertices[vId3].Point;
+
+        var v1 = p2 - p1;
+        var v2 = p3 - p2;
+
+        double len1Sq = Vector128.Dot(v1, v1);
+        double len2Sq = Vector128.Dot(v2, v2);
+
+        if (len1Sq < 1e-20 || len2Sq < 1e-20) return true;
+
+        // Abstand von p2 zur unendlichen Verbindungslinie p1 -> p3 (Fläche des Parallelogramms)
+        double area = (v1.GetElement(0) * v2.GetElement(1)) - (v1.GetElement(1) * v2.GetElement(0));
+        double baseLenSq = Vector128.Dot(p3 - p1, p3 - p1);
+
+        if (baseLenSq < 1e-20) return true; // Reiner Spike
+
+        double distance = Math.Abs(area) / Math.Sqrt(baseLenSq);
+        return distance <= threshold;
+    }
 
     public void GetFaceComponentBoundary(ReadOnlySpan<Face> faces, out BitSet boundarySubHalfEdges)
     {

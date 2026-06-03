@@ -1,10 +1,15 @@
-﻿using System;
+using CityGMLBuildingPartHealer.Topology2D.Core;
+
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace CityGMLBuildingPartHealer.Topology2D;
 
+/// <summary>
+/// Extracts safe rings from a set of oriented edges.
+/// </summary>
 public static class RingFinder
 {
     private readonly record struct EdgeInfo(OrientedEdge Edge, int SurfaceIndex, int OriginalPosition);
@@ -16,7 +21,6 @@ public static class RingFinder
         public int OutCount;
     }
 
-    // safeRings gibt nun eine Liste von Ringen zurück, wobei jeder Ring eine Liste aus (Vertex, SurfaceIndex) ist
     public static bool TryExtractSafeRings(Dictionary<OrientedEdge, int> edges, out List<List<(int Vertex, int SurfaceIndex)>> safeRings)
     {
         safeRings = [];
@@ -93,23 +97,16 @@ public static class RingFinder
 
             if (isPathSafe)
             {
-                // Jedes Element im Ring hält jetzt (VertexIndex, SurfaceIndex)
                 var currentRing = new List<(int Vertex, int SurfaceIndex)>();
                 currentEdgeIdx = i;
-                int finalTargetVertex = -1;
 
                 while (true)
                 {
                     extractedMask |= (1 << currentEdgeIdx);
                     var edgeInfo = edgeSpan[currentEdgeIdx];
 
-                    // Füge den Startknoten (Source) und den Oberflächen-Index hinzu
                     currentRing.Add((edgeInfo.Edge.Source, edgeInfo.SurfaceIndex));
 
-                    // Wir merken uns fortlaufend das Target, um am Ende den Ring zu schließen
-                    finalTargetVertex = edgeInfo.Edge.Target;
-
-                    // Aus dem originalen Dictionary löschen
                     edges.Remove(edgeInfo.Edge);
 
                     int nextEdgeIdx = -1;
@@ -125,10 +122,6 @@ public static class RingFinder
                     if ((extractedMask & (1 << nextEdgeIdx)) != 0) break;
                     currentEdgeIdx = nextEdgeIdx;
                 }
-
-                //// WICHTIG: Füge den allerletzten Zielknoten hinzu, um den Kreis geometrisch zu schließen.
-                //// Da hier keine neue Kante mehr beginnt, setzen wir den SurfaceIndex auf -1 (oder einen passenden Standardwert).
-                //currentRing.Add((finalTargetVertex, -1));
 
                 safeRings.Add(currentRing);
             }

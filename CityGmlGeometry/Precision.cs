@@ -4,9 +4,11 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry;
 
+/// <summary>
+/// Holds numeric tolerances and formatting rules used throughout geometry processing.
+/// </summary>
 public readonly struct Precision
 {
-    // Die Anzahl der Nachkommastellen (z.B. 3 für mm)
     public readonly int Decimals;
 
     public readonly double DecimalsThreshold;
@@ -29,7 +31,7 @@ public readonly struct Precision
         PointThreshold = pointThreshold;
         PlaneThreshold = planeThreshold;
 
-        double ds = double.Exp10(decimals);
+        double ds = double.Exp10(Decimals);
         DecimalsThreshold = 1.0 / ds;
         DecimalsThresholdSquared = DecimalsThreshold * DecimalsThreshold;
 
@@ -39,7 +41,7 @@ public readonly struct Precision
     }
 
     /// <summary>
-    /// -Rundung für ganze Vektoren (z.B. beim Einlesen).
+    /// Formats a 3D vector according to the configured decimal precision.
     /// </summary>
     public string FormatXYZ(Vector256<double> vector)
     {

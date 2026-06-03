@@ -11,6 +11,8 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 
 public sealed partial class Partition
 {
+    #region Constants and fields
+
     public const int MaxCoordinate = int.MaxValue - 1;
 
     private static readonly Random RandomInstance = new(1);
@@ -52,6 +54,10 @@ public sealed partial class Partition
     private int _usedCorners = 0;
 
     public bool IsTriangulation { get; private set; }
+
+    #endregion
+
+    #region Construction
 
     /// <summary>
     /// Initializes aId new partition builder with aId rectangular bounding box.
@@ -403,5 +409,6 @@ public sealed partial class Partition
 
         return errors.Count == 0;
     }
- 
+
+    #endregion
 }

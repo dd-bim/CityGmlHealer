@@ -13,6 +13,9 @@ namespace CityGMLBuildingPartHealer;
 public sealed partial class BuildingPartSolid
 {
 
+    /// <summary>
+    /// Merges two compatible surfaces and updates the shared contour state.
+    /// </summary>
     private bool TryMergeSurfacePair(
         int sourceSurfaceIndex,
         int targetSurfaceIndex,
@@ -48,6 +51,9 @@ public sealed partial class BuildingPartSolid
     }
 
 
+    /// <summary>
+    /// Recalculates the current point positions after topology changes.
+    /// </summary>
     private bool RecalculatePoints()
     {
         for(int vertex = 0; vertex < Points.Count; vertex++)
@@ -64,6 +70,9 @@ public sealed partial class BuildingPartSolid
         return true;
     }
 
+    /// <summary>
+    /// Selects the best surface combination for a vertex with many incident surfaces.
+    /// </summary>
     private bool TryRecalculateVertex(int vertex, BitSet incidentSurfaces)
     {
         Span<int> selectedSurfaceIndices = stackalloc int[3];

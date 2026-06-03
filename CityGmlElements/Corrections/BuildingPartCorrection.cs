@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Corrections;
 
 [Flags]
+/// <summary>
+/// Correction flags that describe how a building part was repaired or normalized.
+/// </summary>
 public enum BuildingPartCorrection
 {
     None = 0,

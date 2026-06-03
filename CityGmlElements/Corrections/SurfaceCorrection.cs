@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Corrections;
 
 [Flags]
+/// <summary>
+/// Correction flags that describe how a surface was repaired or normalized.
+/// </summary>
 public enum SurfaceCorrection
 {
     None = 0,

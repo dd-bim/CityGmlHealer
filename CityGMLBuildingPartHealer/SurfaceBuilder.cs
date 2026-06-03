@@ -1,4 +1,5 @@
 using CityGMLBuildingPartHealer.Topology2D;
+using CityGMLBuildingPartHealer.Topology2D.Core;
 
 using CityGmlElements.Elements;
 using CityGmlElements.Errors;
@@ -18,6 +19,9 @@ public static class SurfaceBuilder
 
     #region Public build entry
 
+    /// <summary>
+    /// Converts one CityGML surface into the internal planar surface representation.
+    /// </summary>
     internal static bool TryAddSurface(BuildingPartSolid buildingPartSolid, Surface surface)
     {
         ArgumentNullException.ThrowIfNull(buildingPartSolid);
@@ -42,14 +46,14 @@ public static class SurfaceBuilder
             }
 
             bool isExterior = true;
-            bool isValid = true;
+            bool isPolygonValid = true;
             foreach (var ring in polygon.LinearRings)
             {
                 if (ring.LinearRingErrors != LinearRingError.None || ring.Points.Length < 3)
                 {
                     if (isExterior)
                     {
-                        isValid = false;
+                        isPolygonValid = false;
                         break;
                     }
 
@@ -64,7 +68,7 @@ public static class SurfaceBuilder
                  ringOffsets.Add(vertices3d.Count);
             }
 
-            if (isValid)
+            if (isPolygonValid)
             {
                 validPolygonCount++;
             }
@@ -90,21 +94,14 @@ public static class SurfaceBuilder
 
         for (var i = 0; i < ringOffsets.Count - 1; i++)
         {
-            // Die originalen, unveränderten Indizes aus den CityGML-Offsets auslesen
             int origStart = ringOffsets[i];
             int origEnd = ringOffsets[i + 1];
 
-            // Die Quell-Daten des aktuellen Rings als Slice isolieren
             var source2d = points2d[origStart..origEnd];
-            var source3d = points3d[origStart..origEnd];
 
-            // Wir schneiden den Ziel-Bereich direkt am aktuellen writePtr auf.
-            // CleanPolygonContourExact liest aus source und schreibt in target!
             var target2d = points2d[writePtr..(writePtr + source2d.Length)];
-            var target3d = points3d[writePtr..(writePtr + source3d.Length)];
 
-            // Aufruf der angepassten Methode (muss source lesen und in target schreiben!)
-            if (!CleanPolygonContourExact(buildingPartSolid.Precision, source2d, source3d, target2d, target3d, out int finalCount, out _))
+            if (!PolygonPure2DCleaner.CleanPolygon2D(buildingPartSolid.Precision, source2d, target2d, out int finalCount))
             {
                 if (i == 0)
                 {
@@ -114,32 +111,17 @@ public static class SurfaceBuilder
                 continue; // Ein fehlerhaftes Loch wird einfach übersprungen
             }
 
-            // Indizes für das Dreiecksnetz aufbauen (basierend auf der tatsächlichen writePtr-Position)
             for (int j = 0; j < finalCount - 1; j++)
             {
                 int idx0 = writePtr + j;
                 int idx1 = writePtr + j + 1;
                 boundaryEdgesList.Add(new OrientedEdge { Source = idx0, Target = idx1 });
             }
-            // Ring schließen
             boundaryEdgesList.Add(new OrientedEdge { Source = writePtr + finalCount - 1, Target = writePtr });
 
-            // Der Schreib-Zeiger rückt um die Anzahl der SCHLIESSLICH GÜLTIGEN Punkte vor
             writePtr += finalCount;
         }
-        // Am Ende schneiden wir beide Spans hart auf die exakte Anzahl aller gültigen Punkte aller Ringe zu
         points2d = points2d[..writePtr];
-        points3d = points3d[..writePtr];
-
-        // Wenn die Anzahl der gültigen Punkte sich durch die Bereinigung geändert hat, müssen wir die Ebene neu berechnen und die 2D-Projektion aktualisieren
-        if (vertices3d.Count != points3d.Length)
-        {
-            if (!TryCreatePlane(buildingPartSolid.Precision, planeKind, points3d, out plane, out surfaceErrors) || plane is null)
-            {
-                goto Failed;
-            }
-            points2d = plane.ProjectToLocal(points3d).AsSpan();
-        }
 
         if (!TryGetBounds(points2d, out var min, out var max))
         {
@@ -174,6 +156,9 @@ public static class SurfaceBuilder
 
     #region Helpers
 
+    /// <summary>
+    /// Computes the axis-aligned bounds of a 2D point set.
+    /// </summary>
     internal static bool TryGetBounds(
         ReadOnlySpan<Vector128<double>> points2d,
         out Vector128<double> min,
@@ -197,6 +182,9 @@ public static class SurfaceBuilder
         return true;
     }
 
+    /// <summary>
+    /// Creates the best-fit plane for a surface based on its 3D points.
+    /// </summary>
     private static bool TryCreatePlane(
         in Precision precision,
         PlaneKind planeKind,
@@ -223,6 +211,9 @@ public static class SurfaceBuilder
 
 
 
+    /// <summary>
+    /// Maps a surface type to the preferred plane kind for healing.
+    /// </summary>
     private static PlaneKind GetPlaneKind(SurfaceType surfaceType)
         => surfaceType switch
         {

@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Corrections;
 
 [Flags]
+/// <summary>
+/// Correction flags that describe how a linear ring was repaired or normalized.
+/// </summary>
 public enum LinearRingCorrection
 {
     None = 0,

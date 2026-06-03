@@ -1,6 +1,9 @@
 ﻿namespace CityGmlElements.Errors;
 
 [Flags]
+/// <summary>
+/// Validation errors that can occur on a surface.
+/// </summary>
 public enum SurfaceError
 {
     None = 0,
@@ -12,11 +15,4 @@ public enum SurfaceError
     InvalidTopology = 1 << 9,
     Decomposed = 1 << 10,
     Removed = 1 << 11,
-    //InvalidRepresentation = 1 << 1,
-    //NotPlanar = 1 << 2,
-    //NotPlanarPointsCorrected = 1 << 3,
-    //InvalidPolygonsRemoved = 1 << 4,
-    //OverlappingPolygons = 1 << 5,
-    //
-    //IdenticalPoin
 }

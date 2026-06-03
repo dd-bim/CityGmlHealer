@@ -1,4 +1,5 @@
 using CityGMLBuildingPartHealer.Topology2D;
+using CityGMLBuildingPartHealer.Topology2D.Core;
 
 using CityGmlElements.Corrections;
 using CityGmlElements.Elements;
@@ -19,16 +20,11 @@ namespace CityGMLBuildingPartHealer;
 
 public sealed partial class BuildingPartSolid
 {
+    #region Private helpers
+
     private readonly record struct PointPlaneCandidate(int SurfaceIndex, IPlane SurfacePlane);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void CopyPlanePoints(IReadOnlyList<Vector256<double>> source, Span<Vector256<double>> destination)
-    {
-        for (int i = 0; i < source.Count; i++)
-        {
-            destination[i] = source[i];
-        }
-    }
+    #endregion
 
     #region Fields and properties
 
@@ -102,6 +98,10 @@ public sealed partial class BuildingPartSolid
 
     #region Healing pipeline
 
+    /// <summary>
+    /// Attempts to heal a valid building part and persist the healed result to SQLite.
+    /// </summary>
+    /// <returns><c>true</c> when healing and persistence succeeded.</returns>
     public static bool TryHeal(in Precision precision, SqliteConnection connection, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart)
     {
         if (buildingPart.BuildingPartErrors != BuildingPartError.None)
@@ -174,25 +174,8 @@ public sealed partial class BuildingPartSolid
         {
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
 #if DEBUG
-            var points3d = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
-            for (int s = 0; s < buildingPartSolid.SurfaceAttributes.Count; s++)
-            {
-                if (buildingPartSolid.SurfaceErrors[s] != SurfaceError.None)
-                {
-                    continue;
-                }
-                if (!SurfaceCheck.GetTriangles(buildingPartSolid.SurfaceGmlIds[s], precision,
-                    buildingPartSolid.SurfacePlanes[s],
-                 buildingPartSolid.SurfaceContours[s], points3d, out int[] triangles))
-                {
-                    return false;
-                }
-                buildingPartSolid.SurfaceTriangleIndices[s] = triangles;
-            }
-            buildingPartSolid.WriteObj(null, "failed");
+            buildingPartSolid.DumpFailedDebugState(precision, updateMissingTrianglesOnly: false, suffix: "failed");
 #endif
-
-
             goto Failed;
         }
 
@@ -205,6 +188,41 @@ public sealed partial class BuildingPartSolid
         if (!buildingPartSolid.WriteHealedBuildingPartToSqlite(buildingPart, connection))
         {
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+#if DEBUG
+            var points3d = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
+            for (int s = 0; s < buildingPartSolid.SurfaceAttributes.Count; s++)
+            {
+                if (buildingPartSolid.SurfaceErrors[s] != SurfaceError.None || buildingPartSolid.SurfaceTriangleIndices[s].Length > 0)
+                {
+                    continue;
+                }
+                if (SurfaceCheck.GetTriangles(buildingPartSolid.SurfaceGmlIds[s], precision,
+                    buildingPartSolid.SurfacePlanes[s],
+                 buildingPartSolid.SurfaceContours[s], points3d, out int[] triangles))
+                {
+                    buildingPartSolid.SurfaceTriangleIndices[s] = triangles;
+                }
+            }
+            buildingPartSolid.WriteObj(null, "failed");
+#endif
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
             goto Failed;
         }
 #if DEBUG
@@ -214,6 +232,45 @@ public sealed partial class BuildingPartSolid
     Failed:
         return false;
     }
+
+    #endregion
+
+    #region Debug helpers
+
+#if DEBUG
+    /// <summary>
+    /// Rebuilds debug triangle data for valid surfaces and exports the current state as OBJ.
+    /// </summary>
+    private void DumpFailedDebugState(in Precision precision, bool updateMissingTrianglesOnly, string suffix)
+    {
+        var points3d = CollectionsMarshal.AsSpan(Points);
+        for (int surfaceIndex = 0; surfaceIndex < SurfaceAttributes.Count; surfaceIndex++)
+        {
+            if (SurfaceErrors[surfaceIndex] != SurfaceError.None)
+            {
+                continue;
+            }
+
+            if (updateMissingTrianglesOnly && SurfaceTriangleIndices[surfaceIndex].Length > 0)
+            {
+                continue;
+            }
+
+            if (SurfaceCheck.GetTriangles(
+                    SurfaceGmlIds[surfaceIndex],
+                    precision,
+                    SurfacePlanes[surfaceIndex],
+                    SurfaceContours[surfaceIndex],
+                    points3d,
+                    out int[] triangles))
+            {
+                SurfaceTriangleIndices[surfaceIndex] = triangles;
+            }
+        }
+
+        WriteObj(null, suffix);
+    }
+#endif
 
     #endregion
 
