@@ -20,7 +20,7 @@ public sealed partial class BuildingPartSolid
 {
     #region Private helpers
 
-    private readonly record struct PointPlaneCandidate(int SurfaceIndex, IPlane SurfacePlane);
+    private readonly record struct PointPlaneCandidate(int SurfaceIndex, IPlane SurfacePlane, double Area);
 
     #endregion
 
@@ -168,59 +168,40 @@ public sealed partial class BuildingPartSolid
             goto Failed;
         }
 
+#if DEBUG
+        buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_orient");
+#endif
+
         if (!buildingPartSolid.FindHolesAndOrientSurfaces())
         {
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
 #if DEBUG
-            buildingPartSolid.DumpFailedDebugState(precision, updateMissingTrianglesOnly: false, suffix: "failed");
+            buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
             goto Failed;
         }
+#if DEBUG
+        buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_recalc");
+#endif
 
         if (!buildingPartSolid.RecalculatePoints())
         {
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+#if DEBUG
+            buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
+#endif
             goto Failed;
         }
+#if DEBUG
+        buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_healing");
+#endif
 
         if (!buildingPartSolid.WriteHealedBuildingPartToSqlite(buildingPart, connection))
         {
             buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
 #if DEBUG
-            var points3d = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
-            for (int s = 0; s < buildingPartSolid.SurfaceAttributes.Count; s++)
-            {
-                if (buildingPartSolid.SurfaceErrors[s] != SurfaceError.None || buildingPartSolid.SurfaceTriangleIndices[s].Length > 0)
-                {
-                    continue;
-                }
-                if (SurfaceCheck.GetTriangles(buildingPartSolid.SurfaceGmlIds[s], precision,
-                    buildingPartSolid.SurfacePlanes[s],
-                 buildingPartSolid.SurfaceContours[s], points3d, out int[] triangles))
-                {
-                    buildingPartSolid.SurfaceTriangleIndices[s] = triangles;
-                }
-            }
-            buildingPartSolid.WriteObj(null, "failed");
+            buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
             goto Failed;
         }
 #if DEBUG
@@ -239,17 +220,12 @@ public sealed partial class BuildingPartSolid
     /// <summary>
     /// Rebuilds debug triangle data for valid surfaces and exports the current state as OBJ.
     /// </summary>
-    private void DumpFailedDebugState(in Precision precision, bool updateMissingTrianglesOnly, string suffix)
+    private void DumpFailedDebugState(in Precision precision, string suffix)
     {
         var points3d = CollectionsMarshal.AsSpan(Points);
         for (int surfaceIndex = 0; surfaceIndex < SurfaceAttributes.Count; surfaceIndex++)
         {
-            if (SurfaceErrors[surfaceIndex] != SurfaceError.None)
-            {
-                continue;
-            }
-
-            if (updateMissingTrianglesOnly && SurfaceTriangleIndices[surfaceIndex].Length > 0)
+            if (SurfaceErrors[surfaceIndex] != SurfaceError.None || SurfaceTriangleIndices[surfaceIndex].Length > 0)
             {
                 continue;
             }
@@ -541,13 +517,6 @@ public sealed partial class BuildingPartSolid
         // Offene Ringe werden neues Surface
         foreach (var ring in rings)
         {
-            var newSurfaceId = NewSurfaceId();
-            SurfaceGmlIds.Add(newSurfaceId);
-            SurfaceTypes.Add(SurfaceType.Roof);
-            SurfaceAttributes.Add([]);
-            SurfaceErrors.Add(SurfaceError.None);
-            SurfaceCorrections.Add(SurfaceCorrection.NewSurface);
-            SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
 
             int src = ring[^1].Vertex;
             var contourPoints = new BitSet();
@@ -562,12 +531,20 @@ public sealed partial class BuildingPartSolid
                     points.Add(pointSpan[src]);
             }
             var planePoints = CollectionsMarshal.AsSpan(points);
-            if (!IPlane.TryCreate(PlaneKind.General, Precision, planePoints, out var plane))
+            if (!IPlane.TryCreate(PlaneKind.General, Precision, planePoints, out var plane) || plane is null)
             {
                 return false;
             }
+            var area = VectorExtensions.CalculatePolygonArea(planePoints, plane.Normal);
+            var newSurfaceId = NewSurfaceId();
+            SurfaceGmlIds.Add(newSurfaceId);
+            SurfaceTypes.Add(SurfaceType.Roof);
+            SurfaceAttributes.Add([]);
+            SurfaceErrors.Add(SurfaceError.None);
+            SurfaceCorrections.Add(SurfaceCorrection.NewSurface);
+            SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
             SurfacePlanes.Add(plane!);
-            var contour = new SurfaceContour(contourPoints, contourEdges);
+            var contour = new SurfaceContour(contourPoints, contourEdges, area);
             SurfaceContours.Add(contour);
         }
 
@@ -676,93 +653,93 @@ public sealed partial class BuildingPartSolid
         }
     }
 
-    private const double Epsilon = 1e-12; // Schützt vor ungenauen Determinanten bei fast identischen Winkeln
+    //private const double Epsilon = 1e-12; // Schützt vor ungenauen Determinanten bei fast identischen Winkeln
 
-    private List<CollinearEdgeGroup> ProcessAndGroupEdges(int src, List<SortItem> list)
-    {
-        if (list.Count == 0) return [];
+    //private List<CollinearEdgeGroup> ProcessAndGroupEdges(int src, List<SortItem> list)
+    //{
+    //    if (list.Count == 0) return [];
 
-        // 1. Akkumulation der Normale via nativer SIMD-Befehle
-        var nrm = Vector256<double>.Zero;
-        foreach (var item in list)
-        {
-            var plane = SurfacePlanes[item.SurfaceIdx];
-            nrm = Vector256.FusedMultiplyAdd(plane.Normal, Vector256.Create(plane.Weight), nrm);
-        }
+    //    // 1. Akkumulation der Normale via nativer SIMD-Befehle
+    //    var nrm = Vector256<double>.Zero;
+    //    foreach (var item in list)
+    //    {
+    //        var plane = SurfacePlanes[item.SurfaceIdx];
+    //        nrm = Vector256.FusedMultiplyAdd(plane.Normal, Vector256.Create(plane.Weight), nrm);
+    //    }
 
-        // 2. Basisvektoren der Ebene bestimmen
-        var srcP = Points[src];
-        nrm = nrm.Normalize();
-        nrm.CreateOrthonormalBasis(out var uAxis, out var vAxis);
+    //    // 2. Basisvektoren der Ebene bestimmen
+    //    var srcP = Points[src];
+    //    nrm = nrm.Normalize();
+    //    nrm.CreateOrthonormalBasis(out var uAxis, out var vAxis);
 
-        // 3. Allokationsfreier Speicher aus dem Pool
-        Span<SortItem> sortedItems = CollectionsMarshal.AsSpan(list);
+    //    // 3. Allokationsfreier Speicher aus dem Pool
+    //    Span<SortItem> sortedItems = CollectionsMarshal.AsSpan(list);
 
-        for (int i = 0; i < sortedItems.Length; i++)
-        {
-            ref var item = ref sortedItems[i];
-            var dir = Points[item.Target] - srcP;
+    //    for (int i = 0; i < sortedItems.Length; i++)
+    //    {
+    //        ref var item = ref sortedItems[i];
+    //        var dir = Points[item.Target] - srcP;
 
-            // Reine SIMD-Projektion (Skalarprodukt)
-            double x = Vector256.Dot(dir, uAxis);
-            double y = Vector256.Dot(dir, vAxis);
-            item.Set(x, y);
-        }
+    //        // Reine SIMD-Projektion (Skalarprodukt)
+    //        double x = Vector256.Dot(dir, uAxis);
+    //        double y = Vector256.Dot(dir, vAxis);
+    //        item.Set(x, y);
+    //    }
 
-        // 4. Widerspruchsfreier Sortier-Comparer
-        sortedItems.Sort((a, b) =>
-        {
-            // Exakte Halbraum-Klassifizierung
-            bool aUp = a.XY[1] > 0 || (a.XY[1] == 0 && a.XY[0] >= 0);
-            bool bUp = b.XY[1] > 0 || (b.XY[1] == 0 && b.XY[0] >= 0);
+    //    // 4. Widerspruchsfreier Sortier-Comparer
+    //    sortedItems.Sort((a, b) =>
+    //    {
+    //        // Exakte Halbraum-Klassifizierung
+    //        bool aUp = a.XY[1] > 0 || (a.XY[1] == 0 && a.XY[0] >= 0);
+    //        bool bUp = b.XY[1] > 0 || (b.XY[1] == 0 && b.XY[0] >= 0);
 
-            if (aUp != bUp) return aUp ? -1 : 1;
+    //        if (aUp != bUp) return aUp ? -1 : 1;
 
-            // 2D-Determinante für relative CCW-Lage
-            double det = Vector128.Dot(a.N, b.XY);
+    //        // 2D-Determinante für relative CCW-Lage
+    //        double det = Vector128.Dot(a.N, b.XY);
 
-            if (det > Epsilon) return -1;
-            if (det < -Epsilon) return 1;
+    //        if (det > Epsilon) return -1;
+    //        if (det < -Epsilon) return 1;
 
-            // Verhindert ein "Springen" naheliegender Punkte
-            if (Math.Abs(a.Length - b.Length) > Epsilon)
-            {
-                return a.Length.CompareTo(b.Length);
-            }
+    //        // Verhindert ein "Springen" naheliegender Punkte
+    //        if (Math.Abs(a.Length - b.Length) > Epsilon)
+    //        {
+    //            return a.Length.CompareTo(b.Length);
+    //        }
 
-            // Absolut konsistenter Fallback über die ID (Garantiert strenge schwache Ordnung)
-            return a.Target.CompareTo(b.Target);
-        });
+    //        // Absolut konsistenter Fallback über die ID (Garantiert strenge schwache Ordnung)
+    //        return a.Target.CompareTo(b.Target);
+    //    });
 
-        // SCHRITT 2: Kollineare Kanten in Gruppen zusammenfassen
-        var groupedEdges = new List<CollinearEdgeGroup>(sortedItems.Length);
-        var pointsSpan = CollectionsMarshal.AsSpan(Points);
-        foreach (var item in sortedItems)
-        {
-            bool matched = false;
+    //    // SCHRITT 2: Kollineare Kanten in Gruppen zusammenfassen
+    //    var groupedEdges = new List<CollinearEdgeGroup>(sortedItems.Length);
+    //    var pointsSpan = CollectionsMarshal.AsSpan(Points);
+    //    foreach (var item in sortedItems)
+    //    {
+    //        bool matched = false;
 
-            // Da wir im Uhrzeigersinn sortiert haben, müssen wir meistens nur 
-            // die letzte Gruppe prüfen. Zur absoluten Sicherheit prüfen wir die bestehenden Gruppen.
-            for (int i = groupedEdges.Count - 1; i >= 0; i--)
-            {
-                var group = groupedEdges[i];
-                if (group.AddCollinearItem(Precision, item, pointsSpan))
-                {
-                    matched = true;
-                    break;
-                }
-            }
+    //        // Da wir im Uhrzeigersinn sortiert haben, müssen wir meistens nur 
+    //        // die letzte Gruppe prüfen. Zur absoluten Sicherheit prüfen wir die bestehenden Gruppen.
+    //        for (int i = groupedEdges.Count - 1; i >= 0; i--)
+    //        {
+    //            var group = groupedEdges[i];
+    //            if (group.AddCollinearItem(Precision, item, pointsSpan))
+    //            {
+    //                matched = true;
+    //                break;
+    //            }
+    //        }
 
-            if (!matched)
-            {
-                // Neue Richtungsgruppe aufmachen
-                var newGroup = new CollinearEdgeGroup(src, item, pointsSpan);
-                groupedEdges.Add(newGroup);
-            }
-        }
+    //        if (!matched)
+    //        {
+    //            // Neue Richtungsgruppe aufmachen
+    //            var newGroup = new CollinearEdgeGroup(src, item, pointsSpan);
+    //            groupedEdges.Add(newGroup);
+    //        }
+    //    }
 
-        return groupedEdges;
-    }
+    //    return groupedEdges;
+    //}
 
     #endregion
 

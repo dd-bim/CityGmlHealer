@@ -18,19 +18,23 @@ public sealed class SurfaceContour
 
     public HashSet<OrientedEdge> Edges { get; private set; }
 
+    public double Area { get; private set; }
+
     public SurfaceContour()
     {
         PointIndices = new BitSet();
         Edges = [];
+        Area = 0;
     }
 
-    public SurfaceContour(BitSet pointIndices, HashSet<OrientedEdge> edges)
+    public SurfaceContour(BitSet pointIndices, HashSet<OrientedEdge> edges, double area)
     {
         PointIndices = pointIndices;
         Edges = edges ?? throw new ArgumentNullException(nameof(edges));
+        Area = area;
     }
 
-    public SurfaceContour(HashSet<OrientedEdge> edges)
+    public SurfaceContour(HashSet<OrientedEdge> edges, double area)
     {
         PointIndices = new BitSet();
         foreach (var edge in edges)
@@ -38,6 +42,7 @@ public sealed class SurfaceContour
             PointIndices.Add(edge.Source);
         }
         Edges = edges;
+        Area = area;
     }
 
     public bool IsInValid => PointIndices.Count < 3 || Edges.Count < 3;
@@ -75,7 +80,7 @@ public sealed class SurfaceContour
             invertedEdges.Add(edge.Flipped);
         }
         var invertedPointIndices = PointIndices;
-        return new SurfaceContour(invertedPointIndices, invertedEdges);
+        return new SurfaceContour(invertedPointIndices, invertedEdges, Area);
     }
 
     public bool AddCollinearPoints(
@@ -127,7 +132,7 @@ public sealed class SurfaceContour
         SplitEdges(precision, points, mergedEdges, Edges, other.PointIndices, edgeLengths, edgeIndices);
         SplitEdges(precision, points, mergedEdges, other.Edges, PointIndices, edgeLengths, edgeIndices);
         var mergedPointIndices = PointIndices.Union(other.PointIndices);
-        return new SurfaceContour(mergedPointIndices, mergedEdges);
+        return new SurfaceContour(mergedPointIndices, mergedEdges, Area + other.Area);
     }
 
     private static void SplitEdges(

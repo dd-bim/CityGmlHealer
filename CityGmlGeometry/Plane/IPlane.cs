@@ -8,7 +8,6 @@ public interface IPlane
     public const double MaxOutliersRatio = 0.33333333333333337; // Keep at least 66% of the points for plane fitting
 
     Vector256<double> Normal { get; }
-    double Weight { get; }
     double D { get; }
     Vector256<double>[] InputPoints3d { get; }
 
@@ -95,9 +94,10 @@ public interface IPlane
         return false;
     }
 
-    static double ComputeIntersectionQuality(IPlane p1, IPlane p2, IPlane p3)
+    static double ComputeIntersectionQuality(
+        IPlane p1, IPlane p2, IPlane p3,
+        double w1, double w2, double w3)
     {
-        double w1 = p1.Weight, w2 = p2.Weight, w3 = p3.Weight;
         double minW = w1 < w2 && w1 < w3 ? w1 : w2 < w3 ? w2 : w3;
         double maxW = w1 > w2 && w1 > w3 ? w1 : w2 > w3 ? w2 : w3;
         double wQuality = minW / maxW;

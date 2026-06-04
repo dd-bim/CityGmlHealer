@@ -106,10 +106,10 @@ public sealed partial class Partition
     }
 
     internal static bool TryCreate(in Precision precision,
-        ReadOnlySpan<Vector128<double>> points, 
-        Vector128<double> min, 
+        ReadOnlySpan<Vector128<double>> points,
+        Vector128<double> min,
         Vector128<double> max,
-        out double deduplicationTolerance, 
+        out double deduplicationTolerance,
         out Partition? partition,
         out int[] mapping)
     {
@@ -124,9 +124,9 @@ public sealed partial class Partition
         return TryCreate(points, min, max, scaleToInteger, scaleToDouble, deduplicationTolerance, out partition, out mapping);
     }
 
-    internal static bool TryCreate(ReadOnlySpan<Vector128<double>> points, 
-        Vector128<double> min, 
-        Vector128<double> max, 
+    internal static bool TryCreate(ReadOnlySpan<Vector128<double>> points,
+        Vector128<double> min,
+        Vector128<double> max,
         Vector128<double> scaleToInteger,
         Vector128<double> scaleToDouble,
         double deduplicationTolerance,
@@ -157,10 +157,18 @@ public sealed partial class Partition
         var ca = partition.CreateHalfEdge(vc, va).FirstSub;
         partition.CreateFace(ab, bc, ca);
         SetFace(partition.Exterior, ab.Twin, ca.Twin, bc.Twin);
+        partition._startSubHalfEdgeId = ab.Id;
 
-        for(int i = 3; i < uniquePoints.Length; i++)
+#if false
+        partition.WriteSvg("initial.svg", []);
+#endif
+
+        for (int i = 3; i < uniquePoints.Length; i++)
         {
             partition.InsertPoint(uniquePoints[i]);
+#if false
+            partition.WriteSvg($"insert_{i}.svg", []);
+#endif
         }
 
         return true;
@@ -331,7 +339,7 @@ public sealed partial class Partition
             {
                 errors.Add($"SubHalfEdge from {she.Origin.Point} to {she.Destination.Point} has null Prev reference.");
             }
-            else if(she.Prev.Next != she)
+            else if (she.Prev.Next != she)
             {
                 errors.Add($"SubHalfEdge from {she.Origin.Point} to {she.Destination.Point} has inconsistent Prev/Next relationship.");
             }
@@ -339,11 +347,11 @@ public sealed partial class Partition
             {
                 errors.Add($"SubHalfEdge from {she.Origin.Point} to {she.Destination.Point} has null Next reference.");
             }
-            if(she.Twin == null || she.Twin.Twin != she)
+            if (she.Twin == null || she.Twin.Twin != she)
             {
                 errors.Add($"SubHalfEdge from {she.Origin.Point} to {she.Destination.Point} has inconsistent twin relationship.");
             }
-            if(she.Parent == null)
+            if (she.Parent == null)
             {
                 errors.Add($"SubHalfEdge from {she.Origin.Point} to {she.Destination.Point} has null parent reference.");
             }
@@ -362,13 +370,13 @@ public sealed partial class Partition
             }
         }
 
-        foreach(var sv in SubVertices)
+        foreach (var sv in SubVertices)
         {
             if (sv.Vertex != null && sv.Vertex.SubVertex != sv)
             {
                 errors.Add($"SubVertex at {sv.Point} has inconsistent vertex relationship.");
             }
-            if(sv.Incident == null || sv.Incident.Origin != sv)
+            if (sv.Incident == null || sv.Incident.Origin != sv)
             {
                 errors.Add($"SubVertex at {sv.Point} has inconsistent incident halfedge relationship.");
                 continue;
@@ -384,13 +392,13 @@ public sealed partial class Partition
                 }
                 curr = curr.Twin.Next;
             } while (curr != sv.Incident && guard-- > 0);
-            if(guard <= 0)
+            if (guard <= 0)
             {
                 errors.Add($"SubVertex at {sv.Point} has a cycle in its incident halfedge relationships.");
             }
         }
 
-        foreach(var f in Faces)
+        foreach (var f in Faces)
         {
             if (f.Anchor == null)
             {

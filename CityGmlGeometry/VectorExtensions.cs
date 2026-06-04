@@ -556,6 +556,60 @@ public static class VectorExtensions
         );
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double CalculatePolygonArea(ReadOnlySpan<Vector256<double>> points, Vector256<double> normal)
+    {
+        if (points.Length < 3) return 0.0;
+
+        // 1. Dominante Achse der Normale bestimmen (Größter Absolutwert)
+        double nx = Math.Abs(normal[0]);
+        double ny = Math.Abs(normal[1]);
+        double nz = Math.Abs(normal[2]);
+
+        double area2D = 0.0;
+        int prev = points.Length - 1;
+
+        // 2. Fallunterscheidung nach dominanter Achse (Projektion auf Koordinatenebene)
+        if (nz >= nx && nz >= ny)
+        {
+            // Projektion auf die X-Y Ebene (Z wird ignoriert)
+            // Gaußsche Trapezformel: Sum( X_i * Y_{i+1} - X_{i+1} * Y_i )
+            for (int i = 0; i < points.Length; i++)
+            {
+                var pPrev = points[prev];
+                var pCurrent = points[i];
+                area2D += (pPrev[0] * pCurrent[1]) - (pCurrent[0] * pPrev[1]);
+                prev = i;
+            }
+            // Zurück-Projektion auf 3D über die Z-Komponente der Normale
+            return 0.5 * Math.Abs(area2D) / nz;
+        }
+        else if (ny >= nx)
+        {
+            // Projektion auf die X-Z Ebene (Y wird ignoriert)
+            for (int i = 0; i < points.Length; i++)
+            {
+                var pPrev = points[prev];
+                var pCurrent = points[i];
+                area2D += (pPrev[2] * pCurrent[0]) - (pCurrent[2] * pPrev[0]);
+                prev = i;
+            }
+            return 0.5 * Math.Abs(area2D) / ny;
+        }
+        else
+        {
+            // Projektion auf die Y-Z Ebene (X wird ignoriert)
+            for (int i = 0; i < points.Length; i++)
+            {
+                var pPrev = points[prev];
+                var pCurrent = points[i];
+                area2D += (pPrev[1] * pCurrent[2]) - (pCurrent[1] * pPrev[2]);
+                prev = i;
+            }
+            return 0.5 * Math.Abs(area2D) / nx;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool Lesser(this Vector128<double> v, Vector128<double> other)
     {

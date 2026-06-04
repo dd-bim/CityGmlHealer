@@ -48,7 +48,7 @@ public static class SurfaceCheck
 
         if (!TryInner(surfaceId, 5, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
          min, max, inputPoints, inputBoundaryEdges, out var subVertices,
-         out OrientedEdge[] boundaryEdges, out var usedSubVertices, out surfaceErrors))
+         out OrientedEdge[] boundaryEdges, out var usedSubVertices, out surfaceErrors, out double area))
         {
             goto Failure;
         }
@@ -71,7 +71,7 @@ public static class SurfaceCheck
             contourEdges.Add(new OrientedEdge(vertexMap[edge.Source], vertexMap[edge.Target]));
         }
 
-        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges);
+        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
 
         return true;
     Failure:
@@ -130,7 +130,7 @@ public static class SurfaceCheck
         if (!TryInner(surfaceId, 5, true, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
              min, max, points2d, edges, out var subVertices,
              out OrientedEdge[] boundaryEdges, out var usedSubVertices,
-             out _))
+             out _, out double area))
         {
             goto Failure;
         }
@@ -176,7 +176,7 @@ public static class SurfaceCheck
 
         newPoints = [.. newPointsList];
         //outputPatch = SurfacePatch.Create(boundaryEdges, polygonFaces, vertexMap, subHalfEdgesCount);
-        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges);
+        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
 
         return true;
     Failure:
@@ -284,7 +284,8 @@ public static class SurfaceCheck
          out SubVertex[] subVertices,
          out OrientedEdge[] boundaryEdges,
          out BitSet usedSubVertices,
-         out SurfaceError surfaceErrors)
+         out SurfaceError surfaceErrors,
+         out double area)
     {
         if (count == 0)
         {
@@ -342,7 +343,10 @@ public static class SurfaceCheck
         }
         var polygonFaces = CollectionsMarshal.AsSpan(polygonFacesList);
         partition.GetFaceComponentBoundary(polygonFaces, out var boundarySubHalfEdges);
-        if (!partition.GetComponentRings(precision, boundarySubHalfEdges, out usedSubVertices, out boundaryEdges, out bool removedCollinear, out bool hasNewVertices)
+        if (!partition.GetComponentRings(precision, boundarySubHalfEdges, 
+            out usedSubVertices, out boundaryEdges, 
+            out bool removedCollinear, out bool hasNewVertices,
+            out area)
             || usedSubVertices.Count < 3 || boundaryEdges.Length < 3)
         {
             surfaceErrors = SurfaceError.InvalidTopology;
@@ -369,7 +373,7 @@ public static class SurfaceCheck
             }
             return TryInner(surfaceId, --count, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
                 min, max, newInputPoints, boundaryEdges, out subVertices, out boundaryEdges,
-                out usedSubVertices, out surfaceErrors);
+                out usedSubVertices, out surfaceErrors, out area);
         }
 #if DEBUG
         var wn = partition.ClassifyFaces();
@@ -381,6 +385,7 @@ public static class SurfaceCheck
         subVertices = [];
         usedSubVertices = new BitSet();
         boundaryEdges = [];
+        area = 0;
         return false;
     }
 

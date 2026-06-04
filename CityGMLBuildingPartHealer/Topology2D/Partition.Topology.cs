@@ -173,7 +173,8 @@ public sealed partial class Partition
         out BitSet subVertices,
         out OrientedEdge[] boundaryEdges,
         out bool removedCollinear,
-        out bool hasNewVertices)
+        out bool hasNewVertices,
+        out double area)
     {
         hasNewVertices = false;
         removedCollinear = false;
@@ -184,6 +185,7 @@ public sealed partial class Partition
         int edgeWriteIdx = 0;
 
         double maxDistance = precision.PointThreshold;
+        area = 0;
 
         // Temporärer Buffer für die Ecken des aktuellen Rings
         Span<int> currentRingVertices = totalEdgesCount <= 256 ? stackalloc int[totalEdgesCount] : new int[totalEdgesCount];
@@ -322,6 +324,7 @@ public sealed partial class Partition
             if (SubVertices[startVertexId].Vertex is null)
                 hasNewVertices = true;
 
+            int prevVertexId = startVertexId;
             for (int j = 1; j < ringVerticesCount; j++)
             {
                 int currentVertexId = currentRingVertices[j];
@@ -329,22 +332,24 @@ public sealed partial class Partition
 
                 if (SubVertices[currentVertexId].Vertex is null)
                     hasNewVertices = true;
-
-                boundaryEdges[edgeWriteIdx++] = new OrientedEdge(currentRingVertices[j - 1], currentVertexId);
+                area += SubVertices[prevVertexId].Point.Area2(SubVertices[currentVertexId].Point);
+                boundaryEdges[edgeWriteIdx++] = new OrientedEdge(prevVertexId, currentVertexId);
+                prevVertexId = currentVertexId;
             }
-
-            boundaryEdges[edgeWriteIdx++] = new OrientedEdge(currentRingVertices[ringVerticesCount - 1], startVertexId);
+            area += SubVertices[prevVertexId].Point.Area2(SubVertices[startVertexId].Point);
+            boundaryEdges[edgeWriteIdx++] = new OrientedEdge(prevVertexId, startVertexId);
         }
 
         if (edgeWriteIdx < totalEdgesCount)
         {
             Array.Resize(ref boundaryEdges, edgeWriteIdx);
         }
-
+        area *= 0.5;
         return true;
 
     Failure:
         boundaryEdges = [];
+        area = 0;
         return false;
     }
 

@@ -50,16 +50,25 @@ public sealed partial class Partition
                 else if (abSign == 1)
                 {
                     // Point outside triangulation - extend triangle from edge
-                    ExtendTriangle(ab, vertex);
-                    var curr = ab.Next.Twin;
+                    var (forward, reverse) =ExtendTriangle(ab, vertex);
+#if false
+                    WriteSvg("after_extension.svg", []);
+#endif
+                    var curr = forward;
                     while(CloseIfConcave(curr, out var ac))
                     {
+#if false
+                        WriteSvg("after_concave_f.svg", []);
+#endif
                         curr = ac;
                     }
-                    curr = ab.Prev.Twin.Prev;
+                    curr = reverse;
                     while (CloseIfConcave(curr, out var ac))
                     {
                         curr = ac.Prev;
+#if false
+                        WriteSvg("after_concave_r.svg", []);
+#endif
                     }
                     break;
                 }
@@ -120,13 +129,13 @@ public sealed partial class Partition
 
         // Cache starting position for next insertion
         _startSubHalfEdgeId = ab.Face != Exterior ? ab.Id : ab.Twin.Id;
-#if DEBUG
+#if false
         WriteSvg($"insert_{Vertices.Count}.svg", []);
 #endif
         return vertex;
     }
 
-    private void ExtendTriangle(SubHalfEdge ab, Vertex v)
+    private (SubHalfEdge forward, SubHalfEdge reverse) ExtendTriangle(SubHalfEdge ab, Vertex v)
     {
         var ba = ab.Twin;
         var abNext = ab.Next;
@@ -152,11 +161,15 @@ public sealed partial class Partition
         av.Face = Exterior;
         vb.Face = Exterior;
 
+        var forward = vb;
+        var reverse = abPrev;
+
         _subHalfEdgeQueueCache.Clear();
         _subHalfEdgeSetCache.Clear();
         _subHalfEdgeSetCache.Add(ba);
         _subHalfEdgeQueueCache.Enqueue(ba);
         EnforceDelaunay();
+        return (forward, reverse);
     }
 
     private bool CloseIfConcave(SubHalfEdge ab, out SubHalfEdge ac)
@@ -586,7 +599,7 @@ public sealed partial class Partition
             || abFace == Exterior || baFace == Exterior
             || sab.Twin != sba)
             return false;
-#if DEBUG
+#if false
         WriteSvg($"before_flip.svg", []);
 #endif
 
@@ -649,7 +662,7 @@ public sealed partial class Partition
             _subHalfEdgeQueueCache.Enqueue(sad.Twin);
         if (_subHalfEdgeSetCache.Add(sdb.Twin))
             _subHalfEdgeQueueCache.Enqueue(sdb.Twin);
-#if DEBUG
+#if false
         WriteSvg($"after_flip.svg", []);
 #endif
 

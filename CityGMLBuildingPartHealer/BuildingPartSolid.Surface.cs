@@ -102,7 +102,10 @@ public sealed partial class BuildingPartSolid
         var keep = new BitSet();
         foreach (int surfaceIndex in incidentSurfaces)
         {
-            candidates.Add(new PointPlaneCandidate(surfaceIndex, SurfacePlanes[surfaceIndex]));
+            candidates.Add(new PointPlaneCandidate(
+                surfaceIndex, 
+                SurfacePlanes[surfaceIndex], 
+                SurfaceContours[surfaceIndex].Area));
             if (!(SurfaceContours[surfaceIndex].IsTriangle || SurfaceTypes[surfaceIndex] == SurfaceType.Roof))
             {
                 keep.Add(surfaceIndex);
@@ -136,7 +139,9 @@ public sealed partial class BuildingPartSolid
                     selectedSurfaceIndices[2] = ck.SurfaceIndex;
                     if (TryProjectVertex(vertex, selectedSurfaceIndices))
                     {
-                        results.Add((IPlane.ComputeIntersectionQuality(ci.SurfacePlane, cj.SurfacePlane, ck.SurfacePlane),
+                        results.Add((IPlane.ComputeIntersectionQuality(
+                            ci.SurfacePlane, cj.SurfacePlane, ck.SurfacePlane,
+                            ci.Area, cj.Area, ck.Area),
                             ci.SurfaceIndex, cj.SurfaceIndex, ck.SurfaceIndex));
                     }
                 }

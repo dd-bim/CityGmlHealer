@@ -13,7 +13,6 @@ public sealed class HorizontalPlane : IPlane
 
     private HorizontalPlane(
         Vector256<double> mean,
-        double weight,
         Vector256<double> sum,
         ReadOnlySpan<Vector256<double>> inputPoints3d)
     {
@@ -21,13 +20,11 @@ public sealed class HorizontalPlane : IPlane
         _meanY = mean[1];
         _meanZ = mean[2];
         _d = -_meanZ;
-        Weight = weight;
         _sum = sum;
         InputPoints3d = inputPoints3d.ToArray();
     }
 
     public Vector256<double> Normal => VectorExtensions.NegUnitZ;
-    public double Weight { get; }
     public double D => _d;
     public int Count => InputPoints3d.Length;
 
@@ -67,8 +64,7 @@ public sealed class HorizontalPlane : IPlane
             int outlier = FindOutlier(in precision, points, mean[2]);
             if (outlier < 0)
             {
-                double weight = ComputeWeight(points.Length, sum, sumSq);
-                plane = new HorizontalPlane(mean, weight, sum, points);
+                plane = new HorizontalPlane(mean, sum, points);
                 return true;
             }
 
@@ -198,14 +194,4 @@ public sealed class HorizontalPlane : IPlane
         sumSq = Vector256.FusedMultiplyAdd(-point, point, sumSq);
     }
 
-    private static double ComputeWeight(int count, Vector256<double> sum, Vector256<double> sumSq)
-    {
-        double invN = 1.0 / count;
-        var negMean = sum * (-invN);
-        var ss = Vector256.FusedMultiplyAdd(sum, negMean, sumSq);
-        double areaWeight = Vector128.Sum(ss.GetLower());
-        double ssZ = Math.Max(0.0, ss[2]);
-        double varMeanZ = ssZ / ((double)count * (count - 1));
-        return Math.Sqrt(areaWeight / Math.Max(varMeanZ, 1e-18));
-    }
 }
