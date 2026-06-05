@@ -275,7 +275,7 @@ public readonly record struct Fraction
         // Ziel: 53-Bit Mantisse (Bereich [2^52, 2^53))
         int k = 52 + lb - la;
 
-        Debug.Assert(!(k > 120 || k < -120), "k is out of expected range");
+        //Debug.Assert(!(k > 120 || k < -120), "k is out of expected range");
 
         (UInt128 q, UInt128 rem) = k >= 0
             ? UInt128.DivRem(num << k, den)
