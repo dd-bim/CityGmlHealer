@@ -178,7 +178,7 @@ public sealed class GeneralPlane : IPlane
             if (IPlane.Square(Vector256.Dot(p - mean, normal)) > maxThresholdSq && --maxOutlierCount < 0)
                 return false;
         }
-        if(!TryCreate(in precision, points, out var generalPlane))
+        if (!TryCreate(in precision, points, out var generalPlane))
             return false;
         mergedPlane = generalPlane;
         return true;
@@ -303,19 +303,19 @@ public sealed class GeneralPlane : IPlane
         if (!calculateMajorAxis)
             return (vMin, Vector256<double>.Zero, lambdaMin);
 
-        Vector256<double> vMax =  (vMin == v1) ? ((d2 >= d3) ? v2 : v3) 
+        Vector256<double> vMax = (vMin == v1) ? ((d2 >= d3) ? v2 : v3)
             : (vMin == v2) ? ((d1 >= d3) ? v1 : v3) : ((d1 >= d2) ? v1 : v2);
         return (vMin, vMax, lambdaMin);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Rotate(
-        ref double d1, 
-        ref double d2, 
-        ref double off, 
-        ref double a, 
-        ref double b, 
-        ref Vector256<double> v1, 
+        ref double d1,
+        ref double d2,
+        ref double off,
+        ref double a,
+        ref double b,
+        ref Vector256<double> v1,
         ref Vector256<double> v2)
     {
         if (Math.Abs(off) < 1e-25)
@@ -338,11 +338,11 @@ public sealed class GeneralPlane : IPlane
         v2 = Vector256.FusedMultiplyAdd(vs, v1Old, v2 * vc);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)] 
-    private static void RemovePoint(int outlier, 
-        ref Span<Vector256<double>> points, 
-        ref Vector256<double> sum, 
-        ref Vector256<double> sumSq, 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void RemovePoint(int outlier,
+        ref Span<Vector256<double>> points,
+        ref Vector256<double> sum,
+        ref Vector256<double> sumSq,
         ref Vector256<double> sumCross)
     {
         var point = points[outlier];
@@ -366,7 +366,9 @@ public sealed class GeneralPlane : IPlane
             if (current > thresholdSq)
             {
                 thresholdSq = current;
-                outlier = i; } }
+                outlier = i;
+            }
+        }
         return outlier;
     }
 
