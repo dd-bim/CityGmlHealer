@@ -41,6 +41,8 @@ internal class Program
                 File.Delete(file);
             }
 #endif
+            int sucess = 0;
+            int failed = 0;
 
             var precision = new Precision(decimals, pointThreshold, planeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
@@ -96,7 +98,7 @@ internal class Program
                             {
                                 if (buildingPart.BuildingPartErrors == CityGmlElements.Errors.BuildingPartError.None)
                                 {
-#if DEBUG
+#if false
                                     buildingPart.WriteObj(null, "original");
 #endif
                                     Console.Write($"    Healing BuildingPart: {buildingPart.PartGmlId ?? "unknown"}...");
@@ -104,6 +106,7 @@ internal class Program
                                     if (BuildingPartSolid.TryHeal(precision, connection, cityGmlFileSqlId, buildingSqlId, buildingPart))
                                     {
                                         Console.WriteLine(" ✓ Success");
+                                        sucess++;
                                     }
                                     else
                                     {
@@ -112,6 +115,7 @@ internal class Program
                                         {
                                             Console.WriteLine($"      Error: Failed to write invalid BuildingPart to database.");
                                         }
+                                        failed++;
                                     }
                                 }
                                 else
@@ -129,6 +133,9 @@ internal class Program
 
                 Console.WriteLine();
                 Console.WriteLine("Processing completed successfully.");
+                Console.WriteLine($"  Total BuildingParts healed successfully: {sucess}");
+                Console.WriteLine($"  Total BuildingParts failed to heal: {failed}");
+                Console.WriteLine($"  Relative BuildingParts failed: {failed / (sucess + failed) * 100:F2}%");
             }
             catch (Exception ex)
             {

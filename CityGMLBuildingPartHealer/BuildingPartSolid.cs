@@ -102,113 +102,121 @@ public sealed partial class BuildingPartSolid
     /// <returns><c>true</c> when healing and persistence succeeded.</returns>
     public static bool TryHeal(in Precision precision, SqliteConnection connection, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart)
     {
-        if (buildingPart.BuildingPartErrors != BuildingPartError.None)
+        try
         {
-            return false;
-        }
-        var buildingPartSolid = new BuildingPartSolid(precision, cityGmlFileSqlId, buildingSqlId, buildingPart);
-        int validGroundSurfaces = 0, validRoofSurfaces = 0, validWallSurfaces = 0;
+            if (buildingPart.BuildingPartErrors != BuildingPartError.None)
+            {
+                return false;
+            }
+            var buildingPartSolid = new BuildingPartSolid(precision, cityGmlFileSqlId, buildingSqlId, buildingPart);
+            int validGroundSurfaces = 0, validRoofSurfaces = 0, validWallSurfaces = 0;
 
-        foreach (var surface in buildingPart.Surfaces)
-        {
-#if DEBUG
+            foreach (var surface in buildingPart.Surfaces)
+            {
+#if false
             int count = buildingPartSolid.Points.Count;
             Console.Write("Processing surface {0} of type {1} with {2} polygons and {3} points. ", surface.GmlId, surface.SurfaceType, surface.Polygons.Length, surface.PointCount);
 #endif
-            if (SurfaceBuilder.TryAddSurface(buildingPartSolid, surface))
-            {
-                switch (surface.SurfaceType)
+                if (SurfaceBuilder.TryAddSurface(buildingPartSolid, surface))
                 {
-                    case SurfaceType.Ground:
-                        validGroundSurfaces++;
-                        break;
-                    case SurfaceType.Roof:
-                        validRoofSurfaces++;
-                        break;
-                    case SurfaceType.Wall:
-                        validWallSurfaces++;
-                        break;
-                }
-#if DEBUG
+                    switch (surface.SurfaceType)
+                    {
+                        case SurfaceType.Ground:
+                            validGroundSurfaces++;
+                            break;
+                        case SurfaceType.Roof:
+                            validRoofSurfaces++;
+                            break;
+                        case SurfaceType.Wall:
+                            validWallSurfaces++;
+                            break;
+                    }
+#if false
                 Console.WriteLine("Added {0} points.", buildingPartSolid.Points.Count - count);
 #endif
-            }
-#if DEBUG
+                }
+#if false
             else
             {
                 Console.WriteLine("failed to add.");
             }
 #endif
 
-        }
+            }
 
-        if (validGroundSurfaces + validWallSurfaces + validRoofSurfaces == 0)
-        {
-            buildingPartSolid.Errors |= BuildingPartError.NoValidSurfaces;
-        }
-        else
-        {
-            if (validGroundSurfaces < 1)
-                buildingPartSolid.Errors |= BuildingPartError.MissingGroundSurface;
-            if (validRoofSurfaces < 1)
-                buildingPartSolid.Errors |= BuildingPartError.MissingRoofSurface;
-            if (validWallSurfaces < 3)
-                buildingPartSolid.Errors |= BuildingPartError.TooFewWallSurfaces;
-        }
-        if (buildingPartSolid.Errors != BuildingPartError.None)
-        {
-            goto Failed;
-        }
+            if (validGroundSurfaces + validWallSurfaces + validRoofSurfaces == 0)
+            {
+                buildingPartSolid.Errors |= BuildingPartError.NoValidSurfaces;
+            }
+            else
+            {
+                if (validGroundSurfaces < 1)
+                    buildingPartSolid.Errors |= BuildingPartError.MissingGroundSurface;
+                if (validRoofSurfaces < 1)
+                    buildingPartSolid.Errors |= BuildingPartError.MissingRoofSurface;
+                if (validWallSurfaces < 3)
+                    buildingPartSolid.Errors |= BuildingPartError.TooFewWallSurfaces;
+            }
+            if (buildingPartSolid.Errors != BuildingPartError.None)
+            {
+                goto Failed;
+            }
 
-        buildingPartSolid.DeduplicateVertices();
+            buildingPartSolid.DeduplicateVertices();
 
-        if (!buildingPartSolid.MergeSurfaces())
-        {
-            buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
-            goto Failed;
-        }
+            if (!buildingPartSolid.MergeSurfaces())
+            {
+                buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+                goto Failed;
+            }
 
-#if DEBUG
+#if false
         buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_orient");
 #endif
 
-        if (!buildingPartSolid.FindHolesAndOrientSurfaces())
-        {
-            buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
-#if DEBUG
+            if (!buildingPartSolid.FindHolesAndOrientSurfaces())
+            {
+                buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+#if false
             buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
-            goto Failed;
-        }
-#if DEBUG
+                goto Failed;
+            }
+#if false
         buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_recalc");
 #endif
 
-        if (!buildingPartSolid.RecalculatePoints())
-        {
-            buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
-#if DEBUG
+            if (!buildingPartSolid.RecalculatePoints())
+            {
+                buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+#if false
             buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
-            goto Failed;
-        }
-#if DEBUG
+                goto Failed;
+            }
+#if false
         buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_healing");
 #endif
 
-        if (!buildingPartSolid.WriteHealedBuildingPartToSqlite(buildingPart, connection))
-        {
-            buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
-#if DEBUG
+            if (!buildingPartSolid.WriteHealedBuildingPartToSqlite(buildingPart, connection))
+            {
+                buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+#if false
             buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
-            goto Failed;
-        }
-#if DEBUG
+                goto Failed;
+            }
+#if false
         buildingPartSolid.WriteObj(suffix: "healed");
 #endif
-        return true;
-    Failed:
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Exception during healing: {ex}");
+            goto Failed;
+        }
+        Failed:
         return false;
     }
 
@@ -216,7 +224,7 @@ public sealed partial class BuildingPartSolid
 
     #region Debug helpers
 
-#if DEBUG
+#if false
     /// <summary>
     /// Rebuilds debug triangle data for valid surfaces and exports the current state as OBJ.
     /// </summary>
@@ -831,7 +839,7 @@ public sealed partial class BuildingPartSolid
                     continue;
                 }
 
-#if DEBUG
+#if false
                 Console.WriteLine("Merged surface {0} into surface {1} during adjustment.", SurfaceGmlIds[si], SurfaceGmlIds[sj]);
 #endif
                 break;

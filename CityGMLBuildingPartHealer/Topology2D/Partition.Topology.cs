@@ -18,7 +18,7 @@ public sealed partial class Partition
     public SurfaceError GetPolygonFaces(out List<Face> polygonFaces, bool doUnion = false)
     {
         var windingNumbers = ClassifyFaces();
-#if DEBUG
+#if false
         WriteSvg("debug_winding.svg", windingNumbers);
 #endif
         var (neg, pos) = SplitByWindingNumber(windingNumbers);

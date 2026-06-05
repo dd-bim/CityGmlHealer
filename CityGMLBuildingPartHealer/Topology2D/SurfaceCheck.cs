@@ -350,7 +350,7 @@ public static class SurfaceCheck
             || usedSubVertices.Count < 3 || boundaryEdges.Length < 3)
         {
             surfaceErrors = SurfaceError.InvalidTopology;
-#if DEBUG
+#if false
             partition.WriteSvg("invalidTopology", []);
 #endif
             goto Failure;
@@ -375,7 +375,7 @@ public static class SurfaceCheck
                 min, max, newInputPoints, boundaryEdges, out subVertices, out boundaryEdges,
                 out usedSubVertices, out surfaceErrors, out area);
         }
-#if DEBUG
+#if false
         var wn = partition.ClassifyFaces();
         partition.WriteSvg($"{surfaceId}_final", wn);
 #endif
