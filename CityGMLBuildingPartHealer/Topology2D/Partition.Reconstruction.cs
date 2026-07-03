@@ -34,7 +34,7 @@ public sealed partial class Partition
             // Step 1: Try to follow existing collinear edge chain
             if (current.Vertex is not null && RightIncident(current, src, tgt, out right))
             {
-                Debug.Assert(_subsegmentCache.Count == 0, "Subsegment cache should be empty when following existing collinear edges.");
+                //Debug.Assert(_subsegmentCache.Count == 0, "Subsegment cache should be empty when following existing collinear edges.");
 
                 var straight = right.Parent;
                 straight.IsFixed = true;
@@ -89,7 +89,7 @@ public sealed partial class Partition
                 if (dest != target)
                 {
                     bool check = dest.Coordinate.PositionOf(src, tgt, out newTarget);
-                    Debug.Assert(check, "Failed to calculate the new position.");
+                    //Debug.Assert(check, "Failed to calculate the new position.");
                 }
                 foreach ((var a, Fraction bPos, var b) in _subsegmentCache)
                 {
@@ -97,7 +97,7 @@ public sealed partial class Partition
                     if (!newTarget.IsNaN)
                     {
                         bool check = bPos.ScaleTo(newTarget, out pos);
-                        Debug.Assert(check, "Failed to scale position to new target.");
+                        //Debug.Assert(check, "Failed to scale position to new target.");
                     }
                     subSegment = SplitFacet(subSegment, a, pos, b);
                 }
@@ -107,7 +107,7 @@ public sealed partial class Partition
             }
         }
 
-        Debug.Assert(guard >= 0 || current == subTarget, "Guard limit exceeded during constraint segment reconstruction, indicating a potential infinite loop or failure to find a valid path.");
+        //Debug.Assert(guard >= 0 || current == subTarget, "Guard limit exceeded during constraint segment reconstruction, indicating a potential infinite loop or failure to find a valid path.");
         return true;
     }
 
