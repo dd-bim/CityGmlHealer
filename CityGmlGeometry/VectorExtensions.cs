@@ -268,9 +268,11 @@ public static class VectorExtensions
         Int128 minorC = (Int128)prodab[0] - prodab[1];
 
         // 5. Finale 3x3 Determinante berechnen (Komplett im Int128 Raum)
-        Int128 det = (lenA * minorA) - (lenB * minorB) + (lenC * minorC);
-
-        return det > 0;
+        //Int128 det = (lenA * minorA) - (lenB * minorB) + (lenC * minorC);
+        //return det > 0;
+		var pos = (lenA * minorA) + (lenC * minorC);
+		var neg = lenB * minorB;
+		return pos > neg;
     }
 
 

@@ -100,8 +100,9 @@ public sealed partial class BuildingPartSolid
     /// Attempts to heal a valid building part and persist the healed result to SQLite.
     /// </summary>
     /// <returns><c>true</c> when healing and persistence succeeded.</returns>
-    public static bool TryHeal(in Precision precision, SqliteConnection connection, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart)
+    public static bool TryHeal(in Precision precision, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart, out BuildingPart healedBuildingPart)
     {
+        healedBuildingPart = buildingPart;
         try
         {
             if (buildingPart.BuildingPartErrors != BuildingPartError.None)

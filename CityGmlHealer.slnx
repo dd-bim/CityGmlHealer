@@ -1,6 +1,18 @@
 <Solution>
-  <Project Path="citygml2sqlite/citygml2sqlite.csproj" Id="7762b635-bfe4-48e3-907c-2457e3c78953" />
-  <Project Path="CityGMLBuildingPartHealer/CityGMLBuildingPartHealer.csproj" Id="92aea80a-e8cf-45dd-ae82-7783c635315a" />
-  <Project Path="CityGmlElements/CityGmlElements.csproj" Id="15f129fd-79d1-4cdb-bf90-95f7894b62ea" />
-  <Project Path="CityGmlGeometry/CityGmlGeometry.csproj" Id="9ca3b897-65fe-4005-9976-263f85805b87" />
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="citygml2sqlite/citygml2sqlite.csproj" Id="7762b635-bfe4-48e3-907c-2457e3c78953">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="CityGMLBuildingPartHealer/CityGMLBuildingPartHealer.csproj" Id="92aea80a-e8cf-45dd-ae82-7783c635315a">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="CityGmlElements/CityGmlElements.csproj" Id="15f129fd-79d1-4cdb-bf90-95f7894b62ea">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="CityGmlGeometry/CityGmlGeometry.csproj" Id="9ca3b897-65fe-4005-9976-263f85805b87">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
 </Solution>

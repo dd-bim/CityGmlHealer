@@ -2,7 +2,7 @@
   "profiles": {
     "citygml2sqlite": {
       "commandName": "Project",
-      "commandLineArgs": "\"E:\\Arbeit\\Starkregenzwilling\\LOD2_citygml\\DDn\"\r\n--decimals=3\r\n--point-threshold=0.05\r\n--plane-threshold=0.02\r\n--functions=1000,1100,9998",
+      "commandLineArgs": "\"E:\\Arbeit\\Starkregenzwilling\\LOD2_citygml\\Testklein\"\r\n--decimals=3\r\n--point-threshold=0.05\r\n--plane-threshold=0.02\r\n--functions=1000,1100,9998",
       "hotReloadEnabled": false,
       "sqlDebugging": true
     }
