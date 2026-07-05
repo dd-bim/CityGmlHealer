@@ -6,118 +6,80 @@ using CityGmlElements.Errors;
 
 using CityGmlGeometry;
 
-using Microsoft.Data.Sqlite;
-
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text;
-using System.Text.Json;
 
 namespace CityGMLBuildingPartHealer;
 
 public sealed partial class BuildingPartSolid
 {
- 
-
-
-
-
-    private bool WriteHealedBuildingPartToSqlite(BuildingPart buildingPart, SqliteConnection connection)
+    /// <summary>
+    /// Builds a new healed <see cref="BuildingPart"/> from the current solid state.
+    /// All healed and newly created surfaces carry their full geometry; old surfaces are only
+    /// passed through completely when they stayed unchanged, otherwise only their
+    /// <see cref="SurfaceError"/> together with empty geometry data is emitted.
+    /// </summary>
+    /// <returns><c>true</c> when the healed building part could be constructed;
+    /// otherwise <paramref name="healedBuildingPart"/> contains the original part.</returns>
+    internal bool TryCreateHealedBuildingPart(BuildingPart buildingPart, out BuildingPart healedBuildingPart)
     {
-        try
+        healedBuildingPart = buildingPart;
+
+        var surfaces = new List<Surface>(SurfaceAttributes.Count + InvalidSurfaces.Count);
+        var points3d = CollectionsMarshal.AsSpan(Points);
+        // Alte Surfaces, die nicht in die Heilung eingegangen sind: unverändert übernommene
+        // stehen hier komplett, beim Aufbau verworfene bereits nur mit SurfaceError und leeren Daten
+        surfaces.AddRange(InvalidSurfaces);
+        var min = Vector256.Create(double.MaxValue);
+        var max = Vector256.Create(double.MinValue);
+
+        for (int surfaceIndex = 0; surfaceIndex < SurfaceAttributes.Count; surfaceIndex++)
         {
-            // Construct the healed BuildingPart from current solid state
-            var surfaces = new List<Surface>(SurfaceAttributes.Count + InvalidSurfaces.Count);
-            var points3d = CollectionsMarshal.AsSpan(Points);
-            surfaces.AddRange(InvalidSurfaces);
-            var min = Vector256.Create(double.MaxValue);
-            var max = Vector256.Create(double.MaxValue);
-            bool failed = false;
-
-            for (int surfaceIndex = 0; surfaceIndex < SurfaceAttributes.Count; surfaceIndex++)
+            if (SurfaceErrors[surfaceIndex] != SurfaceError.None)
             {
-                if (SurfaceErrors[surfaceIndex] != SurfaceError.None)
-                {
-                    var s = new Surface(
-                      SurfaceTypes[surfaceIndex],
-                      SurfaceGmlIds[surfaceIndex],
-                      SurfaceAttributes[surfaceIndex],
-                      SurfaceErrors[surfaceIndex],
-                      SurfaceCorrections[surfaceIndex],
-                      [],
-                      -1,
-                      -1);
-                    surfaces.Add(s);
-                    continue;
-                }
-
-
-                if (!SurfaceCheck.GetTriangles(SurfaceGmlIds[surfaceIndex], Precision, SurfacePlanes[surfaceIndex],
-                 SurfaceContours[surfaceIndex], points3d, out int[] triangles))
-                {
-                    failed = true;
-                    Errors |= BuildingPartError.HealingFailed;
-                    surfaces.Clear();
-                    break;
-                }
-                SurfaceTriangleIndices[surfaceIndex] = triangles;
-                if (!TryCreateHealedSurface(surfaceIndex, out var surface, ref min, ref max))
-                {
-                    failed = true;
-                    Errors |= BuildingPartError.HealingFailed;
-                    surfaces.Clear();
-                    break;
-                }
-                surfaces.Add(surface);
+                // Beim Heilen veränderte/entfernte alte Surfaces: nur SurfaceError und leere Daten
+                surfaces.Add(new Surface(
+                    SurfaceTypes[surfaceIndex],
+                    SurfaceGmlIds[surfaceIndex],
+                    SurfaceAttributes[surfaceIndex],
+                    SurfaceErrors[surfaceIndex],
+                    SurfaceCorrections[surfaceIndex],
+                    [],
+                    -1,
+                    -1));
+                continue;
             }
 
-            var healedBuildingPart = new BuildingPart(
-                BuildingGmlId,
-                GmlId,
-                buildingPart.Attributes,
-                Errors,
-                buildingPart.BuildingPartCorrections | BuildingPartCorrection.SurfacesChanged,
-                -1,
-                -1,
-                -1,
-                min + Anchor,
-                max + Anchor,
-                [.. surfaces]);
-
-            // Write the healed BuildingPart to database
-            using var cmd = connection.CreateCommand();
-            cmd.CommandText = "INSERT INTO BuildingParts (PartIdGml, BuildingId, Attributes, IsValid, Log) VALUES (@pgml, @bid, @attr, @v, @log); SELECT last_insert_rowid()";
-            var pPartGml = cmd.Parameters.Add("@pgml", SqliteType.Text);
-            var pBuildingId = cmd.Parameters.Add("@bid", SqliteType.Integer);
-            var pAttr = cmd.Parameters.Add("@attr", SqliteType.Text);
-            var pV = cmd.Parameters.Add("@v", SqliteType.Integer);
-            var pLog = cmd.Parameters.Add("@log", SqliteType.Text);
-
-            pPartGml.Value = (object?)healedBuildingPart.PartGmlId ?? DBNull.Value;
-            pBuildingId.Value = BuildingSqlId;
-            pAttr.Value = SerializeAttributes(healedBuildingPart.Attributes);
-            pV.Value = healedBuildingPart.BuildingPartErrors == BuildingPartError.None ? 1 : 0;
-            pLog.Value = SerializeErrorCorrection(healedBuildingPart.BuildingPartErrors);
-
-            object? result = cmd.ExecuteScalar();
-            if (result == null)
+            if (!SurfaceCheck.GetTriangles(SurfaceGmlIds[surfaceIndex], Precision, SurfacePlanes[surfaceIndex],
+                    SurfaceContours[surfaceIndex], points3d, out int[] triangles))
+            {
+                Errors |= BuildingPartError.HealingFailed;
                 return false;
-
-            int buildingPartSqlId = (int)(long)result;
-
-            // Write all surfaces
-            for (int surfaceIndex = 0; surfaceIndex < healedBuildingPart.Surfaces.Length; surfaceIndex++)
-            {
-                if (!WriteSurfaceToSqlite(healedBuildingPart.Surfaces[surfaceIndex], buildingPartSqlId, connection))
-                    return false;
             }
+            SurfaceTriangleIndices[surfaceIndex] = triangles;
+            if (!TryCreateHealedSurface(surfaceIndex, out var surface, ref min, ref max))
+            {
+                Errors |= BuildingPartError.HealingFailed;
+                return false;
+            }
+            surfaces.Add(surface);
+        }
 
-            return failed;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        healedBuildingPart = new BuildingPart(
+            BuildingGmlId,
+            GmlId,
+            buildingPart.Attributes,
+            Errors,
+            buildingPart.BuildingPartCorrections | BuildingPartCorrection.SurfacesChanged,
+            -1,
+            -1,
+            -1,
+            min + Anchor,
+            max + Anchor,
+            [.. surfaces]);
+
+        return true;
     }
 
     private bool TryCreateHealedSurface(int surfaceIndex, out Surface surface, ref Vector256<double> min, ref Vector256<double> max)

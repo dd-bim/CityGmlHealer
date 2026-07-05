@@ -158,7 +158,7 @@ without rowid;
         return value != 0 ? enumValue.ToString() : "";
     }
 
-    private sealed class SqliteWriteContext : IDisposable
+    public sealed class SqliteWriteContext : IDisposable
     {
         private readonly SqliteCommand _cityGmlFileCommand;
         private readonly SqliteParameter _cityGmlFileFilenameParameter;
@@ -325,11 +325,13 @@ without rowid;
         }
     }
 
-    public static bool WriteToSqlite(string sqliteFilePath, ReadOnlySpan<CityGmlFile> cityGmlFiles)
+    public static bool WriteToSqlite(string sqliteFilePath, ReadOnlySpan<CityGmlFile> cityGmlFiles, out string[] messages)
     {
+        var messageList = new List<string>();
         if (!WriteToSqlite(sqliteFilePath, out var connection))
         {
-            Console.WriteLine("Error: Failed to create SQLite database.");
+            messageList.Add("Error: Failed to create SQLite database.");
+            messages = messageList.ToArray();
             return false;
         }
 
@@ -343,7 +345,7 @@ without rowid;
             {
                 if (!WriteToSqlite(writeContext, cityGmlFile, out var cityGmlFileSqlId))
                 {
-                    Console.WriteLine("  Warning: Failed to write CityGmlFile to database.");
+                    messageList.Add($"Warning: Failed to write CityGmlFile '{cityGmlFile.Filename}' to database.");
                     continue;
                 }
 
@@ -351,11 +353,9 @@ without rowid;
 
                 foreach (var building in cityGmlFile.Buildings)
                 {
-                    Console.WriteLine($"  Building: {building.GmlId}");
-
                     if (!WriteToSqlite(writeContext, cityGmlFileSqlId, building, out var buildingSqlId))
                     {
-                        Console.WriteLine("    Warning: Failed to write Building to database.");
+                        messageList.Add($"Warning: Failed to write Building '{building.GmlId}' to database.");
                         continue;
                     }
 
@@ -363,27 +363,32 @@ without rowid;
                     {
                         if (!WriteToSqlite(writeContext, buildingSqlId, buildingPart))
                         {
-                            Console.WriteLine("      Error: Failed to write invalid BuildingPart to database.");
+                            messageList.Add($"Error: Failed to write invalid BuildingPart '{(buildingPart.BuildingGmlId is null ? building.GmlId : buildingPart.BuildingGmlId)}' to database.");
                         }
                     }
                 }
             }
 
             transaction.Commit();
+            messages = messageList.ToArray();
             return true;
         }
         catch (SqliteException)
         {
             transaction.Rollback();
+            messageList.Add("Error: SQLite exception occurred during writing to database.");
+            messages = messageList.ToArray();
             return false;
         }
         catch (InvalidOperationException)
         {
+            messageList.Add("Error: Invalid operation occurred during writing to database.");
+            messages = messageList.ToArray();
             return false;
         }
     }
 
-    private static bool WriteToSqlite(string sqliteFilePath, out SqliteConnection connection)
+    public static bool WriteToSqlite(string sqliteFilePath, out SqliteConnection connection)
     {
         connection = null!;
 
@@ -427,105 +432,7 @@ without rowid;
         }
     }
 
-    //private static bool WriteHealedBuildingPartToSqlite(BuildingPart buildingPart, SqliteConnection connection)
-    //{
-    //    try
-    //    {
-    //        // Construct the healed BuildingPart from current solid state
-    //        var surfaces = new List<Surface>(SurfaceAttributes.Count + InvalidSurfaces.Count);
-    //        var points3d = CollectionsMarshal.AsSpan(Points);
-    //        surfaces.AddRange(InvalidSurfaces);
-    //        var min = Vector256.Create(double.MaxValue);
-    //        var max = Vector256.Create(double.MaxValue);
-    //        bool failed = false;
-
-    //        for (int surfaceIndex = 0; surfaceIndex < SurfaceAttributes.Count; surfaceIndex++)
-    //        {
-    //            if (SurfaceErrors[surfaceIndex] != SurfaceError.None)
-    //            {
-    //                var s = new Surface(
-    //                  SurfaceTypes[surfaceIndex],
-    //                  SurfaceGmlIds[surfaceIndex],
-    //                  SurfaceAttributes[surfaceIndex],
-    //                  SurfaceErrors[surfaceIndex],
-    //                  SurfaceCorrections[surfaceIndex],
-    //                  [],
-    //                  -1,
-    //                  -1);
-    //                surfaces.Add(s);
-    //                continue;
-    //            }
-
-
-    //            if (!SurfaceCheck.GetTriangles(SurfaceGmlIds[surfaceIndex], Precision, SurfacePlanes[surfaceIndex],
-    //             SurfaceContours[surfaceIndex], points3d, out int[] triangles))
-    //            {
-    //                failed = true;
-    //                Errors |= BuildingPartError.HealingFailed;
-    //                surfaces.Clear();
-    //                break;
-    //            }
-    //            SurfaceTriangleIndices[surfaceIndex] = triangles;
-    //            if (!TryCreateHealedSurface(surfaceIndex, out var surface, ref min, ref max))
-    //            {
-    //                failed = true;
-    //                Errors |= BuildingPartError.HealingFailed;
-    //                surfaces.Clear();
-    //                break;
-    //            }
-    //            surfaces.Add(surface);
-    //        }
-
-    //        var healedBuildingPart = new BuildingPart(
-    //            BuildingGmlId,
-    //            GmlId,
-    //            buildingPart.Attributes,
-    //            Errors,
-    //            buildingPart.BuildingPartCorrections | BuildingPartCorrection.SurfacesChanged,
-    //            -1,
-    //            -1,
-    //            -1,
-    //            min + Anchor,
-    //            max + Anchor,
-    //            [.. surfaces]);
-
-    //        // Write the healed BuildingPart to database
-    //        using var cmd = connection.CreateCommand();
-    //        cmd.CommandText = "INSERT INTO BuildingParts (PartIdGml, BuildingId, Attributes, IsValid, Log) VALUES (@pgml, @bid, @attr, @v, @log); SELECT last_insert_rowid()";
-    //        var pPartGml = cmd.Parameters.Add("@pgml", SqliteType.Text);
-    //        var pBuildingId = cmd.Parameters.Add("@bid", SqliteType.Integer);
-    //        var pAttr = cmd.Parameters.Add("@attr", SqliteType.Text);
-    //        var pV = cmd.Parameters.Add("@v", SqliteType.Integer);
-    //        var pLog = cmd.Parameters.Add("@log", SqliteType.Text);
-
-    //        pPartGml.Value = (object?)healedBuildingPart.PartGmlId ?? DBNull.Value;
-    //        pBuildingId.Value = BuildingSqlId;
-    //        pAttr.Value = SerializeAttributes(healedBuildingPart.Attributes);
-    //        pV.Value = healedBuildingPart.BuildingPartErrors == BuildingPartError.None ? 1 : 0;
-    //        pLog.Value = SerializeErrorCorrection(healedBuildingPart.BuildingPartErrors);
-
-    //        object? result = cmd.ExecuteScalar();
-    //        if (result == null)
-    //            return false;
-
-    //        int buildingPartSqlId = (int)(long)result;
-
-    //        // Write all surfaces
-    //        for (int surfaceIndex = 0; surfaceIndex < healedBuildingPart.Surfaces.Length; surfaceIndex++)
-    //        {
-    //            if (!WriteSurfaceToSqlite(healedBuildingPart.Surfaces[surfaceIndex], buildingPartSqlId, connection))
-    //                return false;
-    //        }
-
-    //        return failed;
-    //    }
-    //    catch (Exception)
-    //    {
-    //        return false;
-    //    }
-    //}
-
-    private static bool WriteToSqlite(SqliteWriteContext writeContext, CityGmlFile cityGmlFile, out int cityGmlFileSqlId)
+    public static bool WriteToSqlite(SqliteWriteContext writeContext, CityGmlFile cityGmlFile, out int cityGmlFileSqlId)
     {
         cityGmlFileSqlId = -1;
 
@@ -544,7 +451,7 @@ without rowid;
         }
     }
 
-    private static bool WriteToSqlite(SqliteWriteContext writeContext, int cityGmlFileSqlId, Building building, out int buildingSqlId)
+    public static bool WriteToSqlite(SqliteWriteContext writeContext, int cityGmlFileSqlId, Building building, out int buildingSqlId)
     {
         buildingSqlId = -1;
 
@@ -563,7 +470,7 @@ without rowid;
         }
     }
 
-    private static bool WriteToSqlite(SqliteWriteContext writeContext, int buildingSqlId, BuildingPart buildingPart)
+    public static bool WriteToSqlite(SqliteWriteContext writeContext, int buildingSqlId, BuildingPart buildingPart)
     {
         try
         {

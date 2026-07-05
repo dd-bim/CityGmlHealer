@@ -47,7 +47,7 @@ internal class Program
             var precision = new Precision(decimals, pointThreshold, planeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
 
-            if (!BuildingPartSolid.WriteToSqlite(dbPath, out var connection))
+            if (!WriteSqlite.WriteToSqlite(dbPath, out var connection))
             {
                 Console.WriteLine("Error: Failed to create SQLite database.");
                 return;
@@ -75,7 +75,10 @@ internal class Program
 
                         var cityGmlFile = ReadCityGml.ReadCityGmlFile(precision, gmlFile, buildingFunctions);
 
-                        if (!BuildingPartSolid.WriteToSqlite(connection, cityGmlFile, out var cityGmlFileSqlId))
+                        using var transaction = connection.BeginTransaction();
+                        using var writeContext = new WriteSqlite.SqliteWriteContext(connection, transaction);
+
+                        if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFile, out var cityGmlFileSqlId))
                         {
                             Console.WriteLine($"  Warning: Failed to write CityGmlFile to database.");
                             continue;
@@ -88,7 +91,7 @@ internal class Program
                         {
                             Console.WriteLine($"  Building: {building.GmlId}");
 
-                            if (!BuildingPartSolid.WriteToSqlite(connection, cityGmlFileSqlId, building, out var buildingSqlId))
+                            if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFileSqlId, building, out var buildingSqlId))
                             {
                                 Console.WriteLine($"    Warning: Failed to write Building to database.");
                                 continue;
@@ -96,6 +99,7 @@ internal class Program
 
                             foreach (var buildingPart in building.BuildingParts)
                             {
+                                var partToWrite = buildingPart;
                                 if (buildingPart.BuildingPartErrors == CityGmlElements.Errors.BuildingPartError.None)
                                 {
 #if false
@@ -103,7 +107,7 @@ internal class Program
 #endif
                                     Console.Write($"    Healing BuildingPart: {buildingPart.PartGmlId ?? "unknown"}...");
 
-                                    if (BuildingPartSolid.TryHeal(precision, connection, cityGmlFileSqlId, buildingSqlId, buildingPart))
+                                    if (BuildingPartSolid.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out partToWrite))
                                     {
                                         Console.WriteLine(" ✓ Success");
                                         sucess++;
@@ -111,23 +115,22 @@ internal class Program
                                     else
                                     {
                                         Console.WriteLine(" ✗ Failed");
-                                        if (!BuildingPartSolid.WriteToSqlite(connection, buildingSqlId, buildingPart))
-                                        {
-                                            Console.WriteLine($"      Error: Failed to write invalid BuildingPart to database.");
-                                        }
                                         failed++;
                                     }
                                 }
                                 else
                                 {
                                     Console.WriteLine($"    Writing invalid BuildingPart: {buildingPart.PartGmlId ?? "unknown"}");
-                                    if (!BuildingPartSolid.WriteToSqlite(connection, buildingSqlId, buildingPart))
-                                    {
-                                        Console.WriteLine($"      Error: Failed to write invalid BuildingPart to database.");
-                                    }
+                                }
+
+                                if (!WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, partToWrite))
+                                {
+                                    Console.WriteLine($"      Error: Failed to write BuildingPart to database.");
                                 }
                             }
                         }
+
+                        transaction.Commit();
                     }
                 }
 
@@ -135,7 +138,10 @@ internal class Program
                 Console.WriteLine("Processing completed successfully.");
                 Console.WriteLine($"  Total BuildingParts healed successfully: {sucess}");
                 Console.WriteLine($"  Total BuildingParts failed to heal: {failed}");
-                Console.WriteLine($"  Relative BuildingParts failed: {failed / (sucess + failed) * 100:F2}%");
+                if (sucess + failed > 0)
+                {
+                    Console.WriteLine($"  Relative BuildingParts failed: {failed * 100.0 / (sucess + failed):F2}%");
+                }
             }
             catch (Exception ex)
             {

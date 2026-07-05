@@ -8,8 +8,6 @@ using CityGmlElements.Errors;
 using CityGmlGeometry;
 using CityGmlGeometry.Plane;
 
-using Microsoft.Data.Sqlite;
-
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -97,9 +95,10 @@ public sealed partial class BuildingPartSolid
     #region Healing pipeline
 
     /// <summary>
-    /// Attempts to heal a valid building part and persist the healed result to SQLite.
+    /// Attempts to heal a valid building part.
     /// </summary>
-    /// <returns><c>true</c> when healing and persistence succeeded.</returns>
+    /// <returns><c>true</c> when healing succeeded; <paramref name="healedBuildingPart"/> then contains a
+    /// new <see cref="BuildingPart"/> with the healed surfaces, otherwise the original part.</returns>
     public static bool TryHeal(in Precision precision, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart, out BuildingPart healedBuildingPart)
     {
         healedBuildingPart = buildingPart;
@@ -199,9 +198,8 @@ public sealed partial class BuildingPartSolid
         buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_healing");
 #endif
 
-            if (!buildingPartSolid.WriteHealedBuildingPartToSqlite(buildingPart, connection))
+            if (!buildingPartSolid.TryCreateHealedBuildingPart(buildingPart, out healedBuildingPart))
             {
-                buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
 #if false
             buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
@@ -218,6 +216,7 @@ public sealed partial class BuildingPartSolid
             goto Failed;
         }
         Failed:
+        healedBuildingPart = buildingPart;
         return false;
     }
 
