@@ -9,26 +9,17 @@ public sealed class HorizontalPlane : IPlane
     private readonly double _meanY;
     private readonly double _meanZ;
     private readonly double _d;
-    private readonly Vector256<double> _sum;
 
-    private HorizontalPlane(
-        Vector256<double> mean,
-        Vector256<double> sum,
-        ReadOnlySpan<Vector256<double>> inputPoints3d)
+    private HorizontalPlane(Vector256<double> mean)
     {
         _meanX = mean[0];
         _meanY = mean[1];
         _meanZ = mean[2];
         _d = -_meanZ;
-        _sum = sum;
-        InputPoints3d = inputPoints3d.ToArray();
     }
 
     public Vector256<double> Normal => VectorExtensions.NegUnitZ;
     public double D => _d;
-    public int Count => InputPoints3d.Length;
-
-    public Vector256<double>[] InputPoints3d { get; }
 
 
     public double DistanceToPoint(in Vector256<double> point)
@@ -49,13 +40,20 @@ public sealed class HorizontalPlane : IPlane
         }
 
         var sum = Vector256<double>.Zero;
-        var sumSq = Vector256<double>.Zero;
         foreach (var p in points)
         {
             sum += p;
-            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
         }
 
+        return TryCreate(in precision, points, sum, out plane);
+    }
+
+    private static bool TryCreate(
+        in Precision precision,
+        Span<Vector256<double>> points,
+        Vector256<double> sum,
+        out HorizontalPlane? plane)
+    {
         int maxOutlierCount = (int)(points.Length * IPlane.MaxOutliersRatio);
 
         while (points.Length >= 3 && maxOutlierCount >= 0)
@@ -64,11 +62,11 @@ public sealed class HorizontalPlane : IPlane
             int outlier = FindOutlier(in precision, points, mean[2]);
             if (outlier < 0)
             {
-                plane = new HorizontalPlane(mean, sum, points);
+                plane = new HorizontalPlane(mean);
                 return true;
             }
 
-            RemovePoint(outlier, ref points, ref sum, ref sumSq);
+            RemovePoint(outlier, ref points, ref sum);
             maxOutlierCount--;
         }
 
@@ -94,20 +92,26 @@ public sealed class HorizontalPlane : IPlane
     public Vector256<double> ProjectToGlobal(in Vector128<double> point2d)
         => Vector256.Create(point2d[0] + _meanX, _meanY - point2d[1], _meanZ, 0.0);
 
-    public bool TryMerge(in Precision precision, IPlane other, out IPlane? mergedPlane)
+    public bool TryMerge(in Precision precision, IPlane other, Span<Vector256<double>> unionPoints, out IPlane? mergedPlane)
     {
         mergedPlane = null;
-        if (other is not HorizontalPlane otherHorizontal)
+        if (other is not HorizontalPlane || unionPoints.Length < 3)
         {
             return false;
         }
 
-        int count = Count + otherHorizontal.Count;
-        double meanZ = (_sum[2] + otherHorizontal._sum[2]) / count;
+        var sum = Vector256<double>.Zero;
+        foreach (var p in unionPoints)
+        {
+            sum += p;
+        }
 
+        // Fast-Reject: liegen mehr Punkte als das Outlier-Budget deutlich
+        // daneben (4x PlaneThreshold), lohnt kein Refit
+        double meanZ = sum[2] / unionPoints.Length;
         double maxThresholdSq = 16 * precision.PlaneThresholdSquared;
-        int maxOutlierCount = (int)(Count * IPlane.MaxOutliersRatio);
-        foreach (var p in InputPoints3d)
+        int maxOutlierCount = (int)(unionPoints.Length * IPlane.MaxOutliersRatio);
+        foreach (var p in unionPoints)
         {
             double dist = p[2] - meanZ;
             if (IPlane.Square(dist) > maxThresholdSq && --maxOutlierCount < 0)
@@ -116,22 +120,7 @@ public sealed class HorizontalPlane : IPlane
             }
         }
 
-        maxOutlierCount = (int)(otherHorizontal.Count * IPlane.MaxOutliersRatio);
-        foreach (var p in otherHorizontal.InputPoints3d)
-        {
-            double dist = p[2] - meanZ;
-            if (IPlane.Square(dist) > maxThresholdSq && --maxOutlierCount < 0)
-            {
-                return false;
-            }
-        }
-
-        var points = new Vector256<double>[InputPoints3d.Length + otherHorizontal.InputPoints3d.Length];
-        InputPoints3d.CopyTo(points, 0);
-        otherHorizontal.InputPoints3d.CopyTo(points, InputPoints3d.Length);
-        points = VectorExtensions.DeduplicatePoints(points, precision, out _);
-
-        if (!TryCreate(in precision, points, out var mergedHorizontal))
+        if (!TryCreate(in precision, unionPoints, sum, out var mergedHorizontal))
         {
             return false;
         }
@@ -147,7 +136,7 @@ public sealed class HorizontalPlane : IPlane
         {
             HorizontalPlane => 1.0,
             VerticalPlane => 0.0,
-            GeneralPlane g => g.Normal[2],
+            GeneralPlane g => Math.Abs(g.Normal[2]),
             _ => double.NaN,
         };
     }
@@ -185,13 +174,12 @@ public sealed class HorizontalPlane : IPlane
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void RemovePoint(int outlier, ref Span<Vector256<double>> points, ref Vector256<double> sum, ref Vector256<double> sumSq)
+    private static void RemovePoint(int outlier, ref Span<Vector256<double>> points, ref Vector256<double> sum)
     {
         var point = points[outlier];
         points[outlier] = points[^1];
         points = points[..^1];
         sum -= point;
-        sumSq = Vector256.FusedMultiplyAdd(-point, point, sumSq);
     }
 
 }

@@ -7,47 +7,31 @@ namespace CityGmlGeometry.Plane;
 
 public sealed class VerticalPlane : IPlane
 {
+    private readonly Vector256<double> _mean;
+    private readonly Vector256<double> _axisX;
     private readonly Vector128<double> _meanXY;
     internal readonly Vector128<double> _normalXY;
     private readonly Vector128<double> _axisXy;
     private readonly double _meanZ;
     private readonly double _d;
-    private readonly Vector256<double> _sum;
-    private readonly Vector256<double> _sumSq;
-    private readonly double _sumXY;
 
     private VerticalPlane(
         Vector256<double> mean,
         Vector256<double> normal,
-        Vector256<double> axisX,
-        Vector256<double> sum,
-        Vector256<double> sumSq,
-        double sumXY,
-        ReadOnlySpan<Vector256<double>> inputPoints3d)
+        Vector256<double> axisX)
     {
-        Mean = mean;
+        _mean = mean;
         Normal = normal;
-        AxisX = axisX;
+        _axisX = axisX;
         _meanXY = mean.GetLower();
         _normalXY = normal.GetLower();
         _axisXy = axisX.GetLower();
         _meanZ = mean[2];
         _d = Vector128.Dot(_normalXY, _meanXY);
-        _sum = sum;
-        _sumSq = sumSq;
-        _sumXY = sumXY;
-        InputPoints3d = inputPoints3d.ToArray();
     }
 
-    public PlaneKind Kind => PlaneKind.Vertical;
-    public Vector256<double> Mean { get; }
     public Vector256<double> Normal { get; }
     public double D => _d;
-    public int Count => InputPoints3d.Length;
-
-    public Vector256<double>[] InputPoints3d { get; }
-
-    private Vector256<double> AxisX { get; }
 
     public static bool TryCreate(
         in Precision precision,
@@ -65,16 +49,18 @@ public sealed class VerticalPlane : IPlane
             return From3Points(precision, points, out plane);
         }
 
-        var sum = Vector256<double>.Zero;
-        var sumSq = Vector256<double>.Zero;
-        double sumXY = 0;
-        foreach (var p in points)
-        {
-            sum += p;
-            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
-            sumXY = double.FusedMultiplyAdd(p[0], p[1], sumXY);
-        }
+        ComputeSums(points, out var sum, out var sumSq, out var sumXY);
+        return TryCreate(in precision, points, sum, sumSq, sumXY, out plane);
+    }
 
+    private static bool TryCreate(
+        in Precision precision,
+        Span<Vector256<double>> points,
+        Vector256<double> sum,
+        Vector256<double> sumSq,
+        double sumXY,
+        out VerticalPlane? plane)
+    {
         int maxOutlierCount = (int)(points.Length * IPlane.MaxOutliersRatio);
 
         while (points.Length >= 3 && maxOutlierCount >= 0)
@@ -87,7 +73,7 @@ public sealed class VerticalPlane : IPlane
                 double nx = normal2[0];
                 double ny = normal2[1];
                 var axisX = Vector256.Create(Vector128.Create(-ny, nx), Vector128<double>.Zero);
-                plane = new VerticalPlane(mean, normal, axisX, sum, sumSq, sumXY, points);
+                plane = new VerticalPlane(mean, normal, axisX);
                 return true;
             }
 
@@ -97,6 +83,24 @@ public sealed class VerticalPlane : IPlane
 
         plane = null;
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ComputeSums(
+        ReadOnlySpan<Vector256<double>> points,
+        out Vector256<double> sum,
+        out Vector256<double> sumSq,
+        out double sumXY)
+    {
+        sum = Vector256<double>.Zero;
+        sumSq = Vector256<double>.Zero;
+        sumXY = 0;
+        foreach (var p in points)
+        {
+            sum += p;
+            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
+            sumXY = double.FusedMultiplyAdd(p[0], p[1], sumXY);
+        }
     }
 
     private static bool From3Points(
@@ -139,52 +143,51 @@ public sealed class VerticalPlane : IPlane
         edgeX /= lenX; // Normalisieren der lokalen X-Achse
 
         // 3. Die Normale steht senkrecht auf der Wandrichtung: (-y, x)
-        var normal = Vector256.Create(-edgeX[1], edgeX[0], 0, 0);
+        var normalXY = Vector128.Create(-edgeX[1], edgeX[0]);
+        var normal = Vector256.Create(normalXY, Vector128<double>.Zero);
 
         // 4. Schwerpunkt (Mean) berechnen (3D)
         double inv3 = 1.0 / 3.0;
         var sum = p0 + p1 + p2;
         var mean = sum * inv3;
 
+        // Alle drei Punkte müssen innerhalb der Toleranz zur vertikalen Ebene liegen
+        // (bei >3 Punkten übernimmt das FindOutlier — hier explizit prüfen)
+        var meanXY = mean.GetLower();
+        double thresholdSq = precision.PlaneThresholdSquared;
+        if (IPlane.Square(Vector128.Dot(p0l - meanXY, normalXY)) > thresholdSq
+            || IPlane.Square(Vector128.Dot(p1l - meanXY, normalXY)) > thresholdSq
+            || IPlane.Square(Vector128.Dot(p2l - meanXY, normalXY)) > thresholdSq)
+        {
+            plane = null;
+            return false;
+        }
+
         // 5. Vollständige 3D-Vektoren für das lokale System zusammenbauen
         var axisX = Vector256.Create(edgeX, Vector128<double>.Zero);
 
-        // 6. Die für die Klasse benötigten Summen-Akkumulatoren einmalig berechnen
-        var sumSq = Vector256.FusedMultiplyAdd(p0, p0, 
-            Vector256.FusedMultiplyAdd(p1, p1, p2 * p2));
-        double sumXY = double.FusedMultiplyAdd(p0[0], p0[1], 
-            double.FusedMultiplyAdd(p1[0], p1[1], p2[0] * p2[1]));
-
-        plane = new VerticalPlane(mean, normal, axisX, sum, sumSq, sumXY, points);
+        plane = new VerticalPlane(mean, normal, axisX);
         return true;
     }
 
-    public bool TryMerge(in Precision precision, IPlane other, out IPlane? mergedPlane)
+    public bool TryMerge(in Precision precision, IPlane other, Span<Vector256<double>> unionPoints, out IPlane? mergedPlane)
     {
         mergedPlane = null;
-        if (other is not VerticalPlane otherVertical)
+        if (other is not VerticalPlane || unionPoints.Length < 3)
         {
             return false;
         }
 
-        //double distTol = 8.0 * precision.PlaneThreshold;
-        //double dDelta = Math.Min(Math.Abs(_d - otherVertical._d), Math.Abs(_d + otherVertical._d));
-        //if (dDelta > distTol || Math.Abs(Vector256.Dot(Normal, otherVertical.Normal)) < 0.5)
-        //{
-        //    return false;
-        //}
+        ComputeSums(unionPoints, out var sum, out var sumSq, out var sumXY);
 
-        int count = Count + otherVertical.Count;
-        var sum = _sum + otherVertical._sum;
-        var sumSq = _sumSq + otherVertical._sumSq;
-        var sumXY = _sumXY + otherVertical._sumXY;
-
-        CalculatePlane(count, sum, sumSq, sumXY, out var mean3D, out var normal);
+        // Fast-Reject: grober Fit über alle Punkte; liegen mehr Punkte als das
+        // Outlier-Budget deutlich daneben (4x PlaneThreshold), lohnt kein Refit
+        CalculatePlane(unionPoints.Length, sum, sumSq, sumXY, out var mean3D, out var normal);
         var mean = mean3D.GetLower();
 
         double maxThresholdSq = 16 * precision.PlaneThresholdSquared;
-        int maxOutlierCount = (int)(Count * IPlane.MaxOutliersRatio);
-        foreach (var p in InputPoints3d)
+        int maxOutlierCount = (int)(unionPoints.Length * IPlane.MaxOutliersRatio);
+        foreach (var p in unionPoints)
         {
             double dist = Vector128.Dot(p.GetLower() - mean, normal);
             if (IPlane.Square(dist) > maxThresholdSq && --maxOutlierCount < 0)
@@ -193,23 +196,7 @@ public sealed class VerticalPlane : IPlane
             }
         }
 
-        maxOutlierCount = (int)(otherVertical.Count * IPlane.MaxOutliersRatio);
-        foreach (var p in otherVertical.InputPoints3d)
-        {
-            double dist = Vector128.Dot(p.GetLower() - mean, normal);
-            if (IPlane.Square(dist) > maxThresholdSq && --maxOutlierCount < 0)
-            {
-                return false;
-            }
-        }
-
-
-        var points = new Vector256<double>[InputPoints3d.Length + otherVertical.InputPoints3d.Length];
-        InputPoints3d.CopyTo(points, 0);
-        otherVertical.InputPoints3d.CopyTo(points, InputPoints3d.Length);
-        points = VectorExtensions.DeduplicatePoints(points, precision, out _);
-
-        if (!TryCreate(in precision, points, out var mergedVertical))
+        if (!TryCreate(in precision, unionPoints, sum, sumSq, sumXY, out var mergedVertical))
         {
             return false;
         }
@@ -269,17 +256,21 @@ public sealed class VerticalPlane : IPlane
         double xy2 = Math.ScaleB(double.FusedMultiplyAdd(sum[0], negMean[1], sumXY), 1);
         double gap = ss[0] - ss[1];
         double disc = double.Hypot(gap, xy2);
+
+        // Eigenvektor zum kleinsten Eigenwert der 2x2-Kovarianz; pro Vorzeichen von gap
+        // die auslöschungsfreie Formel wählen, damit auch achsparallele Wände (xy2 == 0)
+        // die korrekte Normale liefern.
         double nx;
         double ny;
         if (gap > 0)
         {
-            nx = disc - gap;
-            ny = -xy2;
+            nx = -xy2;
+            ny = gap + disc;
         }
         else
         {
-            nx = xy2;
-            ny = -(disc + gap);
+            nx = disc - gap;
+            ny = -xy2;
         }
 
         double length = double.Hypot(nx, ny);
@@ -319,7 +310,7 @@ public sealed class VerticalPlane : IPlane
 
 
     public IPlane Flipped()
-        => new VerticalPlane(Mean, -Normal, -AxisX, _sum, _sumSq, _sumXY, InputPoints3d);
+        => new VerticalPlane(_mean, -Normal, -_axisX);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)

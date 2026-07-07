@@ -9,15 +9,19 @@ public interface IPlane
 
     Vector256<double> Normal { get; }
     double D { get; }
-    Vector256<double>[] InputPoints3d { get; }
-
-    int Count { get; }
 
     IPlane Flipped();
     Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared);
     Vector128<double> ProjectToLocal(in Vector256<double> point3d);
     Vector256<double> ProjectToGlobal(in Vector128<double> point2d);
-    bool TryMerge(in Precision precision, IPlane other, out IPlane? mergedPlane);
+
+    /// <summary>
+    /// Versucht, diese Ebene mit <paramref name="other"/> zu einer gemeinsamen Ebene
+    /// zu verschmelzen. <paramref name="unionPoints"/> ist die vereinigte, bereits
+    /// deduplizierte Punktmenge beider Flächen (z. B. über die Contour-Indizes der
+    /// global gewelteten Punktliste gesammelt) und wird beim Refit mutiert.
+    /// </summary>
+    bool TryMerge(in Precision precision, IPlane other, Span<Vector256<double>> unionPoints, out IPlane? mergedPlane);
     double DiHedralAngleCosTo(IPlane? other);
     double NormalDot(IPlane? other);
 
@@ -31,22 +35,6 @@ public interface IPlane
             points2d[i] = ProjectToLocal(points3d[i]);
         }
         return points2d;
-    }
-
-    Vector128<double>[] ProjectToLocal(ReadOnlySpan<Vector256<double>> points3d, out Vector128<double> min, out Vector128<double> max)
-    {
-        var points2d = ProjectToLocal(points3d);
-        ComputeBounds(points2d, out min, out max);
-        return points2d;
-    }
-
-    void ProjectToPlane(Span<Vector256<double>> points3d, out double[] differencesSquared)
-    {
-        differencesSquared = new double[points3d.Length];
-        for (int i = 0; i < points3d.Length; i++)
-        {
-            points3d[i] = ProjectToPlane(points3d[i], out differencesSquared[i]);
-        }
     }
 
     Vector256<double>[] ProjectToGlobal(ReadOnlySpan<Vector128<double>> points2d)
@@ -114,55 +102,40 @@ public interface IPlane
     {
         if (plane1 is GeneralPlane g1)
         {
-            if (plane2 is GeneralPlane g2)
+            switch (plane2)
             {
-                return ProjectToIntersectionLine(g1, g2, in originalPoint, out point, out differenceSquared);
+                case GeneralPlane g2:
+                    return ProjectToIntersectionLine(g1, g2, in originalPoint, out point, out differenceSquared);
+                case VerticalPlane v2:
+                    return ProjectToIntersectionLine(g1, v2, in originalPoint, out point, out differenceSquared);
+                case HorizontalPlane h2:
+                    return ProjectToIntersectionLine(g1, h2, in originalPoint, out point, out differenceSquared);
             }
-
-            if (plane2 is VerticalPlane v2)
-            {
-                return ProjectToIntersectionLine(g1, v2, in originalPoint, out point, out differenceSquared);
-            }
-
-            point = originalPoint;
-            differenceSquared = double.NaN;
-            return false;
         }
-
-        if (plane1 is VerticalPlane v1)
+        else if (plane1 is VerticalPlane v1)
         {
-            if (plane2 is GeneralPlane g2)
+            switch (plane2)
             {
-                return ProjectToIntersectionLine(g2, v1, in originalPoint, out point, out differenceSquared);
+                case GeneralPlane g2:
+                    return ProjectToIntersectionLine(g2, v1, in originalPoint, out point, out differenceSquared);
+                case VerticalPlane v2:
+                    return ProjectToIntersectionLine(v2, v1, in originalPoint, out point, out differenceSquared);
+                case HorizontalPlane h2:
+                    return ProjectToIntersectionLine(v1, h2, in originalPoint, out point, out differenceSquared);
             }
-
-            if (plane2 is VerticalPlane v2)
-            {
-                return ProjectToIntersectionLine(v2, v1, in originalPoint, out point, out differenceSquared);
-            }
-
-            if (plane2 is HorizontalPlane h2)
-            {
-                return ProjectToIntersectionLine(h2, v1, in originalPoint, out point, out differenceSquared);
-            }
-
-            point = originalPoint;
-            differenceSquared = double.NaN;
-            return false;
         }
-
-        if (plane1 is HorizontalPlane h1)
+        else if (plane1 is HorizontalPlane h1)
         {
-            if (plane2 is VerticalPlane v2)
+            switch (plane2)
             {
-                return ProjectToIntersectionLine(v2, h1, in originalPoint, out point, out differenceSquared);
+                case GeneralPlane g2:
+                    return ProjectToIntersectionLine(g2, h1, in originalPoint, out point, out differenceSquared);
+                case VerticalPlane v2:
+                    return ProjectToIntersectionLine(v2, h1, in originalPoint, out point, out differenceSquared);
             }
-
-            point = originalPoint;
-            differenceSquared = double.NaN;
-            return false;
         }
 
+        // Zwei Horizontalebenen sind parallel, unbekannte Implementierungen werden nicht unterstützt
         point = originalPoint;
         differenceSquared = double.NaN;
         return false;
@@ -176,75 +149,51 @@ public interface IPlane
         out Vector256<double> point,
         out double differenceSquared)
     {
+        // Nach Ebenenart ordnen (General vor Vertical vor Horizontal),
+        // damit jede Kombination nur einmal behandelt werden muss.
+        if (TypeRank(p1) > TypeRank(p2)) (p1, p2) = (p2, p1);
+        if (TypeRank(p2) > TypeRank(p3)) (p2, p3) = (p3, p2);
+        if (TypeRank(p1) > TypeRank(p2)) (p1, p2) = (p2, p1);
+
         if (p1 is GeneralPlane g1)
         {
             if (p2 is GeneralPlane g2)
             {
-                if (p3 is GeneralPlane g3)
-                    return IntersectPlanes(g1, g2, g3, in originalPoint, out point, out differenceSquared);
-                else if (p3 is VerticalPlane v3)
-                    return IntersectPlanes(g1, g2, v3, in originalPoint, out point, out differenceSquared);
+                switch (p3)
+                {
+                    case GeneralPlane g3:
+                        return IntersectPlanes(g1, g2, g3, in originalPoint, out point, out differenceSquared);
+                    case VerticalPlane v3:
+                        return IntersectPlanes(g1, g2, v3, in originalPoint, out point, out differenceSquared);
+                    case HorizontalPlane h3:
+                        return IntersectPlanes(g1, g2, h3, in originalPoint, out point, out differenceSquared);
+                }
             }
             else if (p2 is VerticalPlane v2)
             {
-                if (p3 is GeneralPlane g3)
-                    return IntersectPlanes(g1, g3, v2, in originalPoint, out point, out differenceSquared);
-                else if (p3 is VerticalPlane v3)
-                    return IntersectPlanes(g1, v2, v3, in originalPoint, out point, out differenceSquared);
+                switch (p3)
+                {
+                    case VerticalPlane v3:
+                        return IntersectPlanes(g1, v2, v3, in originalPoint, out point, out differenceSquared);
+                    case HorizontalPlane h3:
+                        return IntersectPlanes(g1, v2, h3, in originalPoint, out point, out differenceSquared);
+                }
             }
         }
-        else if (p1 is VerticalPlane v1)
+        else if (p1 is VerticalPlane v1 && p2 is VerticalPlane v2b && p3 is HorizontalPlane h3b)
         {
-            if (p2 is GeneralPlane g2)
-            {
-                if (p3 is GeneralPlane g3)
-                    return IntersectPlanes(g2, g3, v1, in originalPoint, out point, out differenceSquared);
-                else if (p3 is VerticalPlane v3)
-                    return IntersectPlanes(g2, v1, v3, in originalPoint, out point, out differenceSquared);
-            }
-            else if (p2 is VerticalPlane v2)
-            {
-                if (p3 is GeneralPlane g3)
-                    return IntersectPlanes(g3, v1, v2, in originalPoint, out point, out differenceSquared);
-                else if (p3 is HorizontalPlane h3)
-                    return IntersectPlanes(v1, v2, h3, in originalPoint, out point, out differenceSquared);
-            }
-            else if (p2 is HorizontalPlane h2 && p3 is VerticalPlane v3)
-            {
-                return IntersectPlanes(v1, v3, h2, in originalPoint, out point, out differenceSquared);
-            }
-        }
-        else if (p1 is HorizontalPlane h1)
-        {
-            if (p2 is VerticalPlane v2)
-            {
-                if (p3 is VerticalPlane v3)
-                    return IntersectPlanes(v2, v3, h1, in originalPoint, out point, out differenceSquared);
-            }
+            return IntersectPlanes(v1, v2b, h3b, in originalPoint, out point, out differenceSquared);
         }
 
+        // Übrige Kombinationen sind singulär: drei Vertikalebenen haben keinen
+        // eindeutigen Schnittpunkt, zwei Horizontalebenen sind parallel.
         point = originalPoint;
-        differenceSquared = 0;
+        differenceSquared = double.NaN;
         return false;
     }
 
-    private static void ComputeBounds(ReadOnlySpan<Vector128<double>> points, out Vector128<double> min, out Vector128<double> max)
-    {
-        if (points.IsEmpty)
-        {
-            min = Vector128<double>.Zero;
-            max = Vector128<double>.Zero;
-            return;
-        }
-
-        min = points[0];
-        max = points[0];
-        for (int i = 1; i < points.Length; i++)
-        {
-            min = Vector128.Min(min, points[i]);
-            max = Vector128.Max(max, points[i]);
-        }
-    }
+    private static int TypeRank(IPlane plane)
+        => plane is GeneralPlane ? 0 : plane is VerticalPlane ? 1 : 2;
 
     private static bool ProjectToIntersectionLine(
         GeneralPlane plane1,
@@ -372,16 +321,38 @@ public interface IPlane
         out Vector256<double> point,
         out double differenceSquared)
     {
-        const double Eps = 1e-12;
-
         var nv = planeV.Normal;
-        double a = nv[0], b = nv[1];
-        double d = planeV.D;
+        return ProjectToLineAtHeight(nv[0], nv[1], planeV.D, -planeH.D,
+            in originalPoint, out point, out differenceSquared);
+    }
+
+    private static bool ProjectToIntersectionLine(
+        GeneralPlane planeG,
+        HorizontalPlane planeH,
+        in Vector256<double> originalPoint,
+        out Vector256<double> point,
+        out double differenceSquared)
+    {
+        // In der Ebene z = const wird die allgemeine Ebene zur Geraden a*x + b*y = d.
+        var ng = planeG.Normal;
+        double z = -planeH.D;
+        double d = double.FusedMultiplyAdd(-ng[2], z, planeG.D);
+        return ProjectToLineAtHeight(ng[0], ng[1], d, z,
+            in originalPoint, out point, out differenceSquared);
+    }
+
+    private static bool ProjectToLineAtHeight(
+        double a, double b, double d, double z,
+        in Vector256<double> originalPoint,
+        out Vector256<double> point,
+        out double differenceSquared)
+    {
+        const double Eps = 1e-12;
 
         double ox = originalPoint[0], oy = originalPoint[1];
 
         double denom = double.FusedMultiplyAdd(a, a, b * b);
-        if (Math.Abs(denom) < Eps)
+        if (denom < Eps)
         {
             point = default;
             differenceSquared = double.NaN;
@@ -393,7 +364,6 @@ public interface IPlane
 
         double x = double.FusedMultiplyAdd(-a * residual, invDenom, ox);
         double y = double.FusedMultiplyAdd(-b * residual, invDenom, oy);
-        double z = -planeH.D;
 
         point = Vector256.Create(x, y, z, 0.0);
         double dz = z - originalPoint[2];
@@ -573,16 +543,60 @@ public interface IPlane
         out Vector256<double> point,
         out double differenceSquared)
     {
-        const double Eps = 1e-12;
-
         var n1 = pv1.Normal;
         var n2 = pv2.Normal;
+        return IntersectLinesAtHeight(
+            n1[0], n1[1], pv1.D,
+            n2[0], n2[1], pv2.D,
+            -ph.D, in originalPoint, out point, out differenceSquared);
+    }
 
-        double a1 = n1[0], b1 = n1[1];
-        double a2 = n2[0], b2 = n2[1];
+    private static bool IntersectPlanes(
+        GeneralPlane pg1,
+        GeneralPlane pg2,
+        HorizontalPlane ph,
+        in Vector256<double> originalPoint,
+        out Vector256<double> point,
+        out double differenceSquared)
+    {
+        var n1 = pg1.Normal;
+        var n2 = pg2.Normal;
+        double z = -ph.D;
+        return IntersectLinesAtHeight(
+            n1[0], n1[1], double.FusedMultiplyAdd(-n1[2], z, pg1.D),
+            n2[0], n2[1], double.FusedMultiplyAdd(-n2[2], z, pg2.D),
+            z, in originalPoint, out point, out differenceSquared);
+    }
 
-        double d1 = pv1.D;
-        double d2 = pv2.D;
+    private static bool IntersectPlanes(
+        GeneralPlane pg,
+        VerticalPlane pv,
+        HorizontalPlane ph,
+        in Vector256<double> originalPoint,
+        out Vector256<double> point,
+        out double differenceSquared)
+    {
+        var ng = pg.Normal;
+        var nv = pv.Normal;
+        double z = -ph.D;
+        return IntersectLinesAtHeight(
+            ng[0], ng[1], double.FusedMultiplyAdd(-ng[2], z, pg.D),
+            nv[0], nv[1], pv.D,
+            z, in originalPoint, out point, out differenceSquared);
+    }
+
+    /// <summary>
+    /// Schneidet zwei Geraden a*x + b*y = d in der Horizontalebene z = const.
+    /// </summary>
+    private static bool IntersectLinesAtHeight(
+        double a1, double b1, double d1,
+        double a2, double b2, double d2,
+        double z,
+        in Vector256<double> originalPoint,
+        out Vector256<double> point,
+        out double differenceSquared)
+    {
+        const double Eps = 1e-12;
 
         double det = double.FusedMultiplyAdd(a1, b2, -(b1 * a2));
         if (Math.Abs(det) < Eps)
@@ -595,7 +609,6 @@ public interface IPlane
         double invDet = 1.0 / det;
         double x = double.FusedMultiplyAdd(d1, b2, -(b1 * d2)) * invDet;
         double y = double.FusedMultiplyAdd(a1, d2, -(d1 * a2)) * invDet;
-        double z = -ph.D;
 
         point = Vector256.Create(x, y, z, 0.0);
         double dx = x - originalPoint[0];

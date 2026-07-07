@@ -7,9 +7,6 @@ namespace CityGmlGeometry.Plane;
 public sealed class GeneralPlane : IPlane
 {
     private readonly double _d;
-    private readonly Vector256<double> _sum;
-    private readonly Vector256<double> _sumSq;
-    private readonly Vector256<double> _sumCross;
     private readonly Vector256<double> _mean;
     private readonly Vector256<double> _axisX;
     private readonly Vector256<double> _axisY;
@@ -18,28 +15,17 @@ public sealed class GeneralPlane : IPlane
         Vector256<double> mean,
         Vector256<double> normal,
         Vector256<double> axisX,
-        Vector256<double> axisY,
-        Vector256<double> sum,
-        Vector256<double> sumSq,
-        Vector256<double> sumCross,
-        ReadOnlySpan<Vector256<double>> inputPoints3d)
+        Vector256<double> axisY)
     {
         _mean = mean;
         Normal = normal;
         _axisX = axisX;
         _axisY = axisY;
         _d = Vector256.Dot(normal, mean);
-        _sum = sum;
-        _sumSq = sumSq;
-        _sumCross = sumCross;
-        InputPoints3d = inputPoints3d.ToArray();
     }
 
-    public PlaneKind Kind => PlaneKind.General;
     public Vector256<double> Normal { get; }
     public double D => _d;
-    public int Count => InputPoints3d.Length;
-    public Vector256<double>[] InputPoints3d { get; }
 
     public double DistanceToPoint(in Vector256<double> point)
     {
@@ -54,28 +40,32 @@ public sealed class GeneralPlane : IPlane
             return false;
         }
 
-        var sum = Vector256<double>.Zero;
-        var sumSq = Vector256<double>.Zero;
-        var sumCross = Vector256<double>.Zero;
-        foreach (var p in points)
-        {
-            sum += p;
-            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
-            sumCross = Vector256.FusedMultiplyAdd(Vector256.Shuffle(p, VectorExtensions.MaskXXYW), Vector256.Shuffle(p, VectorExtensions.MaskYZZW), sumCross);
-        }
+        ComputeSums(points, out var sum, out var sumSq, out var sumCross);
+        return TryCreate(in precision, points, sum, sumSq, sumCross, out plane);
+    }
 
+    private static bool TryCreate(
+        in Precision precision,
+        Span<Vector256<double>> points,
+        Vector256<double> sum,
+        Vector256<double> sumSq,
+        Vector256<double> sumCross,
+        out GeneralPlane? plane)
+    {
         int maxOutlierCount = (int)(points.Length * IPlane.MaxOutliersRatio);
 
         while (points.Length >= 3 && maxOutlierCount >= 0)
         {
             CalculatePlaneInner(points.Length, sum, sumSq, sumCross, out var mean, out var xx, out var yy, out var zz, out var xy, out var xz, out var yz);
-            CalculatePlane(points, xx, yy, zz, xy, xz, yz, out var normal);
+            if (!TryCalculatePlane(points, xx, yy, zz, xy, xz, yz, out var normal, out var axisX, out var axisY))
+            {
+                break;
+            }
 
             int outlier = FindOutlier(in precision, points, mean, normal);
             if (outlier < 0)
             {
-                CalculatePlane(points, xx, yy, zz, xy, xz, yz, out normal, out var axisX, out var axisY);
-                plane = new GeneralPlane(mean, normal, axisX, axisY, sum, sumSq, sumCross, points);
+                plane = new GeneralPlane(mean, normal, axisX, axisY);
                 return true;
             }
 
@@ -88,11 +78,29 @@ public sealed class GeneralPlane : IPlane
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ComputeSums(
+        ReadOnlySpan<Vector256<double>> points,
+        out Vector256<double> sum,
+        out Vector256<double> sumSq,
+        out Vector256<double> sumCross)
+    {
+        sum = Vector256<double>.Zero;
+        sumSq = Vector256<double>.Zero;
+        sumCross = Vector256<double>.Zero;
+        foreach (var p in points)
+        {
+            sum += p;
+            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
+            sumCross = Vector256.FusedMultiplyAdd(Vector256.Shuffle(p, VectorExtensions.MaskXXYW), Vector256.Shuffle(p, VectorExtensions.MaskYZZW), sumCross);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double DiHedralAngleCosTo(IPlane? other)
     {
         return other switch
         {
-            HorizontalPlane => Normal[2],
+            HorizontalPlane => Math.Abs(Normal[2]),
             VerticalPlane v => Math.Abs(Vector128.Dot(Normal.GetLower(), v._normalXY)),
             GeneralPlane g => Math.Abs(Vector256.Dot(Normal, g.Normal)),
             _ => double.NaN,
@@ -113,7 +121,7 @@ public sealed class GeneralPlane : IPlane
 
 
     public IPlane Flipped()
-        => new GeneralPlane(_mean, -Normal, _axisX, -_axisY, _sum, _sumSq, _sumCross, InputPoints3d);
+        => new GeneralPlane(_mean, -Normal, _axisX, -_axisY);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)
@@ -142,43 +150,28 @@ public sealed class GeneralPlane : IPlane
             Vector256.FusedMultiplyAdd(px, _axisX, _mean));
     }
 
-    public bool TryMerge(in Precision precision, IPlane other, out IPlane? mergedPlane)
+    public bool TryMerge(in Precision precision, IPlane other, Span<Vector256<double>> unionPoints, out IPlane? mergedPlane)
     {
         mergedPlane = null;
-        if (other is not GeneralPlane otherGeneral)
+        if (other is not GeneralPlane || unionPoints.Length < 3)
             return false;
 
-        var points = new Vector256<double>[InputPoints3d.Length + otherGeneral.InputPoints3d.Length];
-        InputPoints3d.CopyTo(points, 0);
-        otherGeneral.InputPoints3d.CopyTo(points, InputPoints3d.Length);
-        points = VectorExtensions.DeduplicatePoints(points, precision, out _);
+        ComputeSums(unionPoints, out var sum, out var sumSq, out var sumCross);
 
-        if (points.Length < 3)
-            return false;
-
-        int count = Count + otherGeneral.Count;
-        var sum = _sum + otherGeneral._sum;
-        var sumSq = _sumSq + otherGeneral._sumSq;
-        var sumCross = _sumCross + otherGeneral._sumCross;
-
-        CalculatePlaneInner(count, sum, sumSq, sumCross, out var mean, out var xx, out var yy, out var zz, out var xy, out var xz, out var yz);
-        CalculatePlane(points, xx, yy, zz, xy, xz, yz, out var normal);
+        // Fast-Reject: grober Fit über alle Punkte; liegen mehr Punkte als das
+        // Outlier-Budget deutlich daneben (4x PlaneThreshold), lohnt kein Refit
+        CalculatePlaneInner(unionPoints.Length, sum, sumSq, sumCross, out var mean, out var xx, out var yy, out var zz, out var xy, out var xz, out var yz);
+        CalculatePlane(unionPoints, xx, yy, zz, xy, xz, yz, out var normal);
 
         double maxThresholdSq = 16 * precision.PlaneThresholdSquared;
-        int maxOutlierCount = (int)(Count * IPlane.MaxOutliersRatio);
-        foreach (var p in InputPoints3d)
+        int maxOutlierCount = (int)(unionPoints.Length * IPlane.MaxOutliersRatio);
+        foreach (var p in unionPoints)
         {
             if (IPlane.Square(Vector256.Dot(p - mean, normal)) > maxThresholdSq && --maxOutlierCount < 0)
                 return false;
         }
 
-        maxOutlierCount = (int)(otherGeneral.Count * IPlane.MaxOutliersRatio);
-        foreach (var p in otherGeneral.InputPoints3d)
-        {
-            if (IPlane.Square(Vector256.Dot(p - mean, normal)) > maxThresholdSq && --maxOutlierCount < 0)
-                return false;
-        }
-        if (!TryCreate(in precision, points, out var generalPlane))
+        if (!TryCreate(in precision, unionPoints, sum, sumSq, sumCross, out var generalPlane))
             return false;
         mergedPlane = generalPlane;
         return true;
@@ -229,7 +222,7 @@ public sealed class GeneralPlane : IPlane
             normal = -normal;
     }
 
-    private static void CalculatePlane(
+    private static bool TryCalculatePlane(
         ReadOnlySpan<Vector256<double>> points,
         double xx, double yy, double zz, double xy, double xz, double yz,
         out Vector256<double> normal, out Vector256<double> axisX, out Vector256<double> axisY)
@@ -241,20 +234,25 @@ public sealed class GeneralPlane : IPlane
 
             normal = VectorExtensions.CrossProduct(v01, v02);
             double lenZ = Math.Sqrt(Vector256.Sum(normal * normal));
-            if (lenZ > 1e-12)
-                normal /= lenZ;
+            if (lenZ <= 1e-12)
+            {
+                // Kollineare oder zusammenfallende Punkte definieren keine Ebene
+                axisX = default;
+                axisY = default;
+                return false;
+            }
+
+            normal /= lenZ;
             if (normal[2] < 0)
                 normal = -normal;
 
             axisX = (Vector256.Sum(v01 * v01) >= Vector256.Sum(v02 * v02)) ? v01 : v02;
-            double lenX = Math.Sqrt(Vector256.Sum(axisX * axisX));
-            if (lenX > 1e-12)
-                axisX /= lenX;
+            axisX /= Math.Sqrt(Vector256.Sum(axisX * axisX));
             if (axisX[0] < 0)
                 axisX = -axisX;
 
             axisY = VectorExtensions.CrossProduct(normal, axisX);
-            return;
+            return true;
         }
 
         (normal, axisX, _) = SolveJacobi(xx, yy, zz, xy, xz, yz, true);
@@ -263,6 +261,7 @@ public sealed class GeneralPlane : IPlane
         if (axisX[0] < 0)
             axisX = -axisX;
         axisY = VectorExtensions.CrossProduct(normal, axisX);
+        return true;
     }
 
     private static (Vector256<double> EigenVectorMin, Vector256<double> EigenVectorMax, double EigenValueMin) SolveJacobi(

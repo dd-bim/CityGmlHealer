@@ -266,24 +266,24 @@ public sealed partial class BuildingPartSolid
             return;
         }
 
-        // Use the centralized deduplication helper implemented in Geometry.VectorExtensions
+        // Globales Vertex-Welding über das Voxel-Grid in Deduplication
         var span = CollectionsMarshal.AsSpan(Points);
-        var deduplicated = span.DeduplicatePoints(Precision, out var mapping, gridSplitCount: 300);
-
-        // If nothing was merged, leave as-is
-        if (deduplicated.Length == Points.Count)
+        if (!Deduplication.Deduplicate3d(span, Precision.Decimals, Precision.PointThreshold,
+                out _, out _, out var uniquePoints, out var mapping))
         {
+            // Gebiet/Parameter für das Welding ungeeignet — Punkte unverändert lassen
             return;
         }
 
-        // Apply mapping to surface patches and replace point list
+        // Mapping immer anwenden: auch ohne Verschmelzung sind die Ausgabepunkte
+        // aufs Gitter gerundet und ihre Reihenfolge ist nicht garantiert die der Eingabe
         foreach (var surfaceContour in SurfaceContours)
         {
             surfaceContour.UpdateIndices(mapping);
         }
 
         Points.Clear();
-        Points.AddRange(deduplicated);
+        Points.AddRange(uniquePoints);
     }
 
     #endregion
@@ -820,8 +820,25 @@ public sealed partial class BuildingPartSolid
                 if (SurfaceErrors[sj] != SurfaceError.None
                     || typeI != SurfaceTypes[sj]
                     || !contourJ.IsConnected(contourI)
-                    || planeI.DiHedralAngleCosTo(planeJ) < 0.7071
-                    || !planeI.TryMerge(Precision, planeJ, out var mergedPlane)
+                    || planeI.DiHedralAngleCosTo(planeJ) < 0.7071)
+                {
+                    continue;
+                }
+
+                // Vereinigte Punktmenge beider Contours: die globale Punktliste ist
+                // dedupliziert, gemeinsame Kantenpunkte zählen damit genau einmal
+                var unionIndices = new BitSet(VertexCount);
+                unionIndices.UnionWith(contourI.PointIndices);
+                unionIndices.UnionWith(contourJ.PointIndices);
+                var unionPoints = new Vector256<double>[unionIndices.Count];
+                var pointSpan = CollectionsMarshal.AsSpan(Points);
+                int write = 0;
+                foreach (int pi in unionIndices)
+                {
+                    unionPoints[write++] = pointSpan[pi];
+                }
+
+                if (!planeI.TryMerge(Precision, planeJ, unionPoints, out var mergedPlane)
                     || mergedPlane == null)
                 {
                     continue;
