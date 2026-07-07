@@ -12,8 +12,17 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 public sealed partial class Partition
 {
 
+    /// <summary>Obergrenze <see cref="MaxCoordinate"/> als Gleitkomma-Vektor, für Vergleiche gegen die skalierte Ausdehnung.</summary>
     public static readonly Vector128<double> MaxGridLimit = Vector128.Create((double)(Partition.MaxCoordinate));
 
+    /// <summary>
+    /// Bestimmt den Skalierungsfaktor vom globalen Gleitkomma-Koordinatenraum auf das
+    /// Ganzzahl-Raster: standardmäßig 10× feiner als <paramref name="tolerance"/>, aber
+    /// automatisch verringert, falls die räumliche Ausdehnung sonst <see cref="MaxCoordinate"/>
+    /// überschreiten würde. Ist selbst der verringerte Faktor noch gröber als die geforderte
+    /// Toleranz, ist die Geometrie schlicht zu groß für den verfügbaren Ganzzahl-Zahlenraum und
+    /// die Methode liefert <c>false</c> statt einer unbrauchbar groben Rasterung.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static bool TryDetermineGridScale(
         Vector128<double> min,
@@ -63,6 +72,12 @@ public sealed partial class Partition
     }
 
 
+    /// <summary>
+    /// Dedupliziert Rasterpunkte per Union-Find (jeder Cluster behält seinen ersten
+    /// Originalpunkt, keine Mittelung) und bringt anschließend die ersten drei eindeutigen Punkte
+    /// in eine deterministische, garantiert CCW-orientierte und nicht-kollineare Reihenfolge —
+    /// die Grundlage für das Startdreieck der Triangulation in <c>TryCreate</c>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static bool DeduplicateAndSortFirstFace(
         ReadOnlySpan<Vector128<double>> inputPoints,
@@ -95,58 +110,63 @@ public sealed partial class Partition
         // 2. Union-Find (Disjoint Set) Strukturen mieten (GC-Schonung)
         int[] parents = ArrayPool<int>.Shared.Rent(vertexCount);
         int[] sizes = ArrayPool<int>.Shared.Rent(vertexCount);
-        for (int i = 0; i < vertexCount; i++)
-        {
-            parents[i] = i;
-            sizes[i] = 1;
-        }
-
-        // 3. Cluster im Integer-Raum bestimmen (O(N²) - bei max. 280 Punkten unter 1µs!)
-        // Die Eingabepunkte sind bereits global dedupliziert; Cluster entstehen hier nur
-        // noch in seltenen Grenzfällen der 2D-Projektion.
-        for (int i = 0; i < vertexCount; i++)
-        {
-            var pI = gridPoints[i];
-            for (int j = 0; j < i; j++)
-            {
-                var diff = pI - gridPoints[j];
-                long distSq = Vector128.Dot(diff, diff);
-
-                if (distSq <= toleranceUnitsSq)
-                {
-                    Union(parents, sizes, i, j);
-                }
-            }
-        }
-
-        // 4. Eindeutige Indizes vergeben; als Repräsentant behält jeder Cluster den
-        //    ERSTEN Originalpunkt (keine Mittelung — Originalkoordinaten bleiben erhalten)
         int[] rootToNext = ArrayPool<int>.Shared.Rent(vertexCount);
-        Array.Fill(rootToNext, -1);
 
         int uniqueCount = 0;
         var uniqueVertices = new Vector128<long>[vertexCount];
-
-        for (int i = 0; i < vertexCount; i++)
+        try
         {
-            int root = FindRoot(parents, i);
-            if (rootToNext[root] < 0)
+            for (int i = 0; i < vertexCount; i++)
             {
-                uniqueVertices[uniqueCount] = gridPoints[i];
-                rootToNext[root] = uniqueCount++;
+                parents[i] = i;
+                sizes[i] = 1;
             }
 
-            mapping[i] = rootToNext[root]; // Mapping für dein Dreiecksnetz
+            // 3. Cluster im Integer-Raum bestimmen (O(N²) - bei max. 280 Punkten unter 1µs!)
+            // Die Eingabepunkte sind bereits global dedupliziert; Cluster entstehen hier nur
+            // noch in seltenen Grenzfällen der 2D-Projektion.
+            for (int i = 0; i < vertexCount; i++)
+            {
+                var pI = gridPoints[i];
+                for (int j = 0; j < i; j++)
+                {
+                    var diff = pI - gridPoints[j];
+                    long distSq = Vector128.Dot(diff, diff);
+
+                    if (distSq <= toleranceUnitsSq)
+                    {
+                        Union(parents, sizes, i, j);
+                    }
+                }
+            }
+
+            // 4. Eindeutige Indizes vergeben; als Repräsentant behält jeder Cluster den
+            //    ERSTEN Originalpunkt (keine Mittelung — Originalkoordinaten bleiben erhalten)
+            Array.Fill(rootToNext, -1);
+
+            for (int i = 0; i < vertexCount; i++)
+            {
+                int root = FindRoot(parents, i);
+                if (rootToNext[root] < 0)
+                {
+                    uniqueVertices[uniqueCount] = gridPoints[i];
+                    rootToNext[root] = uniqueCount++;
+                }
+
+                mapping[i] = rootToNext[root]; // Mapping für dein Dreiecksnetz
+            }
+        }
+        finally
+        {
+            // Ressourcen auch bei einer Exception sauber an den Pool zurückgeben
+            ArrayPool<int>.Shared.Return(parents);
+            ArrayPool<int>.Shared.Return(sizes);
+            ArrayPool<int>.Shared.Return(rootToNext);
         }
 
         finalVertices = uniqueCount == vertexCount
             ? uniqueVertices
             : uniqueVertices[..uniqueCount];
-
-        // Ressourcen wieder sauber an den Pool zurückgeben
-        ArrayPool<int>.Shared.Return(parents);
-        ArrayPool<int>.Shared.Return(sizes);
-        ArrayPool<int>.Shared.Return(rootToNext);
 
         // ==========================================
         // ERWEITERUNG: Erstes Face stabil aufbauen
@@ -207,6 +227,7 @@ public sealed partial class Partition
         return true;
     }
 
+    /// <summary>Union-Find "Find" mit Pfadkompression.</summary>
     private static int FindRoot(int[] parents, int i)
     {
         while (i != parents[i])
@@ -217,6 +238,7 @@ public sealed partial class Partition
         return i;
     }
 
+    /// <summary>Union-Find "Union by Size" (kleinerer Baum hängt sich an den größeren, hält die Baumtiefe niedrig).</summary>
     private static void Union(int[] parents, int[] sizes, int i, int j)
     {
         int rootI = FindRoot(parents, i);

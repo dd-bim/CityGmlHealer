@@ -28,6 +28,7 @@ namespace CityGmlGeometry;
 /// </summary>
 public static class Deduplication
 {
+    /// <summary>Stack- oder Pool-gestützter Puffer: nutzt den übergebenen Stack-Speicher, wenn er ausreicht, sonst den <see cref="ArrayPool{T}"/> (per <see cref="Dispose"/> zurückzugeben).</summary>
     private readonly ref struct RentedBuffer<T>
     {
         private readonly T[]? _rentedArray;
@@ -61,6 +62,7 @@ public static class Deduplication
         }
     }
 
+    /// <summary>Disjoint-Set mit Pfadkompression + Union-by-Rank, für das transitive Vertex-Welding im Voxel-Grid.</summary>
     private sealed class UnionFind
     {
         private readonly int[] _parent;
@@ -126,12 +128,14 @@ public static class Deduplication
         }
     }
 
+    /// <summary>Summe und Anzahl der Punkte eines Union-Find-Clusters, für die Schwerpunktbildung in Schritt 6.</summary>
     private struct ClusterAccumulator
     {
         public Vector256<double> Sum;
         public int Count;
     }
 
+    /// <summary>Ganzzahlige Voxel-Koordinate (Grid-Zelle der Größe <c>pointTolerance</c>) als Dictionary-Schlüssel für die Nachbarschaftssuche.</summary>
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private readonly struct VoxelKey : IEquatable<VoxelKey>
     {

@@ -13,18 +13,21 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 
 public sealed partial class Partition
 {
+    /// <summary>Vorzeichen der Position von <paramref name="point"/> relativ zur gerichteten Kante: +1 links, -1 rechts, 0 auf der Geraden.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int SideSign(SubHalfEdge subHalfEdge, Vector128<long> point)
     {
         return DeterminantSign(subHalfEdge.Source, subHalfEdge.Target, point);
     }
 
+    /// <summary>Wie <see cref="SideSign(SubHalfEdge, Vector128{long})"/>, aber für eine ganze <see cref="HalfEdge"/> (Ganzzahl-Endpunkte).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int SideSign(HalfEdge halfEdge, Vector128<long> point)
     {
         return DeterminantSign(halfEdge.Origin.Coordinate, halfEdge.Destination.Coordinate, point);
     }
 
+    /// <summary>Wie <see cref="SideSign(SubHalfEdge, Vector128{long})"/>, aber mit dem zu prüfenden Vertex als erstem Parameter und der Kante als src/tgt.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static int SideSign(Vertex vertex, Vector128<long> src, Vector128<long> tgt)
     {
@@ -32,18 +35,20 @@ public sealed partial class Partition
     }
 
     /// <summary>
-    /// Finds the rightmost incident half-edge at a vertex relative to a segment direction.
-    /// Used during triangulation to locate edges for point insertion.
+    /// Findet die im Uhrzeigersinn am weitesten rechts liegende, von <paramref name="vertex"/>
+    /// ausgehende Halbkante relativ zur Richtung src→tgt — der Einstiegspunkt für die
+    /// Constraint-Einfügung (<see cref="TryConstraintSegment"/>/<see cref="InsertConstraintSegment"/>),
+    /// um von einem Vertex aus in Richtung des Zielsegments loszulaufen.
     /// </summary>
-    /// <param name="vertex">The vertex to query.</param>
-    /// <param name="src">The reference segment source for orientation.</param>
-    /// <param name="tgt">The reference segment target for orientation.</param>
-    /// <param name="right">Output: the rightmost half-edge, or a collinear edge in the same direction if found.</param>
+    /// <param name="vertex">Der zu untersuchende Vertex.</param>
+    /// <param name="src">Quellpunkt des Referenzsegments für die Orientierung.</param>
+    /// <param name="tgt">Zielpunkt des Referenzsegments für die Orientierung.</param>
+    /// <param name="right">Ausgabe: die am weitesten rechts liegende Halbkante, oder eine kollineare Kante in derselben Richtung, falls gefunden.</param>
     /// <returns>
-    /// <c>true</c> if a collinear edge in the same direction as the segment was found;
-    /// <c>false</c> if only the rightmost edge was found.
+    /// <c>true</c>, wenn eine kollineare Kante in derselben Richtung wie das Segment gefunden wurde;
+    /// <c>false</c>, wenn nur die am weitesten rechts liegende Kante gefunden wurde.
     /// </returns>
-    /// <exception cref="InvalidOperationException">Thrown if no valid incident half-edge exists.</exception>
+    /// <exception cref="InvalidOperationException">Wird geworfen, wenn keine gültige inzidente Halbkante existiert (korrupte Topologie).</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool RightIncident(Vertex vertex, Vector128<long> src, Vector128<long> tgt, out HalfEdge right)
     {
@@ -52,6 +57,7 @@ public sealed partial class Partition
         return result;
     }
 
+    /// <summary>SubVertex-Variante von <see cref="RightIncident(Vertex, Vector128{long}, Vector128{long}, out HalfEdge)"/>; rotiert über den Inzidenz-Ring (<c>Incident</c>/<c>Right</c>) statt über Ganzzahl-Halbkanten.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool RightIncident(SubVertex v, Vector128<long> src, Vector128<long> tgt, out SubHalfEdge right)
     {
@@ -98,6 +104,12 @@ public sealed partial class Partition
 
     private static readonly System.Collections.Immutable.ImmutableArray<string> ColorPalette = ["#0057d9", "#4aa3ff", "#ffd6a5", "#ff9a3c"];
 
+    /// <summary>
+    /// Debug-Export: rendert den aktuellen Topologie-Zustand als interaktives SVG (Faces nach
+    /// Winding-Number eingefärbt, Constraint-/Randkanten hervorgehoben, Zoom/Pan/Tooltips per
+    /// eingebettetem JavaScript). Nicht Teil des regulären Heilungspfads, nur über auskommentierte
+    /// Aufrufe (<c>#if false</c>) an diversen Stellen aktivierbar.
+    /// </summary>
     public void WriteSvg(string filename, ReadOnlySpan<int> windingNumbers)
     {
         var inv = CultureInfo.InvariantCulture;

@@ -17,6 +17,15 @@ public sealed partial class Partition
 
     #region InsertPoint
 
+    /// <summary>
+    /// Fügt einen neuen Punkt inkrementell in die bestehende Delaunay-Triangulation ein: läuft
+    /// per Punkt-Lokalisierung (ausgehend vom zuletzt eingefügten Dreieck, <see cref="_startSubHalfEdgeId"/>)
+    /// zum enthaltenden Dreieck bzw. zur enthaltenden Kante, spaltet dieses/diese auf
+    /// (<see cref="SplitTriangle"/>/<see cref="SplitHalfedge"/>) und stellt danach lokal die
+    /// Delaunay-Bedingung wieder her (<see cref="EnforceDelaunay"/>). Liegt der Punkt außerhalb
+    /// der aktuellen konvexen Hülle, wird die Hülle stattdessen erweitert (<see cref="ExtendTriangle"/>)
+    /// und ggf. mehrfach eingezogen (<see cref="CloseIfConcave"/>), bis sie wieder konvex ist.
+    /// </summary>
     public Vertex InsertPoint(Vector128<long> coordinate)
     {
         if (!IsTriangulation) throw new ArgumentException("Partition must be in triangulation mode to insert points.");
@@ -79,7 +88,13 @@ public sealed partial class Partition
             int bcSign = SideSign(bc, coordinate);
             int caSign = SideSign(ca, coordinate);
 
-            // Determine coordinate location and split accordingly
+            // Determine coordinate location and split accordingly.
+            // Invariante: abSign ist an dieser Stelle immer ∈ {0,1} (nie -1) — entweder durch die
+            // Normalisierung vor der Schleife, oder weil jede Kreuzung unten (case (_,_,1)/(_,1,_))
+            // ausschließlich dann feuert, wenn die jeweils andere Kante (bc bzw. ca) tatsächlich
+            // negativ ist (die Fälle mit positivem bc/ca sind durch die Cases (1,1,1)/(0,1,1)/
+            // (1,0,1) davor bereits abgefangen). Deshalb wählt die Reihenfolge der Cases hier
+            // immer die tatsächlich zu kreuzende Kante, nicht nur "irgendeine" mit einer 1.
             switch (abSign, bcSign, caSign)
             {
                 case (1, 1, 1):
@@ -135,6 +150,11 @@ public sealed partial class Partition
         return vertex;
     }
 
+    /// <summary>
+    /// Erweitert die konvexe Hülle über die Außenkante <paramref name="ab"/>, indem ein neues
+    /// Dreieck a-b-v angehängt wird (v liegt außerhalb der bisherigen Hülle). Die beiden neuen
+    /// Außenkanten a-v/v-b werden der <see cref="Exterior"/>-Face zugeordnet.
+    /// </summary>
     private (SubHalfEdge forward, SubHalfEdge reverse) ExtendTriangle(SubHalfEdge ab, Vertex v)
     {
         var ba = ab.Twin;
@@ -172,6 +192,11 @@ public sealed partial class Partition
         return (forward, reverse);
     }
 
+    /// <summary>
+    /// Prüft, ob die neue Außenkante ab an der bestehenden Hülle eine konkave Einbuchtung bildet
+    /// (a-b-c nicht CCW) und schließt sie in diesem Fall mit einem weiteren Dreieck a-b-c —
+    /// wird nach <see cref="ExtendTriangle"/> wiederholt aufgerufen, bis die Hülle wieder konvex ist.
+    /// </summary>
     private bool CloseIfConcave(SubHalfEdge ab, out SubHalfEdge ac)
     {
         var bc = ab.Next;
@@ -211,14 +236,15 @@ public sealed partial class Partition
 
 
     /// <summary>
-    /// Splits an edge by inserting a vertex, creating new triangles on both sides (or one side if on boundary).
+    /// Spaltet eine Kante durch Einfügen eines Vertex, wodurch auf beiden Seiten (bzw. nur einer,
+    /// falls die andere Seite die Exterior-Face ist) neue Dreiecke entstehen.
     /// </summary>
-    /// <param name="sab">The sub-half-edge to split (from vertex a to b).</param>
-    /// <param name="v">The vertex to insert on the edge.</param>
+    /// <param name="sab">Die zu spaltende SubHalfEdge (von Vertex a nach b).</param>
+    /// <param name="v">Der einzufügende Vertex auf der Kante.</param>
     /// <remarks>
-    /// Creates the following topology:
+    /// Erzeugt folgende Topologie:
     /// <code>
-    ///  Before:          After:
+    ///  Vorher:          Nachher:
     ///     c               c
     ///    / \             /|\
     ///   /   \           / | \
@@ -229,8 +255,8 @@ public sealed partial class Partition
     ///    \ /             \|/
     ///     d               d
     /// </code>
-    /// Edge ab is split into av and vb. If both sides have triangles, both are split.
-    /// If one side is exterior, only the interior triangle is split.
+    /// Kante ab wird zu av und vb. Existieren auf beiden Seiten Dreiecke, werden beide gespalten.
+    /// Ist eine Seite die Exterior-Face, wird nur das innere Dreieck gespalten.
     /// </remarks>
     private void SplitHalfedge(SubHalfEdge sab, Vertex v)
     {
@@ -297,12 +323,13 @@ public sealed partial class Partition
     }
 
     /// <summary>
-    /// Splits a triangle by inserting a vertex at its interior, creating three new triangles.
+    /// Spaltet ein Dreieck durch Einfügen eines Vertex in seinem Inneren, wodurch drei neue
+    /// Dreiecke entstehen.
     /// </summary>
-    /// <param name="abc">The triangle face to split.</param>
-    /// <param name="v">The vertex to insert inside the triangle.</param>
+    /// <param name="abc">Die zu spaltende Dreiecks-Face.</param>
+    /// <param name="v">Der einzufügende Vertex im Inneren des Dreiecks.</param>
     /// <remarks>
-    /// Creates the following topology:
+    /// Erzeugt folgende Topologie:
     /// <code>
     ///         c
     ///        /*\
@@ -313,8 +340,8 @@ public sealed partial class Partition
     ///   / *       * \
     ///  a-------------b
     /// </code>
-    /// Triangle abcId is split into three triangles: abv, bcv, and cav.
-    /// Three new half-edge pairs are created connecting vId to each corner.
+    /// Dreieck abc wird zu drei Dreiecken: abv, bcv und cav. Drei neue Halbkanten-Paare
+    /// verbinden v mit jeder Ecke.
     /// </remarks>
     private void SplitTriangle(Face abc, Vertex v)
     {
@@ -360,9 +387,12 @@ public sealed partial class Partition
     #region Fixed Edge Preparation
 
     /// <summary>
-    /// Attempts to prepare a constraint edge between two vertices by flipping crossing edges.
-    /// This is the first phase of constraint insertion - it makes the edge path traversable
-    /// by ensuring no non-constrained edges cross the segment.
+    /// Erste Phase der Constraint-Einfügung: versucht, eine direkte Kante zwischen
+    /// <paramref name="source"/> und <paramref name="target"/> durch reines Kantenflippen
+    /// (<see cref="GetTransversalsAndConstrainCollinear"/> + <see cref="TryClearSegmentPath"/>)
+    /// begehbar zu machen, ohne neue Vertices einzufügen. Schlägt das fehl (z. B. weil eine
+    /// kreuzende Kante nicht flippbar ist), muss stattdessen <see cref="InsertConstraintSegment"/>
+    /// (in Partition.Reconstruction.cs) mit echten Schnittpunkt-Splits verwendet werden.
     /// </summary>
     public bool TryConstraintSegment(Vertex source, Vertex target)
     {
@@ -409,6 +439,12 @@ public sealed partial class Partition
         return done;
     }
 
+    /// <summary>
+    /// Läuft von <paramref name="source"/> in Richtung <paramref name="target"/>: folgt dabei
+    /// bereits kollinear liegende Kanten direkt (markiert sie sofort als Constraint), und
+    /// sammelt für den restlichen Weg alle Kanten, die das Zielsegment kreuzen, in
+    /// <c>_halfEdgeListCache</c> zur späteren Flip-Bereinigung durch <see cref="TryClearSegmentPath"/>.
+    /// </summary>
     private bool GetTransversalsAndConstrainCollinear(Vector128<long> src, Vector128<long> tgt,
         Vertex source, Vertex target, out bool skippedConstraint)
     {
@@ -487,6 +523,13 @@ public sealed partial class Partition
             : _halfEdgeListCache.Count > 0;
     }
 
+    /// <summary>
+    /// Versucht iterativ, alle von <see cref="GetTransversalsAndConstrainCollinear"/> gesammelten
+    /// kreuzenden Kanten wegzuflippen, bis keine mehr das Zielsegment kreuzt. Läuft in Runden
+    /// (O(n²)-Sicherheitslimit), da ein Flip erst möglich wird, sobald die umgebende Geometrie
+    /// durch vorherige Flips passend geworden ist — bleibt eine Runde ohne Fortschritt, wird
+    /// abgebrochen (nicht alle Kanten flippbar → <see cref="TryConstraintSegment"/> schlägt fehl).
+    /// </summary>
     private bool TryClearSegmentPath(Vector128<long> src, Vector128<long> tgt)
     {
         _halfEdgeQueueCache.Clear();
@@ -563,13 +606,16 @@ public sealed partial class Partition
     #region Delaunay Flipping
 
     /// <summary>
-    /// Attempts to flip an edge if it violates the Delaunay condition (when affected array is provided)
-    /// or if the flip creates valid triangles (when affected is null, used during constraint preparation).
+    /// Flippt eine Kante, falls das zulässig ist: bei <paramref name="delaunay"/><c>=true</c> nur
+    /// wenn sie die Delaunay-Bedingung verletzt (<see cref="VectorExtensions.MustFlipDelaunay"/>,
+    /// Aufruf aus <see cref="EnforceDelaunay"/>); bei <c>false</c> nur wenn der Flip überhaupt
+    /// gültige (CCW-orientierte) Dreiecke ergibt, unabhängig von der Delaunay-Bedingung
+    /// (Aufruf aus <see cref="TryClearSegmentPath"/>, wo es nur ums Freiräumen des Pfades geht).
     /// </summary>
-    /// <param name="sab">The sub-half-edge to potentially flip.</param>
-    /// <returns><c>true</c> if the edge was flipped; <c>false</c> otherwise.</returns>
+    /// <param name="sab">Die zu flippende SubHalfEdge.</param>
+    /// <returns><c>true</c>, wenn geflippt wurde; sonst <c>false</c>.</returns>
     /// <remarks>
-    /// Flipping transforms a quadrilateral:
+    /// Ein Flip transformiert ein Viereck:
     /// <code>
     ///     c              c
     ///    / \            /|\
@@ -581,10 +627,9 @@ public sealed partial class Partition
     ///    \ /            \|/
     ///     d              d
     /// </code>
-    /// Edge abId becomes cd. Cannot flip if:
-    /// - Edge is constrained or on exterior boundary
-    /// - All four vertices are not exact
-    /// - Resulting triangles would be invalid (non-CCW)
+    /// Kante ab wird zu cd. Kein Flip möglich, wenn:
+    /// - die Kante fixiert (Constraint) ist oder an die Exterior-Face grenzt,
+    /// - das resultierende Viereck nicht konvex ist (Ergebnis wäre nicht CCW-orientiert).
     /// </remarks>
     private bool FlipSide(SubHalfEdge sab, bool delaunay = false)
     {
@@ -669,6 +714,12 @@ public sealed partial class Partition
         return true;
     }
 
+    /// <summary>
+    /// Arbeitet die Flip-Warteschlange (<c>_subHalfEdgeQueueCache</c>, von den aufrufenden
+    /// Insert-/Split-Operationen befüllt) ab: jede potenziell nicht mehr Delaunay-konforme Kante
+    /// wird geprüft und bei Bedarf geflippt, wobei ein Flip wiederum seine vier Nachbarkanten neu
+    /// in die Warteschlange stellt — läuft, bis lokal wieder überall die Delaunay-Bedingung gilt.
+    /// </summary>
     public void EnforceDelaunay()
     {
         if (!IsTriangulation) return;

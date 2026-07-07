@@ -15,13 +15,16 @@ namespace CityGMLBuildingPartHealer;
 public sealed partial class BuildingPartSolid
 {
     /// <summary>
-    /// Builds a new healed <see cref="BuildingPart"/> from the current solid state.
-    /// All healed and newly created surfaces carry their full geometry; old surfaces are only
-    /// passed through completely when they stayed unchanged, otherwise only their
-    /// <see cref="SurfaceError"/> together with empty geometry data is emitted.
+    /// Baut aus dem aktuellen internen Solid-Zustand das finale, geheilte <see cref="BuildingPart"/>
+    /// auf. Es enthält ausschließlich das Endergebnis: unverändert übernommene alte Surfaces
+    /// (<see cref="InvalidSurfaces"/>) stehen komplett, beim Heilen entfernte/geänderte Surfaces nur
+    /// mit <see cref="SurfaceError"/> und leeren Daten (Audit-Trail, keine doppelten/veralteten
+    /// Geometriedaten), und alle geheilten/neuen Surfaces mit ihrer vollen finalen Geometrie
+    /// (Triangulierung via <see cref="SurfaceCheck.GetTriangles"/> plus Polygon-/Ring-Aufbau via
+    /// <see cref="TryCreateHealedSurface"/>).
     /// </summary>
-    /// <returns><c>true</c> when the healed building part could be constructed;
-    /// otherwise <paramref name="healedBuildingPart"/> contains the original part.</returns>
+    /// <returns><c>true</c>, wenn der geheilte BuildingPart aufgebaut werden konnte; sonst enthält
+    /// <paramref name="healedBuildingPart"/> weiterhin das unveränderte Original.</returns>
     internal bool TryCreateHealedBuildingPart(BuildingPart buildingPart, out BuildingPart healedBuildingPart)
     {
         healedBuildingPart = buildingPart;
@@ -82,6 +85,7 @@ public sealed partial class BuildingPartSolid
         return true;
     }
 
+    /// <summary>Baut die finale <see cref="Surface"/> für eine erfolgreich geheilte Fläche auf, inklusive ihrer Polygone (Bounding-Box wird dabei mitgeführt).</summary>
     private bool TryCreateHealedSurface(int surfaceIndex, out Surface surface, ref Vector256<double> min, ref Vector256<double> max)
     {
         if ((SurfaceErrors[surfaceIndex] != SurfaceError.None))
@@ -108,6 +112,13 @@ public sealed partial class BuildingPartSolid
         return true;
     }
 
+    /// <summary>
+    /// Erzeugt entweder ein einzelnes Polygon aus der finalen Randkontur der Surface
+    /// (<see cref="SurfaceContour.GetSurfacePolygon"/>), oder — falls die Surface in
+    /// <see cref="TriangleMeshSurfaces"/> markiert ist (siehe <see cref="TryRecalculateVertex"/>,
+    /// mehr als 3 Ebenen an einem Vertex) — ein Polygon pro Dreieck, da nur einzelne Dreiecke
+    /// bei mehr als 3 beteiligten Ebenen garantiert planar bleiben.
+    /// </summary>
     private bool TryCreateHealedSurfacePolygon(int surfaceIndex, List<Polygon> polygons,
         ref Vector256<double> min,
         ref Vector256<double> max)
@@ -152,6 +163,7 @@ public sealed partial class BuildingPartSolid
         return true;
     }
 
+    /// <summary>Erzeugt für jedes Dreieck der Triangulierung ein eigenes 3-Punkt-Polygon (siehe <see cref="TryCreateHealedSurfacePolygon"/>).</summary>
     private bool TryCreateTrianglePolygons(int surfaceIndex, List<Polygon> polygons,
         ReadOnlySpan<int> triangles,
         ref Vector256<double> min,
@@ -188,6 +200,7 @@ public sealed partial class BuildingPartSolid
         return polygons.Count > 0;
     }
 
+    /// <summary>Liest die globalen Koordinaten (Anchor wieder addiert) für einen Ring von Punktindizes aus und aktualisiert die laufende Bounding-Box.</summary>
     private Vector256<double>[] GetRingPoints(ReadOnlySpan<int> ring,
         ref Vector256<double> min,
         ref Vector256<double> max)
@@ -204,6 +217,7 @@ public sealed partial class BuildingPartSolid
         return points;
     }
 
+    /// <summary>Formatiert einen Punktering als GML-<c>posList</c>-Text (Startpunkt wird am Ende wiederholt, um den Ring explizit zu schließen).</summary>
     private static string? GetRingPosList(in Precision precision, ReadOnlySpan<Vector256<double>> points)
     {
         if (points.IsEmpty) return null;
@@ -219,6 +233,7 @@ public sealed partial class BuildingPartSolid
         return sb.ToString();
     }
 
+    /// <summary>Erzeugt den Audit-Trail-Eintrag für eine entfernte/geänderte Surface: Typ/GmlId/Attribute bleiben erhalten, Geometrie ist leer.</summary>
     private Surface CreateInvalidSurface(int surfaceIndex, SurfaceError surfaceError)
     {
         return new Surface(
@@ -232,6 +247,7 @@ public sealed partial class BuildingPartSolid
             0);
     }
 
+    /// <summary>Erzeugt eine GmlId für ein neu entstandenes Polygon, abgeleitet von der GmlId seiner Surface.</summary>
     private string GetPolygonGmlId(int surfaceIndex, int polygonIndex)
     {
         var surfaceGmlId = SurfaceGmlIds[surfaceIndex];

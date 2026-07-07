@@ -15,13 +15,22 @@ using static CityGmlGeometry.VectorExtensions;
 
 namespace CityGMLBuildingPartHealer;
 
+/// <summary>
+/// Wandelt einzelne CityGML-<see cref="Surface"/>s in die interne planare Repräsentation um:
+/// Rohpunkte auf die global deduplizierten Punkte abbilden, Best-Fit-Ebene bestimmen, Ringe in
+/// die Ebene projizieren und lokal bereinigen (<see cref="PolygonPure2DCleaner"/>), dann über
+/// <see cref="SurfaceCheck.TryCreatePolygonPatch"/> zu einer topologisch sauberen Contour
+/// zusammensetzen (constrained Delaunay, Winding-Number-Klassifizierung, Kollinear-Bereinigung).
+/// </summary>
 public static class SurfaceBuilder
 {
 
     #region Public build entry
 
     /// <summary>
-    /// Converts one CityGML surface into the internal planar surface representation.
+    /// Verarbeitet eine einzelne CityGML-Surface: sammelt ihre Ring-Punkte über das globale
+    /// Dedup-Mapping, bestimmt die Best-Fit-Ebene, bereinigt jeden Ring lokal (aufeinanderfolgende
+    /// Duplikate/kollineare Punkte) und baut daraus über die 2D-Topologie eine <see cref="SurfaceContour"/> auf.
     /// </summary>
     /// <param name="buildingPartSolid">Target solid; <see cref="BuildingPartSolid.Points"/> enthält bereits
     /// die global dedupizierten, Anchor-relativen Punkte.</param>
@@ -227,7 +236,8 @@ public static class SurfaceBuilder
     #region Helpers
 
     /// <summary>
-    /// Creates the best-fit plane for a surface based on global deduplicated point indices.
+    /// Fittet die Best-Fit-Ebene für eine Surface anhand ihrer globalen, deduplizierten
+    /// Punktindizes (<paramref name="candidateIndices"/>). Benötigt mindestens 3 Kandidatenpunkte.
     /// </summary>
     private static bool TryCreatePlane(
         in Precision precision,
@@ -256,7 +266,10 @@ public static class SurfaceBuilder
 
 
     /// <summary>
-    /// Maps a surface type to the preferred plane kind for healing.
+    /// Ordnet einer Surface die für ihren Typ bevorzugte Ebenenart zu: Ground → horizontale Ebene
+    /// (Normale fix (0,0,±1)), Wall → vertikale Ebene (Normale fix in der XY-Ebene), Roof →
+    /// allgemeine Ebene (freie Normale) — jeweils die Ebenenart, die für die typische
+    /// Ausrichtung dieses Surface-Typs am robustesten fittet.
     /// </summary>
     private static PlaneKind GetPlaneKind(SurfaceType surfaceType)
         => surfaceType switch

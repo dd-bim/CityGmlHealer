@@ -11,15 +11,45 @@ using static CityGmlGeometry.VectorExtensions;
 namespace CityGMLBuildingPartHealer.Topology2D;
 
 
+/// <summary>
+/// Halbkanten-basierte (DCEL) 2D-Topologie einer einzelnen Surface. Koordinaten werden auf ein
+/// ganzzahliges Raster skaliert (<see cref="TryDetermineGridScale"/>), damit Orientierungs-/
+/// Schnitttests exakt (überlauffrei in <c>long</c>/<c>Int128</c>, siehe <c>VectorExtensions</c>)
+/// statt gleitkomma-approximiert ausgeführt werden können. Schnittpunkte auf Kanten werden nicht
+/// sofort als neue Ganzzahl-Vertices materialisiert, sondern als exakte <see cref="Fraction"/>-
+/// Position über <see cref="SubVertex"/>/<see cref="SubHalfEdge"/> gehalten — das erlaubt, ein
+/// bereits trianguliertes Gebiet nachträglich mit einem Constraint-Segment zu schneiden, ohne die
+/// zugrunde liegende Ganzzahl-Triangulation zu verfälschen.
+/// Partial class über <c>Partition.cs</c> (Konstruktion, DCEL-Grundoperationen),
+/// <c>.Helper.cs</c> (Raster-Skalierung, Dedup, Erst-Dreieck), <c>.Triangulation.cs</c>
+/// (inkrementelle Delaunay-Einfügung, Constraint-Vorbereitung, Kantenflips),
+/// <c>.Reconstruction.cs</c> (Constraint-Segment einfügen inkl. Facet-Splitting),
+/// <c>.Topology.cs</c> (Face-Klassifizierung per Winding-Number, Randring-Extraktion) und
+/// <c>.Visualization.cs</c> (Orientierungstests, Debug-SVG-Export).
+/// </summary>
 public sealed partial class Partition
 {
     #region Constants and fields
 
+    /// <summary>
+    /// Obergrenze für Ganzzahl-Rasterkoordinaten. Exakt so gewählt, dass die <c>long</c>-basierten
+    /// Orientierungsprädikate (<c>IsCCW</c>, <c>DeterminantSign</c>, <c>OtherCrossesLine</c> usw.
+    /// in <c>VectorExtensions</c>) bei Koordinaten in <c>[0, MaxCoordinate]</c> mit einer Marge
+    /// von ca. 1,7×10^10 unterhalb <see cref="long.MaxValue"/> bleiben — <b>nicht ohne erneute
+    /// Prüfung dieser Rechnung vergrößern</b>. <see cref="TryDetermineGridScale"/> erzwingt diese
+    /// Grenze aktiv, unabhängig von der tatsächlichen räumlichen Ausdehnung der Eingabegeometrie.
+    /// </summary>
     public const int MaxCoordinate = int.MaxValue - 1;
 
-    private static readonly Random RandomInstance = new(1);
+    // Instanzbasiert statt statisch: Ein geteilter statischer Random hätte die Tie-Break-
+    // Entscheidungen bei degenerierten Punkteinfügungen (siehe InsertPoint) vom Zustand ALLER
+    // zuvor in diesem Prozess erzeugten Partition-Instanzen abhängig gemacht — dieselbe
+    // Gebäudegeometrie hätte je nach Position im Batch-Lauf unterschiedliche (wenn auch nicht
+    // falsche) Ergebnisse liefern können. Mit einer Instanz pro Partition ist das Ergebnis nur
+    // noch von der Eingabegeometrie abhängig, nicht mehr von der Batch-Reihenfolge/-größe.
+    private readonly Random RandomInstance = new(1);
 
-    private static bool RandomNext => RandomInstance.Next(2) == 0;
+    private bool RandomNext => RandomInstance.Next(2) == 0;
 
     /// <summary>The special exterior face.</summary>
     public readonly Face Exterior;
@@ -105,6 +135,7 @@ public sealed partial class Partition
         IsTriangulation = true;
     }
 
+    /// <summary>Komfort-Overload: bestimmt die Rasterskalierung selbst und delegiert an die Haupt-Overload.</summary>
     internal static bool TryCreate(in Precision precision,
         ReadOnlySpan<Vector128<double>> points,
         Vector128<double> min,
@@ -124,6 +155,13 @@ public sealed partial class Partition
         return TryCreate(points, min, max, scaleToInteger, scaleToDouble, deduplicationTolerance, out partition, out mapping);
     }
 
+    /// <summary>
+    /// Dedupliziert die Eingabepunkte im Ganzzahl-Raster, baut daraus das Startdreieck und fügt
+    /// alle übrigen Punkte einzeln per Punkt-Lokalisierung + lokalem Delaunay-Flip ein
+    /// (<see cref="InsertPoint"/>) — das Ergebnis ist eine unconstrained Delaunay-Triangulation
+    /// des deduplizierten Punktesatzes, noch ohne Randkanten-Constraints.
+    /// </summary>
+    /// <param name="mapping">Bildet jeden ursprünglichen Punktindex auf seinen (nach Dedup) finalen Index in <see cref="Vertices"/> ab.</param>
     internal static bool TryCreate(ReadOnlySpan<Vector128<double>> points,
         Vector128<double> min,
         Vector128<double> max,
@@ -174,6 +212,7 @@ public sealed partial class Partition
         return true;
     }
 
+    /// <summary>Legt einen echten Ganzzahl-<see cref="Vertex"/> samt seines zugehörigen <see cref="SubVertex"/> (Position 0, also deckungsgleich) an.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vertex CreateVertex(Vector128<long> coordinate)
     {
@@ -186,6 +225,7 @@ public sealed partial class Partition
         return v;
     }
 
+    /// <summary>Legt einen freistehenden <see cref="SubVertex"/> ohne zugehörigen Ganzzahl-<see cref="Vertex"/> an (z. B. für einen Constraint-Schnittpunkt).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SubVertex CreateSubVertex(Vector128<double> point)
     {
@@ -194,6 +234,11 @@ public sealed partial class Partition
         return sv;
     }
 
+    /// <summary>
+    /// Legt ein Halbkanten-Paar a→b/b→a samt je einer initialen <see cref="SubHalfEdge"/>
+    /// (Position 0..1, deckungsgleich mit der ganzen Kante) an und verdrahtet Twin-/FirstSub-/
+    /// Incident-Referenzen.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public HalfEdge CreateHalfEdge(Vertex a, Vertex b)
     {
@@ -217,6 +262,7 @@ public sealed partial class Partition
         return he;
     }
 
+    /// <summary>Legt ein SubHalfEdge-Paar an, das einen Abschnitt der übergeordneten <paramref name="parent"/>-Kante zwischen den Positionen <paramref name="posA"/>/<paramref name="posB"/> repräsentiert (Kanten-Split).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SubHalfEdge CreateSubHalfEdge(SubVertex a, Fraction posA, SubVertex b, Fraction posB, HalfEdge parent)
     {
@@ -230,6 +276,7 @@ public sealed partial class Partition
         return she;
     }
 
+    /// <summary>Legt eine neue Face an und verkettet die übergebenen SubHalfEdges (in Reihenfolge) zu ihrem Rand.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Face CreateFace(params SubHalfEdge[] shes)
     {
@@ -239,6 +286,7 @@ public sealed partial class Partition
         return f;
     }
 
+    /// <summary>Weist einer bestehenden Face einen neuen, explizit als Liste gegebenen Rand zu (z. B. beim Umbau eines Dreiecks in ein Viereck).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void SetFace(Face face, params SubHalfEdge[] shes)
     {
@@ -254,6 +302,7 @@ public sealed partial class Partition
         }
     }
 
+    /// <summary>Legt eine neue Face an, deren Rand bereits über <c>Next</c>-Verkettung ab <paramref name="anchor"/> feststeht (z. B. bei der initialen Exterior-Face).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Face CreateFace(SubHalfEdge anchor)
     {
@@ -263,6 +312,7 @@ public sealed partial class Partition
         return f;
     }
 
+    /// <summary>Weist die Face jeder SubHalfEdge im bereits per <c>Next</c> verketteten Ring ab <paramref name="anchor"/> zu.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void SetFace(Face face, SubHalfEdge anchor)
     {
@@ -292,6 +342,7 @@ public sealed partial class Partition
     //    return false;
     //}
 
+    /// <summary>Berechnet die globalen Gleitkomma-Koordinaten eines exakten (<see cref="Fraction"/>) Punkts auf der Kante src→tgt.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector128<double> PointAt(Fraction position, Vector128<long> src, Vector128<long> tgt)
     {
@@ -299,6 +350,10 @@ public sealed partial class Partition
         return Vector128.FusedMultiplyAdd(ploc, ScaleToDoubleVector, MinVector);
     }
 
+    /// <summary>
+    /// Konsistenzprüfung der gesamten DCEL (Twin-/Prev-Next-/Face-/Incident-Zyklen). Nur für
+    /// Debugging/Tests gedacht — nicht Teil des regulären Heilungspfads.
+    /// </summary>
     public bool IsValid(out List<string> errors)
     {
         errors = [];

@@ -12,17 +12,22 @@ using System.Xml.Linq;
 namespace CityGmlElements;
 
 /// <summary>
-/// Reads CityGML building information and converts it into the internal domain model.
+/// Liest CityGML-1.0-Gebäudedaten per LINQ-to-XML ein und wandelt sie in das interne
+/// Domänenmodell (<see cref="Building"/>/<see cref="BuildingPart"/>/<see cref="Surface"/>/
+/// <see cref="Polygon"/>/<see cref="LinearRing"/>) um. Fehler werden hier nicht geworfen,
+/// sondern als Flags (<see cref="BuildingPartError"/>, <see cref="SurfaceError"/> usw.) an den
+/// jeweiligen Objekten gesammelt — die Healing-Pipeline entscheidet später, was damit passiert.
 /// </summary>
 public static class ReadCityGml
 {
     /// <summary>
-    /// Loads a CityGML file, filters supported buildings, and extracts buildings and building parts.
+    /// Lädt eine CityGML-Datei, filtert die Gebäude nach den gewünschten Funktionscodes
+    /// (siehe <paramref name="buildingFunctions"/>) und extrahiert Gebäude samt BuildingParts.
     /// </summary>
-    /// <param name="precision">Numeric precision settings used while parsing geometry.</param>
-    /// <param name="gmlFilePath">Path to the CityGML file.</param>
-    /// <param name="buildingFunctions">Supported building function values.</param>
-    /// <returns>A parsed CityGML file model.</returns>
+    /// <param name="precision">Rundungs-/Toleranzeinstellungen für das Parsen der Geometrie.</param>
+    /// <param name="gmlFilePath">Pfad zur CityGML-Datei.</param>
+    /// <param name="buildingFunctions">Erlaubte Gebäudefunktions-Codes (z. B. "1000" für Wohngebäude); nicht passende Gebäude werden beim Einlesen übersprungen.</param>
+    /// <returns>Das eingelesene Datei-Modell inklusive aller gefilterten Gebäude.</returns>
     public static CityGmlFile ReadCityGmlFile(in Precision precision, in string gmlFilePath, string[] buildingFunctions)
     {
         if (string.IsNullOrWhiteSpace(gmlFilePath))
@@ -56,9 +61,17 @@ public static class ReadCityGml
 
     #region Readers
 
+    /// <summary>
+    /// Liest ein einzelnes <c>bldg:Building</c>-Element ein. Liefert <c>false</c>, wenn das
+    /// Gebäude anhand seines Funktionscodes nicht zu den gewünschten <paramref name="buildingFunctions"/>
+    /// gehört (dann wird es komplett übersprungen, nicht einmal als ungültig aufgenommen).
+    /// </summary>
     private static bool ReadBuilding(in Precision precision, string[] buildingFunctions,
         XElement buildingElem, XNamespace nsBldg, XNamespace nsGml, XNamespace nsGen, out Building? building)
     {
+        // CityGML-Funktionscode-Konvention: "..._XXXX", wobei XXXX (genau 4 Zeichen) der
+        // eigentliche Funktionscode ist (z. B. "1000" = Wohngebäude). Ohne passenden Suffix
+        // oder mit einem Code außerhalb von buildingFunctions wird das Gebäude ignoriert.
         var function = buildingElem.Element(nsBldg + "function")?.Value ?? string.Empty;
         if (string.IsNullOrEmpty(function))
         {
@@ -137,6 +150,10 @@ public static class ReadCityGml
         return true;
     }
 
+    /// <summary>
+    /// Baut das <see cref="BuildingPart"/>-Objekt zusammen und ergänzt <paramref name="buildingPartErrors"/>
+    /// um die aus den Surfaces ableitbaren Struktur-Fehler (fehlender Ground/Roof, zu wenige Wände).
+    /// </summary>
     private static BuildingPart GetBuildingPart(string buildingId, string? partId, Dictionary<string, string> attributes, BuildingPartError buildingPartErrors, BuildingPartCorrection buildingPartCorrections, Surface[] surfaces,
         in Vector256<double> min, in Vector256<double> max)
     {
@@ -156,6 +173,11 @@ public static class ReadCityGml
             Surfaces: surfaces);
     }
 
+    /// <summary>
+    /// Prüft rein strukturell (ohne Geometrie), ob mindestens ein Ground, ein Roof und drei
+    /// Wände vorhanden sind — die Mindestvoraussetzung, damit <c>BuildingPartSolid.TryHeal</c>
+    /// überhaupt einen Heilungsversuch unternimmt.
+    /// </summary>
     private static BuildingPartError GetBuildingPartErrorFlags(Surface[] surfaces)
     {
         if (surfaces.Length == 0)
@@ -200,6 +222,7 @@ public static class ReadCityGml
         return buildingPartErrors;
     }
 
+    /// <summary>Liest ein <c>bldg:BuildingPart</c>-Element (Kindelement innerhalb <c>consistsOfBuildingPart</c>) ein.</summary>
     private static BuildingPart ReadBuildingPart(in Precision precision,
         XElement partElem, string buildingId, XNamespace nsBldg, XNamespace nsGml, XNamespace nsGen)
     {
@@ -221,6 +244,12 @@ public static class ReadCityGml
             min, max);
     }
 
+    /// <summary>
+    /// Liest alle <c>boundedBy</c>-Flächen (Ground/Wall/Roof) eines Gebäude(teil)s ein.
+    /// <paramref name="min"/>/<paramref name="max"/> werden dabei über alle geparsten Ringpunkte
+    /// hinweg mitgeführt (siehe <see cref="LinearRing.ParsePosList"/>) und ergeben die
+    /// Bounding-Box, die später als Anchor für die numerisch stabilisierte Weiterverarbeitung dient.
+    /// </summary>
     private static Surface[] ReadSurfaces(in Precision precision,
         XElement parent, XNamespace nsBldg, XNamespace nsGml, XNamespace nsGen,
         out Vector256<double> min, out Vector256<double> max)
@@ -334,6 +363,7 @@ public static class ReadCityGml
 
     #region Helpers
 
+    /// <summary>Liest die generischen <c>gen:stringAttribute</c>-Kindelemente (Name/Wert-Paare) eines Elements ein.</summary>
     private static Dictionary<string, string> ReadAttributes(XElement elem, XNamespace nsGen)
     {
         var attrs = new Dictionary<string, string>();

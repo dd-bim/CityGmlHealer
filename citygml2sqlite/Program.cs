@@ -11,9 +11,14 @@ namespace citygml2sqlite;
 internal class Program
 {
     /// <summary>
-    /// Entry point that reads CityGML files, heals valid building parts, and writes the results to SQLite.
+    /// Einstiegspunkt: liest alle CityGML-Dateien aus einem Ordner ein, versucht jedes darin
+    /// enthaltene <see cref="CityGmlElements.Elements.BuildingPart"/> zu heilen und schreibt das
+    /// Ergebnis in eine neu angelegte SQLite-Datenbank (<c>BuildingParts.db</c> im Eingabeordner).
+    /// Fehlerbehandlung ist dreistufig: pro Datei (siehe innere <c>try/catch</c> in der
+    /// Dateischleife), pro Verarbeitungsphase (Datenbank/Batch) und als letzte Absicherung für
+    /// den gesamten Lauf – so bricht eine einzelne fehlerhafte Datei nie den kompletten Batch ab.
     /// </summary>
-    /// <param name="args">Command line arguments.</param>
+    /// <param name="args">Kommandozeilenargumente, siehe <see cref="PrintUsage"/>.</param>
     static void Main(string[] args)
     {
         try
@@ -31,6 +36,9 @@ internal class Program
             }
 
 #if DEBUG
+            // Debug-Analysehilfe: Alte .obj/.svg-Exporte aus einem vorherigen Lauf neben der exe
+            // entfernen, damit im Ordner nur die Ergebnisse des aktuellen Laufs liegen. Wird auch
+            // weiter unten (processDirectory) für den .obj-Export pro geheiltem BuildingPart genutzt.
             string? processDirectory = Path.GetDirectoryName(Environment.ProcessPath);
             foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.obj"))
             {
@@ -43,6 +51,7 @@ internal class Program
 #endif
             int sucess = 0;
             int failed = 0;
+            int filesFailed = 0;
 
             var precision = new Precision(decimals, pointThreshold, planeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
@@ -73,64 +82,106 @@ internal class Program
                         Console.WriteLine();
                         Console.WriteLine($"Processing: {Path.GetFileName(gmlFile)}");
 
-                        var cityGmlFile = ReadCityGml.ReadCityGmlFile(precision, gmlFile, buildingFunctions);
-
-                        using var transaction = connection.BeginTransaction();
-                        using var writeContext = new WriteSqlite.SqliteWriteContext(connection, transaction);
-
-                        if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFile, out var cityGmlFileSqlId))
+                        // Pro Datei abgesichert: eine einzelne fehlerhafte GML-Datei (Parse-Fehler,
+                        // unerwarteter Sonderfall in Healing/DB-Schreiben) darf bei vielen Dateien im
+                        // selben Lauf nicht den kompletten restlichen Batch mit abbrechen.
+                        try
                         {
-                            Console.WriteLine($"  Warning: Failed to write CityGmlFile to database.");
-                            continue;
-                        }
+                            var cityGmlFile = ReadCityGml.ReadCityGmlFile(precision, gmlFile, buildingFunctions);
 
-                        Console.WriteLine($"  CityGmlFile ID: {cityGmlFileSqlId}");
+                            // Eine Transaktion pro Datei: schnelleres Commit-Verhalten als eine
+                            // einzige Transaktion über den gesamten Batch, und bei einer Exception
+                            // innerhalb dieser Datei wird durch das implizite Rollback beim
+                            // Dispose (kein Commit erreicht) automatisch nichts Halbfertiges
+                            // geschrieben.
+                            using var transaction = connection.BeginTransaction();
+                            using var writeContext = new WriteSqlite.SqliteWriteContext(connection, transaction);
 
-                        // Process each building
-                        foreach (var building in cityGmlFile.Buildings)
-                        {
-                            Console.WriteLine($"  Building: {building.GmlId}");
-
-                            if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFileSqlId, building, out var buildingSqlId))
+                            if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFile, out var cityGmlFileSqlId))
                             {
-                                Console.WriteLine($"    Warning: Failed to write Building to database.");
+                                Console.WriteLine($"  Warning: Failed to write CityGmlFile to database.");
                                 continue;
                             }
 
-                            foreach (var buildingPart in building.BuildingParts)
+                            Console.WriteLine($"  CityGmlFile ID: {cityGmlFileSqlId}");
+
+                            // Process each building
+                            foreach (var building in cityGmlFile.Buildings)
                             {
-                                var partToWrite = buildingPart;
-                                if (buildingPart.BuildingPartErrors == CityGmlElements.Errors.BuildingPartError.None)
-                                {
-#if false
-                                    buildingPart.WriteObj(null, "original");
+#if DEBUG
+                                Console.WriteLine($"  Building: {building.GmlId}");
 #endif
-                                    Console.Write($"    Healing BuildingPart: {buildingPart.PartGmlId ?? "unknown"}...");
 
-                                    if (BuildingPartSolid.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out partToWrite))
+                                if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFileSqlId, building, out var buildingSqlId))
+                                {
+                                    Console.WriteLine($"    Warning: Failed to write Building to database.");
+                                    continue;
+                                }
+
+                                // Nur erfolgreich geheilte BuildingParts werden geschrieben. Alles,
+                                // was schiefgeht (bereits beim Einlesen ungültig oder Heilung
+                                // fehlgeschlagen), wird stattdessen im Log des Building-Datensatzes
+                                // gesammelt und dieser am Ende als ungültig markiert.
+                                var failureMessages = new List<string>();
+
+                                foreach (var buildingPart in building.BuildingParts)
+                                {
+                                    string partLabel = buildingPart.PartGmlId ?? "unknown";
+
+                                    if (buildingPart.BuildingPartErrors != CityGmlElements.Errors.BuildingPartError.None)
                                     {
-                                        Console.WriteLine(" ✓ Success");
-                                        sucess++;
+#if DEBUG
+                                        Console.WriteLine($"    Skipping invalid BuildingPart: {partLabel} ({buildingPart.BuildingPartErrors})");
+#endif
+                                        failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({buildingPart.BuildingPartErrors}).");
+                                        continue;
                                     }
-                                    else
+
+                                    if (!BuildingPartSolid.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out var healedPart))
                                     {
-                                        Console.WriteLine(" ✗ Failed");
+#if DEBUG
+                                        Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ Failed");
+#endif
                                         failed++;
+                                        failureMessages.Add($"BuildingPart {partLabel}: healing failed ({healedPart.BuildingPartErrors}).");
+                                        continue;
+                                    }
+
+                                    sucess++;
+#if DEBUG
+                                    Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✓ Success");
+                                    // Zur Analyse: die reduzierten (geheilten/deduplizierten) Koordinaten
+                                    // jedes erfolgreichen BuildingPart als OBJ neben die exe schreiben.
+                                    healedPart.WriteObj(processDirectory, "healed");
+#endif
+
+                                    if (!WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, healedPart))
+                                    {
+                                        Console.WriteLine($"      Error: Failed to write BuildingPart to database.");
+                                        failureMessages.Add($"BuildingPart {partLabel}: failed to write to database.");
                                     }
                                 }
-                                else
-                                {
-                                    Console.WriteLine($"    Writing invalid BuildingPart: {buildingPart.PartGmlId ?? "unknown"}");
-                                }
 
-                                if (!WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, partToWrite))
+                                if (failureMessages.Count > 0)
                                 {
-                                    Console.WriteLine($"      Error: Failed to write BuildingPart to database.");
+                                    string combinedLog = building.Log.Length > 0
+                                        ? $"{building.Log}; {string.Join("; ", failureMessages)}"
+                                        : string.Join("; ", failureMessages);
+
+                                    if (!WriteSqlite.TryUpdateBuildingValidity(writeContext, buildingSqlId, false, combinedLog))
+                                    {
+                                        Console.WriteLine($"    Warning: Failed to update Building validity in database.");
+                                    }
                                 }
                             }
-                        }
 
-                        transaction.Commit();
+                            transaction.Commit();
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"  Error: Failed to process file {Path.GetFileName(gmlFile)}: {ex.Message}");
+                            filesFailed++;
+                        }
                     }
                 }
 
@@ -141,6 +192,10 @@ internal class Program
                 if (sucess + failed > 0)
                 {
                     Console.WriteLine($"  Relative BuildingParts failed: {failed * 100.0 / (sucess + failed):F2}%");
+                }
+                if (filesFailed > 0)
+                {
+                    Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
                 }
             }
             catch (Exception ex)
@@ -158,6 +213,12 @@ internal class Program
         }
     }
 
+    /// <summary>
+    /// Wertet die Kommandozeilenargumente aus. <paramref name="args"/>[0] ist zwingend der
+    /// Eingabeordner; alle weiteren Argumente sind optionale <c>--key=wert</c>-Paare, die bei
+    /// ungültigem Format still auf ihren Default zurückfallen (kein Fehlerabbruch).
+    /// </summary>
+    /// <returns><c>false</c>, wenn kein Eingabeordner angegeben wurde (dann wird die Usage-Hilfe angezeigt).</returns>
     private static bool ParseArguments(
         string[] args,
         out string gmlFolderPath,
@@ -206,7 +267,7 @@ internal class Program
     }
 
     /// <summary>
-    /// Prints the command line usage summary.
+    /// Gibt die Kommandozeilen-Hilfe aus (wenn <see cref="ParseArguments"/> keinen Eingabeordner findet).
     /// </summary>
     private static void PrintUsage()
     {

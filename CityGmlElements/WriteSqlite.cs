@@ -12,19 +12,40 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Json;
-
-using static System.Net.WebRequestMethods;
+using System.Text.Json.Serialization;
 
 namespace CityGmlElements;
 
+/// <summary>
+/// Source-generierter JSON-Kontext für die Attribut-Serialisierung. Notwendig, damit
+/// <see cref="WriteSqlite.SerializeAttributes"/> unter <c>PublishTrimmed</c> zuverlässig
+/// funktioniert – die reflexionsbasierte <see cref="JsonSerializer.Serialize{TValue}(TValue, JsonSerializerOptions?)"/>-
+/// Überladung kann vom Trimmer entfernte Metadaten benötigen und im getrimmten Release-Build
+/// stillschweigend fehlschlagen.
+/// </summary>
+[JsonSerializable(typeof(Dictionary<string, string>))]
+internal partial class AttributesJsonContext : JsonSerializerContext
+{
+}
+
+/// <summary>
+/// Persistiert das eingelesene/geheilte CityGML-Domänenmodell in eine SQLite-Datenbank
+/// (<c>Microsoft.Data.Sqlite</c> mit der Windows-eigenen <c>winsqlite3</c>-Bridge). Jede Ebene
+/// (CityGmlFile → Building → BuildingPart → Surface → Polygon → LinearRing) landet in einer
+/// eigenen Tabelle mit <c>IsValid</c>/<c>Log</c>-Spalten; alle <c>WriteToSqlite</c>-Overloads
+/// werfen bewusst keine Exceptions nach außen, sondern fangen SQLite-/Operations-Fehler ab und
+/// melden sie über den Rückgabewert.
+/// </summary>
 public static class WriteSqlite
 {
     static WriteSqlite()
     {
-        // Teilt der SQLite-Bridge mit, die Windows-eigene DLL zu verwenden
+        // Teilt der SQLite-Bridge mit, die Windows-eigene DLL (winsqlite3) statt einer
+        // gebündelten nativen SQLite-DLL zu verwenden.
         SQLitePCL.Batteries_V2.Init();
     }
 
+    /// <summary>DDL für eine frisch angelegte Datenbank; wird von <see cref="WriteToSqlite(string, out SqliteConnection)"/> einmalig ausgeführt.</summary>
     private const string Schema = """
 create table CityGmlFiles
 (
@@ -118,6 +139,7 @@ create table LinearRings
 )
 without rowid;
 """;
+    /// <summary>Befüllt die Lookup-Tabelle <c>SurfaceTypes</c> einmalig mit allen Werten des <see cref="SurfaceType"/>-Enums.</summary>
     private static bool InitializeSurfaceTypes(SqliteConnection connection, SqliteTransaction transaction)
     {
         try
@@ -147,17 +169,27 @@ without rowid;
         }
     }
 
+    /// <summary>Serialisiert generische Attribute als JSON-Text für die <c>Attributes</c>-Spalte, oder <see cref="DBNull.Value"/> wenn keine vorhanden sind.</summary>
     private static object SerializeAttributes(Dictionary<string, string> attributes)
     {
-        return attributes.Count > 0 ? JsonSerializer.Serialize(attributes) : DBNull.Value;
+        return attributes.Count > 0
+            ? JsonSerializer.Serialize(attributes, AttributesJsonContext.Default.DictionaryStringString)
+            : DBNull.Value;
     }
 
+    /// <summary>Formatiert ein Fehler-/Korrektur-Flag-Enum für die <c>Log</c>-Spalte: leerer String bei <c>None</c> (Wert 0), sonst die gesetzten Flag-Namen.</summary>
     private static string SerializeErrorCorrection<T>(T enumValue) where T : struct, Enum
     {
         long value = Convert.ToInt64(enumValue);
         return value != 0 ? enumValue.ToString() : "";
     }
 
+    /// <summary>
+    /// Hält für die Dauer einer Transaktion vorbereitete (<c>Prepare()</c>) Insert-Commands für
+    /// jede Tabellenebene bereit, um wiederholte Command-Neuanlage/-Parsing pro Zeile zu vermeiden.
+    /// Eine Instanz gehört zu genau einer <see cref="SqliteTransaction"/> und wird pro verarbeiteter
+    /// GML-Datei neu erzeugt (siehe <c>Program.cs</c>).
+    /// </summary>
     public sealed class SqliteWriteContext : IDisposable
     {
         private readonly SqliteCommand _cityGmlFileCommand;
@@ -170,6 +202,10 @@ without rowid;
         private readonly SqliteParameter _buildingAttributesParameter;
         private readonly SqliteParameter _buildingIsValidParameter;
         private readonly SqliteParameter _buildingLogParameter;
+        private readonly SqliteCommand _buildingUpdateValidityCommand;
+        private readonly SqliteParameter _buildingUpdateIdParameter;
+        private readonly SqliteParameter _buildingUpdateIsValidParameter;
+        private readonly SqliteParameter _buildingUpdateLogParameter;
         private readonly SqliteCommand _buildingPartCommand;
         private readonly SqliteParameter _buildingPartGmlIdParameter;
         private readonly SqliteParameter _buildingPartBuildingIdParameter;
@@ -215,6 +251,18 @@ without rowid;
             _buildingLogParameter = _buildingCommand.Parameters.Add("@log", SqliteType.Text);
             _buildingCommand.Prepare();
 
+            // Ermöglicht es, den bereits geschriebenen Building-Datensatz nachträglich als
+            // ungültig zu markieren, sobald das Heilungsergebnis seiner BuildingParts bekannt ist
+            // (die Building-Zeile muss vor ihren BuildingParts existieren, das Ergebnis der
+            // Heilung aber erst danach).
+            _buildingUpdateValidityCommand = connection.CreateCommand();
+            _buildingUpdateValidityCommand.Transaction = transaction;
+            _buildingUpdateValidityCommand.CommandText = "UPDATE Buildings SET IsValid = @v, Log = @log WHERE Id = @id";
+            _buildingUpdateIsValidParameter = _buildingUpdateValidityCommand.Parameters.Add("@v", SqliteType.Integer);
+            _buildingUpdateLogParameter = _buildingUpdateValidityCommand.Parameters.Add("@log", SqliteType.Text);
+            _buildingUpdateIdParameter = _buildingUpdateValidityCommand.Parameters.Add("@id", SqliteType.Integer);
+            _buildingUpdateValidityCommand.Prepare();
+
             _buildingPartCommand = connection.CreateCommand();
             _buildingPartCommand.Transaction = transaction;
             _buildingPartCommand.CommandText = "INSERT INTO BuildingParts (PartIdGml, BuildingId, Attributes, IsValid, Log) VALUES (@pgml, @bid, @attr, @v, @log) RETURNING Id";
@@ -256,6 +304,7 @@ without rowid;
             _linearRingCommand.Prepare();
         }
 
+        /// <summary>Fügt einen <c>CityGmlFiles</c>-Datensatz ein und liefert dessen generierte Id.</summary>
         public int InsertCityGmlFile(CityGmlFile cityGmlFile)
         {
             _cityGmlFileFilenameParameter.Value = cityGmlFile.Filename;
@@ -264,6 +313,7 @@ without rowid;
             return checked((int)(long)_cityGmlFileCommand.ExecuteScalar()!);
         }
 
+        /// <summary>Fügt einen <c>Buildings</c>-Datensatz ein und liefert dessen generierte Id.</summary>
         public int InsertBuilding(int cityGmlFileSqlId, Building building)
         {
             _buildingGmlIdParameter.Value = building.GmlId;
@@ -274,6 +324,23 @@ without rowid;
             return checked((int)(long)_buildingCommand.ExecuteScalar()!);
         }
 
+        /// <summary>
+        /// Markiert einen bereits geschriebenen Building-Datensatz nachträglich als ungültig,
+        /// z. B. wenn eine oder mehrere seiner BuildingParts nicht geheilt werden konnten.
+        /// </summary>
+        public void UpdateBuildingValidity(int buildingSqlId, bool isValid, string log)
+        {
+            _buildingUpdateIsValidParameter.Value = isValid ? 1 : 0;
+            _buildingUpdateLogParameter.Value = log;
+            _buildingUpdateIdParameter.Value = buildingSqlId;
+            _buildingUpdateValidityCommand.ExecuteNonQuery();
+        }
+
+        /// <summary>
+        /// Fügt einen <c>BuildingParts</c>-Datensatz ein. <c>IsValid</c>/<c>Log</c> werden dabei
+        /// automatisch aus <see cref="BuildingPart.BuildingPartErrors"/> abgeleitet — anders als bei
+        /// <see cref="Building"/> gibt es hier kein separates <c>IsValid</c>-Feld auf dem Domänenobjekt.
+        /// </summary>
         public int InsertBuildingPart(int buildingSqlId, BuildingPart buildingPart)
         {
             _buildingPartGmlIdParameter.Value = (object?)buildingPart.PartGmlId ?? DBNull.Value;
@@ -284,6 +351,7 @@ without rowid;
             return checked((int)(long)_buildingPartCommand.ExecuteScalar()!);
         }
 
+        /// <summary>Fügt einen <c>Surfaces</c>-Datensatz ein und liefert dessen generierte Id.</summary>
         public int InsertSurface(int buildingPartSqlId, Surface surface)
         {
             _surfaceGmlIdParameter.Value = surface.GmlId;
@@ -295,6 +363,7 @@ without rowid;
             return checked((int)(long)_surfaceCommand.ExecuteScalar()!);
         }
 
+        /// <summary>Fügt einen <c>Polygons</c>-Datensatz ein und liefert dessen generierte Id.</summary>
         public int InsertPolygon(int surfaceSqlId, Polygon polygon)
         {
             _polygonSurfaceIdParameter.Value = surfaceSqlId;
@@ -304,6 +373,7 @@ without rowid;
             return checked((int)(long)_polygonCommand.ExecuteScalar()!);
         }
 
+        /// <summary>Fügt einen <c>LinearRings</c>-Datensatz ein (zusammengesetzter Primärschlüssel Polygon+RingIndex, daher kein Rückgabewert).</summary>
         public void InsertLinearRing(int polygonSqlId, int ringIndex, LinearRing linearRing)
         {
             _linearRingPolygonIdParameter.Value = polygonSqlId;
@@ -320,11 +390,19 @@ without rowid;
             _polygonCommand.Dispose();
             _surfaceCommand.Dispose();
             _buildingPartCommand.Dispose();
+            _buildingUpdateValidityCommand.Dispose();
             _buildingCommand.Dispose();
             _cityGmlFileCommand.Dispose();
         }
     }
 
+    /// <summary>
+    /// Komfort-Overload: legt die Datenbank neu an und schreibt mehrere <see cref="CityGmlFile"/>s
+    /// in einer einzigen Transaktion. Wird von der aktuellen Pipeline nicht genutzt (dort läuft je
+    /// Datei eine eigene Transaktion, siehe <c>Program.cs</c>) — vorhanden für Aufrufer, die den
+    /// gesamten Batch atomar committen/rollbacken wollen.
+    /// </summary>
+    /// <param name="messages">Warn-/Fehlermeldungen zu übersprungenen Einträgen, auch bei Rückgabe <c>true</c>.</param>
     public static bool WriteToSqlite(string sqliteFilePath, ReadOnlySpan<CityGmlFile> cityGmlFiles, out string[] messages)
     {
         var messageList = new List<string>();
@@ -388,6 +466,11 @@ without rowid;
         }
     }
 
+    /// <summary>
+    /// Legt eine neue SQLite-Datenbank unter <paramref name="sqliteFilePath"/> an (eine evtl.
+    /// vorhandene Datei wird vorher gelöscht — jeder Lauf erzeugt also eine frische Datenbank),
+    /// führt das Schema aus und befüllt die <c>SurfaceTypes</c>-Lookup-Tabelle.
+    /// </summary>
     public static bool WriteToSqlite(string sqliteFilePath, out SqliteConnection connection)
     {
         connection = null!;
@@ -432,6 +515,7 @@ without rowid;
         }
     }
 
+    /// <summary>Schreibt einen <see cref="CityGmlFile"/>-Datensatz über einen bestehenden <see cref="SqliteWriteContext"/>.</summary>
     public static bool WriteToSqlite(SqliteWriteContext writeContext, CityGmlFile cityGmlFile, out int cityGmlFileSqlId)
     {
         cityGmlFileSqlId = -1;
@@ -451,6 +535,7 @@ without rowid;
         }
     }
 
+    /// <summary>Schreibt einen <see cref="Building"/>-Datensatz. Dessen <c>BuildingParts</c> werden separat über die entsprechende Overload geschrieben.</summary>
     public static bool WriteToSqlite(SqliteWriteContext writeContext, int cityGmlFileSqlId, Building building, out int buildingSqlId)
     {
         buildingSqlId = -1;
@@ -470,6 +555,34 @@ without rowid;
         }
     }
 
+    /// <summary>
+    /// Markiert einen bereits geschriebenen Building-Datensatz nachträglich als ungültig
+    /// (z. B. weil das Heilen einer oder mehrerer seiner BuildingParts fehlgeschlagen ist).
+    /// </summary>
+    public static bool TryUpdateBuildingValidity(SqliteWriteContext writeContext, int buildingSqlId, bool isValid, string log)
+    {
+        try
+        {
+            writeContext.UpdateBuildingValidity(buildingSqlId, isValid, log);
+            return true;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Schreibt einen <see cref="BuildingPart"/> samt seiner kompletten Surface/Polygon/LinearRing-
+    /// Hierarchie. Bricht beim ersten Fehler auf einer tieferen Ebene ab (<c>return false</c>) —
+    /// der Aufrufer (siehe <c>Program.cs</c>) schreibt hier ausschließlich bereits erfolgreich
+    /// geheilte BuildingParts, sodass ein Fehlschlag an dieser Stelle einen reinen DB-/IO-Fehler
+    /// bedeutet, keinen inhaltlichen Heilungsfehler.
+    /// </summary>
     public static bool WriteToSqlite(SqliteWriteContext writeContext, int buildingSqlId, BuildingPart buildingPart)
     {
         try
@@ -493,6 +606,7 @@ without rowid;
         }
     }
 
+    /// <summary>Schreibt eine <see cref="Surface"/> samt ihrer Polygone.</summary>
     private static bool WriteSurfaceToSqlite(Surface surface, int buildingPartSqlId, SqliteWriteContext writeContext)
     {
         try
@@ -516,6 +630,7 @@ without rowid;
         }
     }
 
+    /// <summary>Schreibt ein <see cref="Polygon"/> samt seiner Ringe (Index 0 = Außenring, weitere Indizes = Löcher).</summary>
     private static bool WritePolygonToSqlite(Polygon polygon, int surfaceSqlId, SqliteWriteContext writeContext)
     {
         try
@@ -539,6 +654,7 @@ without rowid;
         }
     }
 
+    /// <summary>Schreibt einen einzelnen <see cref="LinearRing"/> eines Polygons.</summary>
     private static bool WriteLinearRingToSqlite(LinearRing linearRing, int polygonSqlId, int ringIndex, SqliteWriteContext writeContext)
     {
         try

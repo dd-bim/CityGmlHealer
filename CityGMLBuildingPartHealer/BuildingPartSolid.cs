@@ -14,6 +14,15 @@ using System.Runtime.Intrinsics;
 
 namespace CityGMLBuildingPartHealer;
 
+/// <summary>
+/// Zentrale Heilungs-Pipeline: baut aus einem (potenziell fehlerhaften) <see cref="BuildingPart"/>
+/// ein geschlossenes, planares Solid auf. Partial class über drei Dateien: <c>BuildingPartSolid.cs</c>
+/// (Konstruktion, <see cref="TryHeal"/>-Einstiegspunkt, Loch-/Orientierungs-Rekonstruktion),
+/// <c>.Surface.cs</c> (Ebenen-Merge, Vertex-Neuberechnung bei mehreren beteiligten Ebenen) und
+/// <c>.Export.cs</c> (Aufbau des finalen, geheilten <see cref="BuildingPart"/>).
+/// Alle Punkte werden intern relativ zu <see cref="Anchor"/> gespeichert, um bei großen
+/// UTM-artigen Absolutkoordinaten numerische Stabilität in der Geometrie-Pipeline zu erhalten.
+/// </summary>
 public sealed partial class BuildingPartSolid
 {
     #region Private helpers
@@ -103,10 +112,20 @@ public sealed partial class BuildingPartSolid
     #region Healing pipeline
 
     /// <summary>
-    /// Attempts to heal a valid building part.
+    /// Versucht, ein <see cref="BuildingPart"/> zu einem geschlossenen, planaren Solid zu heilen.
+    /// Ablauf: (1) alle Rohpunkte sämtlicher Surfaces sammeln, (2) global über das ganze
+    /// BuildingPart deduplizieren, (3) jede Surface einzeln in eine 2D-Ebenen-Topologie überführen
+    /// (<see cref="SurfaceBuilder.TryAddSurface"/>), (4) benachbarte koplanare Surfaces
+    /// zusammenführen (<see cref="MergeSurfaces"/>), (5) Löcher schließen und Surfaces konsistent
+    /// orientieren (<see cref="FindHolesAndOrientSurfaces"/>), (6) Vertices an Stellen mit mehreren
+    /// beteiligten Ebenen neu berechnen (<see cref="RecalculatePoints"/>), (7) das finale,
+    /// geheilte <see cref="BuildingPart"/> aufbauen (<see cref="TryCreateHealedBuildingPart"/>).
+    /// Jeder Schritt kann sauber fehlschlagen (<c>false</c>) statt zu werfen; zusätzlich fängt ein
+    /// äußeres <c>try/catch</c> auch unerwartete Exceptions ab, damit ein einzelnes fehlerhaftes
+    /// BuildingPart nie die Verarbeitung weiterer Gebäude verhindert.
     /// </summary>
-    /// <returns><c>true</c> when healing succeeded; <paramref name="healedBuildingPart"/> then contains a
-    /// new <see cref="BuildingPart"/> with the healed surfaces, otherwise the original part.</returns>
+    /// <returns><c>true</c>, wenn die Heilung gelang; <paramref name="healedBuildingPart"/> enthält dann
+    /// ein neues <see cref="BuildingPart"/> mit den geheilten Surfaces, sonst das unveränderte Original.</returns>
     public static bool TryHeal(in Precision precision, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart, out BuildingPart healedBuildingPart)
     {
         healedBuildingPart = buildingPart;
@@ -316,6 +335,17 @@ public sealed partial class BuildingPartSolid
 
     #region Find Holes
 
+    /// <summary>
+    /// Fügt die einzeln aufgebauten Surface-Contouren zu einem zusammenhängenden, korrekt
+    /// orientierten Solid zusammen: startet bei einer Ground-Fläche und läuft über gemeinsame
+    /// Kanten zu Wänden und Roofs (Reihenfolge Wall → Ground → Roof, siehe Kommentar unten, weil
+    /// Grounds nur über Walls erreichbar sind). Übrig bleibende, nicht direkt gematchte
+    /// Randkanten werden über <see cref="RingFinder.TryExtractSafeRings"/> zu Ringen
+    /// zusammengesetzt und entweder bestehenden Surfaces zugeordnet oder als neue
+    /// Roof-Surfaces (echte Löcher) angelegt. Befüllt außerdem <see cref="PointSurfaces"/>
+    /// (welche Surfaces an welchem Vertex zusammentreffen), die Grundlage für
+    /// <see cref="RecalculatePoints"/>.
+    /// </summary>
     private bool FindHolesAndOrientSurfaces()
     {
         var grounds = new BitSet();
@@ -588,75 +618,17 @@ public sealed partial class BuildingPartSolid
         return edges.Count == 0;
     }
 
-    private struct SortItem(int tgt, int surfaceIdx, bool reverse)
-    {
-        public void Set(double x, double y)
-        {
-            XY = VectorExtensions.Normalize(x, y, out Length);
-            N = XY.Perp();
-        }
-
-        public int Target = tgt;
-        public int SurfaceIdx = surfaceIdx;
-        public bool Reverse = reverse;
-        public Vector128<double> XY = Vector128<double>.Zero;
-        public Vector128<double> N = Vector128<double>.Zero;
-        public double Length = 0;
-    }
-
-    private class CollinearEdgeGroup
-    {
-        public int OriginIdx;
-
-        // Die längste Kante liefert immer die stabilste Basis-Richtung
-        public SortItem LastItem => Edges[^1];
-
-        public double LastLengthSq => LengthsSq[^1];
-
-        // Die Kanten in dieser Gruppe, strikt nach Abstand (Länge) sortiert
-        public List<SortItem> Edges;
-
-        public List<double> LengthsSq;
-
-        public CollinearEdgeGroup(int originIdx, SortItem initialItem, ReadOnlySpan<Vector256<double>> points)
-        {
-            OriginIdx = originIdx;
-            Edges = new List<SortItem>(2) { initialItem };
-            var diff = points[initialItem.Target] - points[originIdx];
-            LengthsSq = [Vector256.Dot(diff, diff)];
-        }
-
-        public bool AddCollinearItem(in Precision precision, in SortItem item, ReadOnlySpan<Vector256<double>> points)
-        {
-            if (!points[item.Target].IsCollinearExtendedSq(precision, points[OriginIdx], points[LastItem.Target], LastLengthSq, out double pointLengthSq, out bool swapped))
-            {
-                return false;
-            }
-            // Kante gehört in diese Gruppe.
-            if (swapped)
-            {
-                Edges.Add(item);
-                LengthsSq.Add(pointLengthSq);
-            }
-            else
-            {
-                int insertIdx = 0;
-                while (insertIdx < Edges.Count)
-                {
-                    double currentLen = LengthsSq[insertIdx];
-                    if (pointLengthSq < currentLen) break;
-                    insertIdx++;
-                }
-                Edges.Insert(insertIdx, item);
-            }
-            return true;
-        }
-    }
-
     #endregion
 
     #region Helpers
 
+    /// <summary>
+    /// Führt paarweise benachbarte, gleichartige (Ground/Ground, Wall/Wall, Roof/Roof) und
+    /// annähernd koplanare Surfaces (Diederwinkel-Cosinus ≥ 0.7071, d. h. ≤ 45°) zu einer
+    /// gemeinsamen Surface zusammen. Reduziert künstlich in mehrere Flächen aufgeteilte, in
+    /// Wirklichkeit zusammenhängende Fassaden-/Dachteile auf eine Surface, bevor Löcher/Ränder
+    /// bestimmt werden.
+    /// </summary>
     private bool MergeSurfaces()
     {
         int surfaceCount = SurfaceCount;
@@ -711,53 +683,7 @@ public sealed partial class BuildingPartSolid
         return true;
     }
 
-    private static void CompactMergedSurfaceVertices(
-        List<Vector256<double>> vertices3d,
-        List<int> localToGlobal,
-        List<int> ringIndices)
-    {
-        int vertexCount = vertices3d.Count;
-        int[] indexMapping = new int[vertexCount];
-        Array.Fill(indexMapping, -1);
-
-        foreach (var index in ringIndices)
-        {
-            indexMapping[index] = 1;
-        }
-
-        int newVertexCount = 0;
-        for (int i = 0; i < vertexCount; i++)
-        {
-            if (indexMapping[i] == -1)
-            {
-                continue;
-            }
-
-            indexMapping[i] = newVertexCount;
-            if (i != newVertexCount)
-            {
-                vertices3d[newVertexCount] = vertices3d[i];
-                localToGlobal[newVertexCount] = localToGlobal[i];
-            }
-
-            newVertexCount++;
-        }
-
-        if (newVertexCount == vertexCount)
-        {
-            return;
-        }
-
-        vertices3d.RemoveRange(newVertexCount, vertexCount - newVertexCount);
-        localToGlobal.RemoveRange(newVertexCount, localToGlobal.Count - newVertexCount);
-
-        var span = CollectionsMarshal.AsSpan(ringIndices);
-        for (int i = 0; i < span.Length; i++)
-        {
-            span[i] = indexMapping[span[i]];
-        }
-    }
-
+    /// <summary>Erzeugt eine GmlId für eine neu entstandene (z. B. aus einem geschlossenen Restring gebildete) Surface, abgeleitet vom Präfix der ersten echten Surface-GmlId.</summary>
     private string NewSurfaceId()
     {
         var baseId = SurfaceGmlIds.Count > 0 ? SurfaceGmlIds[0] : $"Face_{BuildingGmlId}_";
@@ -765,6 +691,13 @@ public sealed partial class BuildingPartSolid
         return $"{baseId[..lastUnderscore]}_new_{SurfaceGmlIds.Count+1}";
     }
 
+    /// <summary>
+    /// Debug-Export: schreibt den aktuellen internen Solid-Zustand (bereits dreiecksvermascht via
+    /// <see cref="SurfaceTriangleIndices"/>) als Wavefront-OBJ, unabhängig davon ob die Heilung
+    /// letztlich erfolgreich war. Anders als <see cref="BuildingPart.WriteObj"/> (der das fertige,
+    /// öffentliche Domänenobjekt exportiert) arbeitet dies direkt auf den internen Listen und wird
+    /// nur über die auskommentierten <c>DumpFailedDebugState</c>-Aufrufe in <see cref="TryHeal"/> aktiviert.
+    /// </summary>
     public bool WriteObj(string? directoryPath = null, string? suffix = null)
     {
         if (Points.Count == 0 || SurfaceGmlIds.Count == 0)

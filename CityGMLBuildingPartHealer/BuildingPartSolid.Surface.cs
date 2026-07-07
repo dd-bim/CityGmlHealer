@@ -15,7 +15,11 @@ public sealed partial class BuildingPartSolid
 {
 
     /// <summary>
-    /// Merges two compatible surfaces and updates the shared contour state.
+    /// Verschmilzt die Contour von <paramref name="sourceSurfaceIndex"/> in
+    /// <paramref name="targetSurfaceIndex"/> auf Basis der bereits gefitteten gemeinsamen Ebene
+    /// <paramref name="mergedPlane"/> (via <see cref="SurfaceCheck.TryMergePolygonEdges"/>).
+    /// Die Source-Surface wird danach als <see cref="SurfaceError.RemovedDueMerging"/> markiert
+    /// und mit leerer Contour geführt, nicht gelöscht — so bleiben Indizes in allen Listen stabil.
     /// </summary>
     private bool TryMergeSurfacePair(
         int sourceSurfaceIndex,
@@ -53,7 +57,11 @@ public sealed partial class BuildingPartSolid
 
 
     /// <summary>
-    /// Recalculates the current point positions after topology changes.
+    /// Verschiebt jeden Vertex exakt auf den Schnittpunkt seiner beteiligten Ebenen
+    /// (<see cref="PointSurfaces"/>, aus <see cref="FindHolesAndOrientSurfaces"/>), um Planarität
+    /// innerhalb der Rundungstoleranz zu garantieren. Ein Vertex mit nur einer beteiligten Fläche
+    /// ist topologisch inkonsistent (jeder Randpunkt gehört mindestens zwei Flächen) und lässt die
+    /// gesamte Heilung fehlschlagen.
     /// </summary>
     private bool RecalculatePoints()
     {
@@ -72,7 +80,17 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>
-    /// Selects the best surface combination for a vertex with many incident surfaces.
+    /// Berechnet die neue Position eines Vertex aus seinen beteiligten Ebenen. Bei 2 oder 3
+    /// Ebenen ist die Schnittgeometrie eindeutig (Schnittgerade bzw. -punkt). Bei 4 oder mehr
+    /// Ebenen ist ein exakter gemeinsamer Schnittpunkt aller Ebenen im Allgemeinen nicht möglich
+    /// (Planaritätsgarantie gilt nur für ≤3 Ebenen) — deshalb werden "unverzichtbare" Ebenen
+    /// (Wände/Grounds, <paramref name="incidentSurfaces"/> ohne Roofs/bereits-Dreiecke) von
+    /// verzichtbaren getrennt: Passen genau 3 unverzichtbare Ebenen, wird auf deren Schnittpunkt
+    /// projiziert und alle übrigen Ebenen zur Dreiecksvermaschung markiert (jedes Dreieck ist
+    /// automatisch planar). Bleiben mehr als 3 unverzichtbare Ebenen übrig, ist der Vertex nicht
+    /// heilbar. Andernfalls wird kombinatorisch die beste 3er-Kombination gesucht (via
+    /// <see cref="IPlane.ComputeIntersectionQuality"/>), die mindestens so viele unverzichtbare
+    /// Ebenen wie möglich einschließt.
     /// </summary>
     private bool TryRecalculateVertex(int vertex, BitSet incidentSurfaces)
     {
@@ -122,7 +140,23 @@ public sealed partial class BuildingPartSolid
             {
                 selectedSurfaceIndices[write++] = surfaceIndex;
             }
-            return TryProjectVertex(vertex, selectedSurfaceIndices[..3]);
+            if (!TryProjectVertex(vertex, selectedSurfaceIndices[..3]))
+            {
+                return false;
+            }
+            // Alle übrigen, an diesem Vertex beteiligten Ebenen (Roofs/Dreiecke außerhalb von
+            // "keep") wurden gerade nicht mitverschoben, sondern liegen jetzt ggf. nicht mehr
+            // exakt auf ihrer ursprünglichen Ebene. Wie im kombinatorischen Fall unten müssen sie
+            // daher zur Dreiecksvermaschung markiert werden, statt unverändert als planare
+            // Surface exportiert zu werden.
+            foreach (int surfaceIndex in incidentSurfaces)
+            {
+                if (!keep.Contains(surfaceIndex))
+                {
+                    TriangleMeshSurfaces.Add(surfaceIndex);
+                }
+            }
+            return true;
         }
         var results = new List<(double q, int s1, int s2, int s3)>(candidates.Count);
         for (int i = 0; i < candidates.Count - 2; i++)
@@ -173,6 +207,14 @@ public sealed partial class BuildingPartSolid
         return false;
     }
 
+    /// <summary>
+    /// Projiziert einen Vertex exakt auf die Schnittgerade (2 Ebenen) bzw. den Schnittpunkt
+    /// (3 Ebenen) der übergebenen Ebenen. Lehnt die Korrektur ab (<c>false</c>), wenn die nötige
+    /// Verschiebung die Punkttoleranz deutlich übersteigt (2× bzw. 3× <see cref="Precision.PointThresholdSquared"/>,
+    /// proportional zur Anzahl beteiligter Ebenen) — das wäre ein Indiz für grob fehlerhafte
+    /// Eingabegeometrie statt für normales Rundungsrauschen. Verschiebungen unterhalb der
+    /// Dezimalstellen-Auflösung werden gar nicht erst angewendet, um unnötiges Koordinaten-Rauschen zu vermeiden.
+    /// </summary>
     private bool TryProjectVertex(int vertex, ReadOnlySpan<int> surfaceIndices)
     {
         switch (surfaceIndices.Length)

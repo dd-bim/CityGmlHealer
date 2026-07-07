@@ -7,11 +7,25 @@ using System.Runtime.Intrinsics;
 namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
-/// Cleans a polygon boundary in 2D and returns the repaired vertex count.
+/// Bereinigt einen 2D-Polygonrand lokal, bevor er in die Halbkanten-Topologie
+/// (<see cref="SurfaceCheck"/>/<see cref="Partition"/>) übergeben wird: fasst aufeinanderfolgende
+/// Punkte, die innerhalb der Punkttoleranz auf derselben Linie liegen (Duplikate ebenso wie
+/// nahezu kollineare Zwischenpunkte), zu einzelnen Liniensegmenten zusammen und bildet die
+/// verbleibenden Eckpunkte über Geraden-Schnittpunkte benachbarter Segmente.
 /// </summary>
 public static class PolygonPure2DCleaner
 {
 
+    /// <summary>
+    /// Bereinigt einen Ring: (1) läuft die Punkte im Kreis ab und fasst dabei alle Punkte, die
+    /// innerhalb <see cref="Precision.PointThreshold"/> auf der aktuell wachsenden Linie liegen,
+    /// zu einem Liniensegment zusammen (<paramref name="source"/>[0] ist der willkürliche
+    /// Startpunkt, daher der Nachlauf-Check am Ende für die Ring-Wrap-Naht); (2) bildet aus den
+    /// Schnittpunkten je zweier benachbarter Liniensegmente die finalen Eckpunkte
+    /// (<see cref="TryGetLineIntersectionSIMD"/>). Aktualisiert <paramref name="min"/>/
+    /// <paramref name="max"/>/<paramref name="hasValidPoints"/> als Akkumulator über mehrere
+    /// aufeinanderfolgende Aufrufe (ein Aufruf pro Ring einer Surface) hinweg.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool CleanPolygon2D(
         in Precision precision,
@@ -125,13 +139,21 @@ public static class PolygonPure2DCleaner
                 var nextA = rawLinesA[nextIdx];
                 var nextB = rawLinesB[nextIdx];
 
-                var vertex = TryGetLineIntersectionSIMD(currentA, currentB, nextA, nextB, out var intersection)
-                    ? intersection : currentB;
+                if (!TryGetLineIntersectionSIMD(currentA, currentB, nextA, nextB, out var intersection))
+                {
+                    // Benachbarte Linien sind (nahezu) parallel/kollinear (z. B. an der Ring-Wrap-Naht,
+                    // wenn der willkürliche Startpunkt eine gerade Kante künstlich in zwei Segmente
+                    // aufgeteilt hat). Der "Eckpunkt" zwischen ihnen trägt keine Richtungsänderung bei
+                    // und wird verworfen, statt fälschlich als eigener, redundanter Polygonpunkt
+                    // (vormals currentB) übernommen zu werden. Die nächste Linie führt dieselbe
+                    // Richtung fort, sodass der folgende Schnittpunkt automatisch korrekt bleibt.
+                    continue;
+                }
 
-                target[targetIdx++] = vertex;
+                target[targetIdx++] = intersection;
 
-                localMin = Vector128.Min(localMin, vertex);
-                localMax = Vector128.Max(localMax, vertex);
+                localMin = Vector128.Min(localMin, intersection);
+                localMax = Vector128.Max(localMax, intersection);
             }
 
             min = localMin;
@@ -149,6 +171,7 @@ public static class PolygonPure2DCleaner
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>Quadrierter senkrechter Abstand von <paramref name="p"/> zur Geraden durch <paramref name="lineA"/> mit Richtungsvektor <paramref name="v"/> (<paramref name="lenSq"/> = |v|²).</summary>
     private static double GetPointToLineDistanceSqPure(Vector128<double> p, Vector128<double> lineA, Vector128<double> v, double lenSq)
     {
         var pDiff = p - lineA;
@@ -160,6 +183,7 @@ public static class PolygonPure2DCleaner
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>Schnittpunkt der unendlichen Geraden p1-p2 und p3-p4. Liefert <c>false</c> bei (nahezu) parallelen Geraden (<c>|denom| &lt; 1e-12</c>).</summary>
     private static bool TryGetLineIntersectionSIMD(Vector128<double> p1, Vector128<double> p2, Vector128<double> p3, Vector128<double> p4, out Vector128<double> intersection)
     {
         var d12 = p1 - p2;

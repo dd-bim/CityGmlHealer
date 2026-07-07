@@ -14,12 +14,17 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 
 
 /// <summary>
-/// Performs 2D topology cleanup, ring reconstruction, and triangulation support.
+/// Bindeglied zwischen den 2D-projizierten Rohpunkten einer Surface und der
+/// Halbkanten-Topologie in <see cref="Partition"/>: baut die constrained Delaunay-Triangulation
+/// auf, klassifiziert Faces per Winding-Number (löst so auch Löcher/Selbstüberschneidungen der
+/// Eingabepolygone auf) und liefert die bereinigte Randkontur bzw. die finale Triangulierung zurück.
 /// </summary>
 public static class SurfaceCheck
 {
     /// <summary>
-    /// Builds a cleaned polygon patch from the input boundary edges.
+    /// Baut aus den Eingabe-Randkanten eine bereinigte Polygon-Contour auf (Triangulation +
+    /// Constraint-Einfügung + Winding-Number-Klassifizierung + Kollinear-Bereinigung, siehe
+    /// <see cref="TryInner"/>).
     /// Die Ausgabe-Contour referenziert die globalen Punktindizes aus
     /// <paramref name="allPoints3d"/>; nur Punkte, die dort (noch) nicht existieren
     /// (z. B. Schnittpunkte), werden über <paramref name="newPoints"/> zurückgegeben
@@ -141,7 +146,10 @@ public static class SurfaceCheck
     }
 
     /// <summary>
-    /// Tries to merge a surface contour back into a shared polygon boundary.
+    /// Baut die vereinigte Contour zweier bereits gemergter (koplanarer) Surfaces neu über die
+    /// Topologie-Pipeline auf (<see cref="TryInner"/> mit <c>dounion=true</c>), damit die
+    /// gemeinsame Randkontur wieder eine saubere, einfache Randkurve ist statt einer Vereinigung
+    /// zweier sich berührender Polygone.
     /// </summary>
     internal static bool TryMergePolygonEdges(
         string surfaceId,
@@ -209,7 +217,11 @@ public static class SurfaceCheck
     }
 
     /// <summary>
-    /// Triangulates a surface contour inside the local 2D plane.
+    /// Trianguliert eine bereits fertige <see cref="SurfaceContour"/> innerhalb ihrer lokalen
+    /// 2D-Ebene (für den finalen Export als Dreiecksnetz, siehe
+    /// <see cref="BuildingPartSolid.TryCreateHealedBuildingPart"/>). Anders als
+    /// <see cref="TryCreatePolygonPatch"/> wird hier keine neue Contour rekonstruiert, sondern nur
+    /// das bereits feststehende Randpolygon vermascht.
     /// </summary>
     internal static bool GetTriangles(
         string surfaceId,
@@ -293,6 +305,16 @@ public static class SurfaceCheck
     }
 
 
+    /// <summary>
+    /// Kernlogik: baut die Delaunay-Triangulation der Eingabepunkte auf, fügt die Randkanten als
+    /// Constraints ein, klassifiziert die Faces per Winding-Number und liest daraus die finale
+    /// Randkontur aus (<see cref="Partition.GetComponentRings"/>). Entfernt
+    /// <see cref="Partition.GetComponentRings"/> dabei kollineare Punkte oder entstehen neue
+    /// Vertices (Constraint-Schnittpunkte), ändern sich Adjazenzen/Indizes grundlegend — in diesem
+    /// Fall wird die komplette Triangulation mit den bereinigten Punkten neu aufgebaut
+    /// (rekursiver Aufruf mit <paramref name="count"/>-1, max. 5 Versuche über den äußeren
+    /// Aufrufer), bis ein stabiler Zustand erreicht ist oder das Kontingent aufgebraucht ist.
+    /// </summary>
     private static bool TryInner(
         string surfaceId,
          int count, bool dounion,

@@ -49,7 +49,7 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
 
         if (vertices.Count == 0) return false;
 
-        string id = $"{BuildingGmlId}{(string.IsNullOrEmpty(BuildingGmlId) ? "" : $"_{PartGmlId}")}";
+        string id = $"{BuildingGmlId}{(string.IsNullOrEmpty(PartGmlId) ? "" : $"_{PartGmlId}")}";
         var filename = $"{id}{(string.IsNullOrEmpty(suffix) ? "_buildingPart" : $"_{suffix}")}.obj";
         var filePath = string.IsNullOrEmpty(directoryPath) ? filename : Path.Combine(directoryPath, filename);
 

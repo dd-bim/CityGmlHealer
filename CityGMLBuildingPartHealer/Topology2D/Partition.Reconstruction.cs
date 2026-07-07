@@ -12,6 +12,16 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 
 public sealed partial class Partition
 {
+    /// <summary>
+    /// Zweite, robuste Phase der Constraint-Einfügung (nach einem gescheiterten
+    /// <see cref="TryConstraintSegment"/>): läuft von <paramref name="source"/> zu
+    /// <paramref name="target"/> und erzeugt bei Bedarf echte neue <see cref="SubVertex"/>-
+    /// Schnittpunkte (<see cref="SplitSubHalfEdge"/>) statt nur Kanten zu flippen. Mehrere
+    /// aufeinanderfolgende Schnittpunkte auf demselben Dreieck werden gesammelt
+    /// (<c>_subsegmentCache</c>) und beim Erreichen eines echten Vertex gemeinsam als
+    /// mehrseitige Facet aufgetrennt (<see cref="SplitFacet"/>) — dadurch entsteht keine
+    /// Dreiecks-, sondern eine allgemeine Polygon-Topologie (<see cref="IsTriangulation"/> wird <c>false</c>).
+    /// </summary>
     public bool InsertConstraintSegment(Vertex source, Vertex target)
     {
         // This method is not thread-safe due to modifications to DCEL.
@@ -107,11 +117,18 @@ public sealed partial class Partition
             }
         }
 
-        //Debug.Assert(guard >= 0 || current == subTarget, "Guard limit exceeded during constraint segment reconstruction, indicating a potential infinite loop or failure to find a valid path.");
-        return true;
+        // Guard erschöpft, ohne subTarget zu erreichen (korrupte Topologie oder nicht
+        // konvergierender Pfad): als Fehlschlag melden statt stillschweigend Erfolg zu melden.
+        // SurfaceCheck.TryInner erwartet genau das (false -> SurfaceError.InvalidTopology).
+        return current == subTarget;
     }
 
 
+    /// <summary>
+    /// Spaltet eine SubHalfEdge an einer exakten <see cref="Fraction"/>-Position in a→v/v→b auf,
+    /// ohne die zugrunde liegende Ganzzahl-<see cref="HalfEdge"/> (<c>ab.Parent</c>) zu verändern —
+    /// <paramref name="v"/> bleibt ein reiner <see cref="SubVertex"/> ohne eigenen Ganzzahl-Vertex.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SubHalfEdge SplitSubHalfEdge(Fraction position, SubVertex v, SubHalfEdge ab)
     {
@@ -154,6 +171,13 @@ public sealed partial class Partition
     }
 
 
+    /// <summary>
+    /// Trennt die Facet zwischen <paramref name="start"/> und <paramref name="dest"/> entlang des
+    /// neuen Constraint-<paramref name="segment"/>s auf: die alte Facet wird zur neuen
+    /// (Dreiecks-)Face auf der einen Seite, die verbleibende (nun evtl. mehrseitige) Facet bleibt
+    /// auf der anderen Seite bestehen. Setzt <see cref="IsTriangulation"/> auf <c>false</c>, da ab
+    /// hier nicht mehr garantiert nur Dreiecke entstehen.
+    /// </summary>
     private SubHalfEdge SplitFacet(SubHalfEdge segment, SubHalfEdge start, Fraction destPos, SubHalfEdge dest)
     {
         var b = dest.Destination;

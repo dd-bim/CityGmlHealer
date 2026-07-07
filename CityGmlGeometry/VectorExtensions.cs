@@ -3,56 +3,56 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry;
 
+/// <summary>
+/// SIMD-gestützte Hilfsmethoden für <see cref="Vector128{T}"/>- und <see cref="Vector256{T}"/>-Punkte.
+/// Zwei Koordinatenwelten werden bedient: ganzzahlige 2D-Rasterpunkte (<see cref="Vector128{Int64}"/>),
+/// wie sie die Halbkanten-Topologie in <c>Partition</c> für exakte Schnitt-/Orientierungstests verwendet,
+/// sowie 3D-Gleitkommapunkte (<see cref="Vector256{Double}"/>) aus der Flächenverarbeitung in
+/// <c>BuildingPartSolid</c>.
+/// </summary>
 public static class VectorExtensions
 {
-    public const double MaxExact = 9007199254740992; // double.ScaleB(1, 53);
-    public const double MaxExactSqrtHalf = 47453132.81212578;
-    public const double EPS = 2.220446049250313E-16; // double.ScaleB(1, -52);
-
-    public static readonly Vector128<long> MaskXX = Vector128.Create(0L, 0L);
-    public static readonly Vector128<long> MaskYY = Vector128.Create(1L, 1L);
+    /// <summary>Shuffle-Maske, die die X- und Y-Komponente eines <see cref="Vector128{T}"/> vertauscht: (x,y) → (y,x).</summary>
     public static readonly Vector128<long> MaskYX = Vector128.Create(1L, 0L);
-    public static readonly Vector128<double> SignMP = Vector128.Create(-1.0, 1.0);
-    public static readonly Vector128<double> SignPM = Vector128.Create(1.0, -1.0);
 
+    /// <summary>Bitmaske mit gesetztem Vorzeichenbit nur in der X-Komponente, für ein XOR-basiertes Vorzeichenflip einer einzelnen Komponente.</summary>
     public static readonly Vector128<double> SignFlipX = Vector128.Create(0x8000000000000000L, 0L).AsDouble();
+
+    /// <summary>Bitmaske mit gesetztem Vorzeichenbit nur in der Y-Komponente, für ein XOR-basiertes Vorzeichenflip einer einzelnen Komponente.</summary>
     public static readonly Vector128<double> SignFlipY = Vector128.Create(0L, 0x8000000000000000L).AsDouble();
 
-    public static readonly Vector256<long> SwapPairs = Vector256.Create(1L, 0L, 3L, 2L);
-    public static readonly Vector256<double> SignAltPM = Vector256.Create(1.0, -1.0, 1.0, -1.0);
-
-    public static readonly Vector256<double> FilterXYZ0 = Vector256.Create(1d, 1d, 1d, 0d);
-
+    /// <summary>Shuffle-Maske (x,x,y,w), verwendet für das 3D-Kreuzprodukt in <see cref="CityGmlGeometry.Plane.GeneralPlane"/>.</summary>
     public static readonly Vector256<long> MaskXXYW = Vector256.Create(0L, 0L, 1L, 3L);
+
+    /// <summary>Shuffle-Maske (y,z,z,w), Gegenstück zu <see cref="MaskXXYW"/> in <see cref="CityGmlGeometry.Plane.GeneralPlane"/>.</summary>
     public static readonly Vector256<long> MaskYZZW = Vector256.Create(1L, 2L, 2L, 3L);
 
+    /// <summary>Shuffle-Maske (y,z,x,w) für die zyklische Vorwärtsrotation in <see cref="CrossProduct"/>.</summary>
     public static readonly Vector256<long> MaskYZXW = Vector256.Create(1L, 2L, 0L, 3L);
+
+    /// <summary>Shuffle-Maske (z,x,y,w), Gegenstück zu <see cref="MaskYZXW"/> in <see cref="CrossProduct"/>.</summary>
     public static readonly Vector256<long> MaskZXYW = Vector256.Create(2L, 0L, 1L, 3L);
 
-    public static readonly Vector256<double> UnitZ = Vector256.Create(0, 0, 1.0, 0);
+    /// <summary>Konstante Normale (0,0,-1,0) der horizontalen Bodenebene (nach unten zeigend).</summary>
     public static readonly Vector256<double> NegUnitZ = Vector256.Create(0, 0, -1.0, 0);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double X(this Vector128<double> v) => v.GetElement(0);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Y(this Vector128<double> v) => v.GetElement(1);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double X(this Vector256<double> v) => v.GetElement(0);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Y(this Vector256<double> v) => v.GetElement(1);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Z(this Vector256<double> v) => v.GetElement(2);
-
+    /// <summary>Liefert die X-Komponente eines ganzzahligen Rasterpunkts.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long X(this Vector128<long> v) => v.GetElement(0);
 
+    /// <summary>Liefert die Y-Komponente eines ganzzahligen Rasterpunkts.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long Y(this Vector128<long> v) => v.GetElement(1);
 
+    /// <summary>
+    /// Wandelt einen globalen Gleitkomma-Punkt in einen ganzzahligen Rasterpunkt um:
+    /// <c>round((globalPoint - min) * scaleToInteger)</c>.
+    /// Solange <paramref name="min"/> und <paramref name="scaleToInteger"/> aus
+    /// <c>Partition.TryDetermineGridScale</c> stammen, liegen die Ergebniskomponenten garantiert im
+    /// Bereich <c>[0, Partition.MaxCoordinate]</c> (= <c>int.MaxValue - 1</c>). Diese Bereichsgarantie
+    /// ist Voraussetzung für die Überlaufsicherheit der <c>long</c>-Prädikate weiter unten
+    /// (<see cref="IsCCW"/>, <see cref="DeterminantSign"/>, <see cref="OtherCrossesLine"/> usw.).
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static Vector128<long> ToIntegerGrid(
         this Vector128<double> globalPoint,
@@ -65,6 +65,7 @@ public static class VectorExtensions
         return Vector128.ConvertToInt64(rounded);
     }
 
+    /// <summary>Rechnet einen ganzzahligen Rasterpunkt zurück in globale Gleitkomma-Koordinaten: <c>integerPoint * scaleToDouble + min</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static Vector128<double> ToGlobalDouble(
         this Vector128<long> integerPoint,
@@ -75,25 +76,14 @@ public static class VectorExtensions
         return Vector128.FusedMultiplyAdd(localDouble, scaleToDouble, min);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> ToGlobalDouble(
-        this Vector128<double> localPoint,
-        Vector128<double> min,
-        Vector128<double> scaleToDouble)
-    {
-        return Vector128.FusedMultiplyAdd(localPoint, scaleToDouble, min);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static long Determinant(Vector128<long> a, Vector128<long> b, Vector128<long> c)
-    {
-        Vector128<long> ab = b - a;
-        Vector128<long> ac = c - a;
-        Vector128<long> acShuffled = Vector128.Shuffle(ac, MaskYX);
-        Vector128<long> products = ab * acShuffled;
-        return products.GetElement(0) - products.GetElement(1);
-    }
-
+    /// <summary>
+    /// Prüft, ob die Punkte a, b, c gegen den Uhrzeigersinn (CCW) orientiert sind, d. h. ob die
+    /// 2D-Orientierungsdeterminante von (b-a) und (c-a) positiv ist.
+    /// Überlaufsicher bei Rasterkoordinaten im garantierten Bereich <c>[0, Partition.MaxCoordinate]</c>:
+    /// Das Zwischenergebnis von Multiplikation und Subtraktion bleibt dann mit einer Marge von ca.
+    /// 1,7×10^10 knapp unterhalb von <see cref="long.MaxValue"/>. <c>Partition.MaxCoordinate</c> ist
+    /// exakt darauf abgestimmt und darf nicht ohne erneute Prüfung dieser Rechnung vergrößert werden.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool IsCCW(Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
@@ -104,6 +94,11 @@ public static class VectorExtensions
         return products.GetElement(0) > products.GetElement(1);
     }
 
+    /// <summary>
+    /// Liefert das Vorzeichen der 2D-Orientierungsdeterminante von a, b, c als -1, 0 oder +1
+    /// (negativ = im Uhrzeigersinn, 0 = kollinear, positiv = gegen den Uhrzeigersinn).
+    /// Überlaufsicher wie <see cref="IsCCW"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static int DeterminantSign(Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
@@ -114,6 +109,12 @@ public static class VectorExtensions
         return products.GetElement(0).CompareTo(products.GetElement(1));
     }
 
+    /// <summary>
+    /// Prüft, ob sich die Strecke [otherSrc, otherTgt] und die Strecke [src, tgt] echt kreuzen, inklusive
+    /// Kollinearitäts-/Endpunkt-Sonderfällen über <see cref="IsPointOnSegment"/>. Teilen sich beide Strecken
+    /// einen Endpunkt, wird sofort <c>false</c> geliefert, da das keine echte Kreuzung darstellt.
+    /// Überlaufsicher wie <see cref="IsCCW"/> (jede der vier Teil-Determinanten bleibt einzeln innerhalb der Marge).
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool OtherCrossesLine(Vector128<long> src, Vector128<long> tgt, Vector128<long> otherSrc, Vector128<long> otherTgt)
     {
@@ -146,15 +147,18 @@ public static class VectorExtensions
         long det3 = prodOtherSrc.GetElement(1) - prodOtherSrc.GetElement(0);
         long det4 = prodOtherTgt.GetElement(1) - prodOtherTgt.GetElement(0);
 
+        // otherSrc/otherTgt müssen auf verschiedenen Seiten von [src,tgt] liegen (oder exakt auf der Linie).
         bool side1 = ((det1 ^ det2) < 0) ||
                      (det1 == 0 && IsPointOnSegment(src, tgt, otherSrc)) ||
                      (det2 == 0 && IsPointOnSegment(src, tgt, otherTgt));
 
+        // src/tgt müssen auf verschiedenen Seiten von [otherSrc,otherTgt] liegen.
         bool side2 = (det3 ^ det4) < 0;
 
         return side1 && side2;
     }
 
+    /// <summary>Prüft komponentenweise, ob p innerhalb der Bounding-Box von p1 und p2 liegt (setzt Kollinearität mit p1-p2 voraus).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     private static bool IsPointOnSegment(Vector128<long> p1, Vector128<long> p2, Vector128<long> p)
     {
@@ -167,6 +171,7 @@ public static class VectorExtensions
         return (geqMin & leqMax).ExtractMostSignificantBits() == 0b11;
     }
 
+    /// <summary>Prüft, ob die Strecke [bSrc, bTgt] vollständig auf derselben Trägergeraden liegt wie [aSrc, aTgt].</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool IsCollinearWith(Vector128<long> aSrc, Vector128<long> aTgt, Vector128<long> bSrc, Vector128<long> bTgt)
     {
@@ -185,6 +190,14 @@ public static class VectorExtensions
         return srcIsCollinear && tgtIsCollinear;
     }
 
+    /// <summary>
+    /// Vergleicht die Richtungen der Kanten [aSrc,aTgt] und [bSrc,bTgt]: <paramref name="sameDirection"/> gibt an,
+    /// ob ihr Skalarprodukt positiv ist (spitzer Winkel zwischen den Richtungsvektoren); der Rückgabewert ist das
+    /// Vorzeichen ihres Kreuzprodukts (-1/0/+1, analog zu <see cref="DeterminantSign"/>).
+    /// <paramref name="sameDirection"/> wird bewusst als Vergleich <c>dot.x &gt; -dot.y</c> statt als Summe
+    /// <c>dot.x + dot.y &gt; 0</c> berechnet, um die Addition zweier bereits knapp bemessener
+    /// <c>long</c>-Zwischenwerte (siehe <see cref="IsCCW"/>) zu vermeiden.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static int GetOrientation(
         Vector128<long> aSrc, Vector128<long> aTgt,
@@ -203,6 +216,13 @@ public static class VectorExtensions
         return crossProducts.GetElement(0).CompareTo(crossProducts.GetElement(1));
     }
 
+    /// <summary>
+    /// Berechnet den Schnittpunkt zweier Strecken [aSrc,aTgt] und [bSrc,bTgt] exakt als rationale Position
+    /// (<see cref="Fraction"/>) entlang beider Strecken. Liefert <c>false</c>, wenn die Strecken parallel sind
+    /// oder der Schnittpunkt außerhalb einer der beiden Strecken liegt.
+    /// Der Trick <c>signMask = (det &gt;&gt; 63) | 1</c> erzeugt aus dem Vorzeichenbit von <c>det</c> die Werte
+    /// -1 bzw. +1 und normalisiert damit Zähler und Nenner so, dass der Nenner stets positiv ist.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool Intersect(
         Vector128<long> aSrc, Vector128<long> aTgt,
@@ -243,6 +263,17 @@ public static class VectorExtensions
         return validA && validB;
     }
 
+    /// <summary>
+    /// Delaunay-InCircle-Test: prüft, ob p innerhalb des Umkreises des Dreiecks a-b-c liegt und die
+    /// gemeinsame Kante der beiden angrenzenden Dreiecke deshalb geflippt werden muss.
+    /// Rechnet vollständig in <see cref="Int128"/>, um bei Koordinaten im maximal möglichen Rasterbereich
+    /// (<c>[0, Partition.MaxCoordinate]</c>) keinen Überlauf zu riskieren: Die Kantenlängenquadrate
+    /// (lenA/B/C) passen noch knapp in <c>long</c> (daher erfolgt der Cast erst nach <c>Vector128.Dot</c>),
+    /// die anschließenden Produkte lenX*minorX benötigen dagegen tatsächlich die vollen 128 Bit.
+    /// Die Umformung <c>pos = lenA*minorA + lenC*minorC</c>, <c>neg = lenB*minorB</c>, <c>pos &gt; neg</c>
+    /// ist äquivalent zur klassischen Formel <c>det = lenA*minorA - lenB*minorB + lenC*minorC &gt; 0</c>,
+    /// vermeidet dabei aber die vorherige Auslöschung zwischen positiven und negativen Termen.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool MustFlipDelaunay(this Vector128<long> p, Vector128<long> a, Vector128<long> b, Vector128<long> c)
     {
@@ -251,7 +282,7 @@ public static class VectorExtensions
         Vector128<long> bd = b - p;
         Vector128<long> cd = c - p;
 
-        // Längen komponentenweise in Int128 überführen (Überlaufsicher)
+        // Längen komponentenweise in Int128 überführen (überlaufsicher)
         Int128 lenA = (Int128)Vector128.Dot(ad, ad);
         Int128 lenB = (Int128)Vector128.Dot(bd, bd);
         Int128 lenC = (Int128)Vector128.Dot(cd, cd);
@@ -267,15 +298,17 @@ public static class VectorExtensions
         Int128 minorB = (Int128)prodac[0] - prodac[1];
         Int128 minorC = (Int128)prodab[0] - prodab[1];
 
-        // 5. Finale 3x3 Determinante berechnen (Komplett im Int128 Raum)
-        //Int128 det = (lenA * minorA) - (lenB * minorB) + (lenC * minorC);
-        //return det > 0;
-		var pos = (lenA * minorA) + (lenC * minorC);
-		var neg = lenB * minorB;
-		return pos > neg;
+        // Finale 3x3-Determinante als Vergleich statt als Differenz berechnet (siehe XML-Doc oben).
+        var pos = (lenA * minorA) + (lenC * minorC);
+        var neg = lenB * minorB;
+        return pos > neg;
     }
 
-
+    /// <summary>
+    /// Bestimmt die exakte relative Position (als <see cref="Fraction"/> zwischen 0 und 1) von p auf der
+    /// Strecke [src, tgt]. Projiziert dazu auf die Achse mit der größeren Ausdehnung, um Divisionen durch
+    /// sehr kleine Werte zu vermeiden. Liefert <c>false</c>, falls p nicht exakt auf der Strecke liegt.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool PositionOf(this Vector128<long> p, Vector128<long> src, Vector128<long> tgt, out Fraction position)
     {
@@ -310,6 +343,7 @@ public static class VectorExtensions
             den = dEdge.GetElement(1);
         }
 
+        // Nenner auf positives Vorzeichen normalisieren (siehe Intersect).
         long signMask = (den >> 63) | 1;
         num *= signMask;
         den *= signMask;
@@ -317,19 +351,10 @@ public static class VectorExtensions
         return Fraction.Create(num, den, out position);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Dot(this Vector128<double> v) => Vector128.Dot(v, v);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Dot(this Vector128<long> v) => Vector128.Dot(v, v);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double Dot(this Vector256<double> v)
-    {
-        var v3d = v.WithElement(3, 0.0);
-        return Vector256.Dot(v3d, v3d);
-    }
-
+    /// <summary>
+    /// Berechnet das 3D-Kreuzprodukt zweier Vektoren rein über SIMD-Shuffles und ein FMA, ohne eigene
+    /// Vektorklasse. Die W-Komponente des Ergebnisses ist undefiniert/irrelevant.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static Vector256<double> CrossProduct(this Vector256<double> a, Vector256<double> b)
     {
@@ -343,59 +368,11 @@ public static class VectorExtensions
         return Vector256.FusedMultiplyAdd(aRight, -bRight, leftRegister);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Normalize(long x, long y, out double length)
-    {
-        long absX = Math.Abs(x);
-        long absY = Math.Abs(y);
-        double invLen, l;
-        if (absX < absY)
-        {
-            if (absX == 0)
-            {
-                if (absY == 0)
-                {
-                    length = 0;
-                    return Vector128<double>.Zero;
-                }
-                length = absY;
-                return Vector128.Create(0d, Math.Sign(y));
-            }
-            if (absY < MaxExactSqrtHalf)
-            {
-                length = Math.Sqrt((double)((x * x) + (y * y)));
-                invLen = 1d / length;
-                return Vector128.Create(x * invLen, y * invLen);
-            }
-            double xd = (double)x / absY;
-            l = Math.Sqrt(1d + (xd * xd));
-            length = l * absY;
-            invLen = 1d / l;
-            return Vector128.Create(x * invLen, Math.CopySign(invLen, y));
-        }
-        if (absY == 0)
-        {
-            if (absX == 0)
-            {
-                length = 0;
-                return Vector128<double>.Zero;
-            }
-            length = absX;
-            return Vector128.Create(Math.Sign(x), 0d);
-        }
-        if (absX < MaxExactSqrtHalf)
-        {
-            length = Math.Sqrt((double)((x * x) + (y * y)));
-            invLen = 1d / length;
-            return Vector128.Create(x * invLen, y * invLen);
-        }
-        y /= absX;
-        l = Math.Sqrt(1d + (y * y));
-        length = l * absX;
-        invLen = 1d / l;
-        return Vector128.Create(Math.CopySign(invLen, x), y * invLen);
-    }
-
+    /// <summary>
+    /// Normalisiert den 2D-Vektor (x, y) numerisch robust: Division stets durch die betragsgrößere
+    /// Komponente, um Überlauf bzw. Auslöschung bei sehr unterschiedlichen Größenordnungen von x und y
+    /// zu vermeiden. Liefert zusätzlich die ursprüngliche Länge über <paramref name="length"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static Vector128<double> Normalize(double x, double y, out double length)
     {
@@ -440,81 +417,7 @@ public static class VectorExtensions
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector256<double> Normalize(double x, double y, double z, out double length)
-    {
-        double absX = Math.Abs(x);
-        double absY = Math.Abs(y);
-        double absZ = Math.Abs(z);
-
-        if (absX < 1e-28 && absY < 1e-28 && absZ < 1e-28)
-        {
-            length = 0.0;
-            return Vector256<double>.Zero;
-        }
-
-        if (absX >= absY && absX >= absZ)
-        {
-            if (absY < 1e-28) y = 0.0;
-            if (absZ < 1e-28) z = 0.0;
-
-            y /= absX;
-            z /= absX;
-
-            double l = Math.Sqrt(1.0 + (y * y) + (z * z));
-            length = l * absX;
-
-            double invLen = 1.0 / l;
-            return Vector256.Create(Math.CopySign(invLen, x), y * invLen, z * invLen, 0.0);
-        }
-        else if (absY >= absX && absY >= absZ)
-        {
-            if (absX < 1e-28) x = 0.0;
-            if (absZ < 1e-28) z = 0.0;
-
-            x /= absY;
-            z /= absY;
-
-            double l = Math.Sqrt((x * x) + 1.0 + (z * z));
-            length = l * absY;
-
-            double invLen = 1.0 / l;
-            return Vector256.Create(x * invLen, Math.CopySign(invLen, y), z * invLen, 0.0);
-        }
-        else
-        {
-            if (absX < 1e-28) x = 0.0;
-            if (absY < 1e-28) y = 0.0;
-
-            x /= absZ;
-            y /= absZ;
-
-            double l = Math.Sqrt((x * x) + (y * y) + 1.0);
-            length = l * absZ;
-
-            double invLen = 1.0 / l;
-            return Vector256.Create(x * invLen, y * invLen, Math.CopySign(invLen, z), 0.0);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector256<double> Normalize(this Vector256<double> v) => Normalize(v[0], v[1], v[2], out _);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector256<double> Normalize(this Vector256<double> v, out double length) => Normalize(v[0], v[1], v[2], out length);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Normalize(this Vector128<double> v) => Normalize(v[0], v[1], out _);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Normalize(this Vector128<double> v, out double length) => Normalize(v[0], v[1], out length);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Normalize(this Vector128<long> v) => Normalize(v[0], v[1], out _);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Normalize(this Vector128<long> v, out double length) => Normalize(v[0], v[1], out length);
-
+    /// <summary>Berechnet die doppelte, vorzeichenbehaftete Fläche des von a und b aufgespannten Parallelogramms (2D-Kreuzprodukt a.x*b.y - a.y*b.x).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static double Area2(this Vector128<double> a, Vector128<double> b)
     {
@@ -524,6 +427,7 @@ public static class VectorExtensions
         return Vector128.Sum(preparedForSum);
     }
 
+    /// <summary>Liefert den um 90° gegen den Uhrzeigersinn gedrehten (senkrechten) Vektor: (x,y) → (-y,x).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static Vector128<double> Perp(this Vector128<double> v)
     {
@@ -531,39 +435,18 @@ public static class VectorExtensions
         return shuffled ^ SignFlipX;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static void CreateOrthonormalBasis(
-        this Vector256<double> n,
-        out Vector256<double> u,
-        out Vector256<double> v)
-    {
-        double z = n.GetElement(2);
-        double sign = Math.CopySign(1.0, z);
-
-        double a = -1.0 / (sign + z);
-        double b = n.GetElement(0) * n.GetElement(1) * a;
-
-        u = Vector256.Create(
-            double.FusedMultiplyAdd(sign * n.GetElement(0), n.GetElement(0) * a, 1.0),
-            sign * b,
-            -sign * n.GetElement(0),
-            0.0
-        );
-
-        v = Vector256.Create(
-            b,
-            double.FusedMultiplyAdd(n.GetElement(1), n.GetElement(1) * a, sign),
-            -n.GetElement(1),
-            0.0
-        );
-    }
-
+    /// <summary>
+    /// Berechnet die Fläche eines planaren 3D-Polygons über die Gaußsche Trapezformel, projiziert auf die
+    /// Koordinatenebene, die am wenigsten senkrecht zur Ebenennormale <paramref name="normal"/> steht
+    /// (die betragsgrößte Komponente von <paramref name="normal"/> bestimmt die zu ignorierende Achse),
+    /// und rechnet über die entsprechende Normalen-Komponente auf die tatsächliche 3D-Fläche zurück.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double CalculatePolygonArea(ReadOnlySpan<Vector256<double>> points, Vector256<double> normal)
     {
         if (points.Length < 3) return 0.0;
 
-        // 1. Dominante Achse der Normale bestimmen (Größter Absolutwert)
+        // 1. Dominante Achse der Normale bestimmen (größter Absolutwert)
         double nx = Math.Abs(normal[0]);
         double ny = Math.Abs(normal[1]);
         double nz = Math.Abs(normal[2]);
@@ -574,7 +457,7 @@ public static class VectorExtensions
         // 2. Fallunterscheidung nach dominanter Achse (Projektion auf Koordinatenebene)
         if (nz >= nx && nz >= ny)
         {
-            // Projektion auf die X-Y Ebene (Z wird ignoriert)
+            // Projektion auf die X-Y-Ebene (Z wird ignoriert)
             // Gaußsche Trapezformel: Sum( X_i * Y_{i+1} - X_{i+1} * Y_i )
             for (int i = 0; i < points.Length; i++)
             {
@@ -588,7 +471,7 @@ public static class VectorExtensions
         }
         else if (ny >= nx)
         {
-            // Projektion auf die X-Z Ebene (Y wird ignoriert)
+            // Projektion auf die X-Z-Ebene (Y wird ignoriert)
             for (int i = 0; i < points.Length; i++)
             {
                 var pPrev = points[prev];
@@ -600,7 +483,7 @@ public static class VectorExtensions
         }
         else
         {
-            // Projektion auf die Y-Z Ebene (X wird ignoriert)
+            // Projektion auf die Y-Z-Ebene (X wird ignoriert)
             for (int i = 0; i < points.Length; i++)
             {
                 var pPrev = points[prev];
@@ -612,299 +495,10 @@ public static class VectorExtensions
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool Lesser(this Vector128<double> v, Vector128<double> other)
-    {
-        Vector128<double> lt = Vector128.LessThan(v, other);
-        Vector128<double> eq = Vector128.Equals(v, other);
-
-        long xLessThan = lt.AsInt64().GetElement(0);
-        long xEquals = eq.AsInt64().GetElement(0);
-        long yLessThan = lt.AsInt64().GetElement(1);
-
-        return xLessThan < 0 || ((xEquals & yLessThan) < 0);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool Lesser(this Vector128<long> v, Vector128<long> other)
-    {
-        Vector128<long> lt = Vector128.LessThan(v, other);
-        Vector128<long> eq = Vector128.Equals(v, other);
-
-        long xLessThan = lt.GetElement(0);
-        long xEquals = eq.GetElement(0);
-        long yLessThan = lt.GetElement(1);
-
-        return xLessThan < 0 || ((xEquals & yLessThan) < 0);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static int FindDeterministicStartVertex(in Precision precision, double scaleToInteger, ReadOnlySpan<Vector128<long>> gridPoints)
-    {
-        int count = gridPoints.Length;
-        if (count < 3) return 0;
-
-        int candidateIdx = 0;
-        for (int i = 1; i < count; i++)
-        {
-            if (gridPoints[i].Lesser(gridPoints[candidateIdx]))
-            {
-                candidateIdx = i;
-            }
-        }
-
-        long minX = gridPoints[candidateIdx].X();
-        long maxThresholdX = minX + (long)Math.Ceiling(precision.PointThreshold * scaleToInteger);
-
-        int bestCornerIdx = candidateIdx;
-        double maxCurvature = double.MaxValue;
-
-        var pPrev = gridPoints[^2];
-        var pCur = gridPoints[^1];
-        for (int i = 0; i < count; i++)
-        {
-            var pNext = gridPoints[i];
-            if (pCur.X() <= maxThresholdX)
-            {
-                var vIn = pCur - pPrev;
-                var vOut = pNext - pCur;
-
-                long lenInSq = Vector128.Dot(vIn, vIn);
-                long lenOutSq = Vector128.Dot(vOut, vOut);
-
-                if (lenInSq > 0 && lenOutSq > 0)
-                {
-                    long dot = Vector128.Dot(vIn, vOut);
-                    double cosAlpha = dot / Math.Sqrt((double)lenInSq * (double)lenOutSq);
-                    double curvatureScore = cosAlpha * cosAlpha;
-
-                    if (curvatureScore < maxCurvature)
-                    {
-                        maxCurvature = curvatureScore;
-                        bestCornerIdx = (i + count - 1) % count;
-                    }
-                }
-            }
-            pPrev = pCur;
-            pCur = pNext;
-        }
-
-        return bestCornerIdx;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static int FindDeterministicStartVertex(in Precision precision, ReadOnlySpan<Vector128<double>> points)
-    {
-        int count = points.Length;
-        if (count < 3)
-        {
-            return 0;
-        }
-
-        int candidateIdx = 0;
-        for (int i = 1; i < count; i++)
-        {
-            if (points[i].Lesser(points[candidateIdx]))
-            {
-                candidateIdx = i;
-            }
-        }
-
-        double minX = points[candidateIdx].GetElement(0);
-        double maxThresholdX = minX + precision.PointThreshold;
-
-        int bestCornerIdx = candidateIdx;
-        double maxCurvature = double.MaxValue;
-
-        var pPrev = points[^2];
-        var pCur = points[^1];
-        for (int i = 0; i < count; i++)
-        {
-            var pNext = points[i];
-            if (pCur.X() <= maxThresholdX)
-            {
-                var vIn = pCur - pPrev;
-                var vOut = pNext - pCur;
-
-                double lenInSq = Vector128.Dot(vIn, vIn);
-                double lenOutSq = Vector128.Dot(vOut, vOut);
-
-                if (lenInSq > 1e-20 && lenOutSq > 1e-20)
-                {
-                    double dot = Vector128.Dot(vIn, vOut);
-                    double cosAlpha = dot / Math.Sqrt(lenInSq * lenOutSq);
-                    double curvatureScore = cosAlpha * cosAlpha;
-
-                    if (curvatureScore < maxCurvature)
-                    {
-                        maxCurvature = curvatureScore;
-                        bestCornerIdx = (i + count - 1) % count;
-                    }
-                }
-            }
-            pPrev = pCur;
-            pCur = pNext;
-        }
-
-        return bestCornerIdx;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool CleanPolygonContourExact<TData>(
-        in Precision precision,
-        Span<Vector128<double>> source,
-        Span<TData> sourceData,
-        Span<Vector128<double>> target,
-        Span<TData> targetData,
-        out int finalCount,
-        out double area2)
-    {
-        int originalCount = source.Length;
-        if (originalCount < 3)
-        {
-            finalCount = 0;
-            area2 = double.NaN;
-            return false;
-        }
-
-        int startIdx = FindDeterministicStartVertex(precision, source);
-        if (startIdx != 0)
-        {
-            source[..startIdx].Reverse();
-            source[startIdx..].Reverse();
-            source.Reverse();
-            sourceData[..startIdx].Reverse();
-            sourceData[startIdx..].Reverse();
-            sourceData.Reverse();
-        }
-
-        double distThresholdSq = precision.PointThresholdSquared;
-        double maxDistanceToEdge = precision.PointThreshold;
-
-        target[0] = source[0];
-        targetData[0] = sourceData[0];
-
-        int lastIdx = 0;
-        int lineStartIdx = 0;
-
-        for (int i = 1; i < originalCount; i++)
-        {
-            var current2d = source[i];
-            var lastValid2d = target[lastIdx];
-
-            var diff2d = current2d - lastValid2d;
-            if (Vector128.Dot(diff2d, diff2d) <= distThresholdSq)
-            {
-                continue;
-            }
-
-            if (lastIdx > lineStartIdx)
-            {
-                var p0_2d = target[lineStartIdx];
-                var p1_2d = lastValid2d;
-
-                var edgeVec2d = current2d - p0_2d;
-                double edgeLengthSq = Vector128.Dot(edgeVec2d, edgeVec2d);
-
-                if (edgeLengthSq > 1e-20)
-                {
-                    double doubleArea = edgeVec2d.Area2(p1_2d - p0_2d);
-                    double distance = Math.Abs(doubleArea) / Math.Sqrt(edgeLengthSq);
-
-                    if (distance <= maxDistanceToEdge)
-                    {
-                        target[lastIdx] = current2d;
-                        targetData[lastIdx] = sourceData[i];
-                        continue;
-                    }
-                }
-            }
-
-            lastIdx++;
-            target[lastIdx] = current2d;
-            targetData[lastIdx] = sourceData[i];
-
-            lineStartIdx = lastIdx - 1;
-        }
-
-        finalCount = lastIdx + 1;
-
-        if (finalCount >= 3)
-        {
-            var pStart = target[0];
-            var pLast = target[finalCount - 1];
-            var pPrev = target[finalCount - 2];
-
-            var finalEdgeVec = pStart - pPrev;
-            double finalEdgeLengthSq = Vector128.Dot(finalEdgeVec, finalEdgeVec);
-
-            if (finalEdgeLengthSq > 1e-20)
-            {
-                double finalDoubleArea = finalEdgeVec.Area2(pLast - pPrev);
-                double finalDistance = Math.Abs(finalDoubleArea) / Math.Sqrt(finalEdgeLengthSq);
-
-                if (finalDistance <= maxDistanceToEdge)
-                {
-                    finalCount--;
-                }
-            }
-        }
-
-        if (finalCount >= 3)
-        {
-            area2 = 0.0;
-            for (int i = 0; i < finalCount - 1; i++)
-            {
-                area2 += target[i].Area2(target[i + 1]);
-            }
-            area2 += target[finalCount - 1].Area2(target[0]);
-            return true;
-        }
-
-        area2 = double.NaN;
-        return false;
-    }
-
-
-    public static bool EqualsApprox(this Vector256<double> a, Vector256<double> b, in double thresholdSquared)
-    {
-        var diff = a - b;
-        double lengthSq = Vector256.Dot(diff, diff);
-        return lengthSq <= thresholdSquared;
-    }
-
-    public static bool EqualsApprox(this Vector128<double> a, Vector128<double> b, in double thresholdSquared)
-    {
-        var diff = a - b;
-        double lengthSq = Vector128.Dot(diff, diff);
-        return lengthSq <= thresholdSquared;
-    }
-
-    public static bool IsCollinear(this Vector256<double> p, in Precision precision, Vector256<double> a, Vector256<double> b, out int position)
-    {
-        var ab = b - a;
-        var ap = p - a;
-
-        double abSq = Vector256.Dot(ab, ab);
-        if (abSq <= precision.PointThresholdSquared)
-        {
-            position = 0;
-            return Vector256.Dot(ap, ap) <= precision.PointThresholdSquared;
-        }
-
-        var cross = ap.CrossProduct(ab);
-        double crossSq = Vector256.Dot(cross, cross);
-        if (crossSq > precision.PointThresholdSquared * abSq)
-        {
-            position = 0;
-            return false;
-        }
-
-        double dot = Vector256.Dot(ap, ab);
-        position = dot < 0.0 ? -1 : dot > abSq ? 1 : 0;
-        return true;
-    }
-
+    /// <summary>
+    /// Prüft, ob p echt (unter Berücksichtigung von <see cref="Precision.PointThreshold"/>) zwischen a und b
+    /// auf der Trägergeraden von a-b liegt – d. h. weder mit a/b zusammenfällt noch außerhalb des Segments liegt.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsCollinearBetween(this Vector256<double> p, in Precision precision, Vector256<double> a, Vector256<double> b)
     {
@@ -931,6 +525,14 @@ public static class VectorExtensions
         return dot > 0d && dot < abSq;
     }
 
+    /// <summary>
+    /// Erweiterter Kollinearitätstest für die Kanten-Merge-Logik in <c>BuildingPartSolid</c>: Prüft, ob p auf
+    /// dem Strahl von a durch b liegt (auch über b hinaus), und liefert zusätzlich das Längenquadrat
+    /// von a nach p sowie über <paramref name="swapped"/>, ob p weiter von a entfernt ist als b
+    /// (dann wird p statt b als neue Referenzlänge für nachfolgende Vergleiche verwendet).
+    /// <paramref name="abSq"/> wird als bereits bekanntes Längenquadrat von a-b übergeben, um es nicht bei
+    /// jedem Aufruf neu berechnen zu müssen.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool IsCollinearExtendedSq(
         this Vector256<double> p,
@@ -963,54 +565,5 @@ public static class VectorExtensions
         double crossSq = Vector256.Dot(cross, cross);
 
         return crossSq <= precision.PointThresholdSquared * baseLengthSq;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsCollinear(this Vector128<double> p, in Precision precision, Vector128<double> a, Vector128<double> b, out int position)
-    {
-        var ab = b - a;
-        var ap = p - a;
-
-        double abSq = Vector128.Dot(ab, ab);
-        if (abSq <= precision.PointThresholdSquared)
-        {
-            position = 0;
-            return Vector128.Dot(ap, ap) <= precision.PointThresholdSquared;
-        }
-
-        double cross = ap.Area2(ab);
-        double crossSq = cross * cross;
-        if (crossSq > precision.PointThresholdSquared * abSq)
-        {
-            position = 0;
-            return false;
-        }
-
-        double dot = Vector128.Dot(ap, ab);
-        position = dot < 0.0 ? -1 : dot > abSq ? 1 : 0;
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsCollinearBetween(this Vector128<double> p, in Precision precision, Vector128<double> a, Vector128<double> b)
-    {
-        var ab = b - a;
-        var ap = p - a;
-
-        double abSq = Vector128.Dot(ab, ab);
-        if (abSq <= precision.PointThresholdSquared)
-        {
-            return false;
-        }
-
-        double cross = ap.Area2(ab);
-        double crossSq = cross * cross;
-        if (crossSq > precision.PointThresholdSquared * abSq)
-        {
-            return false;
-        }
-
-        double dot = Vector128.Dot(ap, ab);
-        return dot > 0.0 && dot < abSq;
     }
 }

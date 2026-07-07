@@ -13,8 +13,22 @@ namespace CityGMLBuildingPartHealer.Topology2D;
 
 public sealed partial class Partition
 {
+    /// <summary>
+    /// Schwellwert für <see cref="GetPolygonFaces"/>: eine Nebenkomponente muss mindestens diesen
+    /// Anteil der Gesamtfläche verfehlen, um als vernachlässigbar (statt als echte, nicht
+    /// automatisch reparierbare Fragmentierung) zu gelten.
+    /// </summary>
     public const double AreaRatioTolerance = 0.9;
 
+    /// <summary>
+    /// Bestimmt anhand der Winding-Numbers (<see cref="ClassifyFaces"/>), welche Faces zum
+    /// "Inneren" der eingefügten Randkanten gehören, und liefert die größte zusammenhängende
+    /// Komponente zurück. Mehrere große Komponenten (siehe <see cref="AreaRatioTolerance"/>)
+    /// deuten auf eine Selbstüberschneidung hin, die nicht automatisch behebbar ist
+    /// (<see cref="SurfaceError.Decomposed"/>). Bei <paramref name="doUnion"/><c>=true</c>
+    /// (Vereinigung zweier bereits gemergter Surfaces) wird stattdessen strikt verlangt, dass
+    /// nur eine Vorzeichenrichtung an Komponenten existiert.
+    /// </summary>
     public SurfaceError GetPolygonFaces(out List<Face> polygonFaces, bool doUnion = false)
     {
         var windingNumbers = ClassifyFaces();
@@ -85,6 +99,12 @@ public sealed partial class Partition
         return surfaceError;
     }
 
+    /// <summary>
+    /// Flutet von einer an <paramref name="boundaryVertex"/> anliegenden fixierten (Constraint-)
+    /// Kante aus alle Faces auf deren Innenseite, bis wieder eine fixierte Kante erreicht wird.
+    /// Stößt die Flutung auf die <see cref="Exterior"/>-Face, ist die Randkette nicht geschlossen —
+    /// dann wird abgebrochen und <c>false</c> zurückgegeben.
+    /// </summary>
     public bool GetInnerFaces(SubVertex boundaryVertex, List<Face> innerFaces)
     {
         innerFaces.Clear();
@@ -167,6 +187,16 @@ public sealed partial class Partition
 
         return true;
     }
+    /// <summary>
+    /// Liest aus den Randkanten einer Face-Komponente (<see cref="GetFaceComponentBoundary"/>) die
+    /// geschlossenen Randringe aus. Bereinigt dabei sowohl rein topologische Duplikate (innere,
+    /// durch Constraint-Splits entstandene Punkte auf derselben ursprünglichen Kante) als auch
+    /// geometrisch kollineare Punkte innerhalb der Toleranz (<see cref="IsGeometricallyCollinear"/>),
+    /// inklusive Sonderbehandlung der Ringschluss-Naht (Übergang letzter→erster Punkt kann
+    /// ebenfalls kollinear sein). <paramref name="removedCollinear"/>/<paramref name="hasNewVertices"/>
+    /// signalisieren dem Aufrufer (<see cref="SurfaceCheck"/>), ob die Triangulation mit den
+    /// bereinigten Punkten neu aufgebaut werden muss.
+    /// </summary>
     public bool GetComponentRings(
         in Precision precision, // Die Toleranz wird nun für den geometrischen Check benötigt
         BitSet boundarySubHalfEdges,
@@ -354,6 +384,7 @@ public sealed partial class Partition
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>Prüft, ob vId2 innerhalb von <paramref name="threshold"/> auf der Geraden vId1-vId3 liegt (Abstand Punkt-zu-Gerade über die Parallelogrammfläche).</summary>
     private bool IsGeometricallyCollinear(int vId1, int vId2, int vId3, double threshold)
     {
         var p1 = Vertices[vId1].Point;
@@ -378,6 +409,7 @@ public sealed partial class Partition
         return distance <= threshold;
     }
 
+    /// <summary>Sammelt alle SubHalfEdges einer Face-Menge, deren Twin außerhalb der Menge liegt — also deren äußeren Rand.</summary>
     public void GetFaceComponentBoundary(ReadOnlySpan<Face> faces, out BitSet boundarySubHalfEdges)
     {
         var faceSet = new BitSet();
@@ -427,6 +459,7 @@ public sealed partial class Partition
         }
     }
 
+    /// <summary>Zerlegt eine Face-Menge per Flood-Fill (über die reine Face-Nachbarschaft, unabhängig von Constraint-Kanten) in ihre zusammenhängenden Inseln.</summary>
     private List<List<Face>> GetComponents(List<Face> allFaces)
     {
         var components = new List<List<Face>>();
@@ -465,6 +498,7 @@ public sealed partial class Partition
         return components;
     }
 
+    /// <summary>Teilt die Faces nach dem Vorzeichen ihrer Winding-Number auf (negativ/positiv); Faces mit Winding-Number 0 (außerhalb aller Ringe) fallen komplett heraus.</summary>
     private (List<Face> neg, List<Face> pos) SplitByWindingNumber(ReadOnlySpan<int> windingNumber)
     {
         var neg = new List<Face>(Faces.Count);
@@ -486,7 +520,13 @@ public sealed partial class Partition
     }
 
     /// <summary>
-    /// Klassifiziert Faces basierend auf den übergebenen Kanten. 
+    /// Berechnet für jede Face ihre Winding-Number relativ zu allen als <c>IsFixed</c> markierten
+    /// Constraint-Kanten: startet bei der <see cref="Exterior"/>-Face (Winding-Number 0) und
+    /// flutet levelweise über die Nachbarschaft, wobei jede überquerte Constraint-Kante die
+    /// Winding-Number je nach Richtung um ±1 ändert. Ergebnis ist die Grundlage für
+    /// <see cref="GetPolygonFaces"/> (innen = Winding-Number ≠ 0). Läuft in Runden statt strikt
+    /// BFS, weil eine Face von mehreren Seiten mit unterschiedlichen Winding-Numbers erreicht
+    /// werden kann — es gewinnt jeweils der betragsmäßig größte Wert.
     /// </summary>
     public ReadOnlySpan<int> ClassifyFaces()
     {
