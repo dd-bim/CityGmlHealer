@@ -5,6 +5,20 @@ namespace CityGmlGeometry.Plane;
 
 public interface IPlane
 {
+    // -----------------------------------------------------------------------
+    // Index-basierte Inlier/Outlier-Mengen (Phase A)
+    // Jede Plane speichert, welche Indizes ins globale Punkt-Array
+    // als Inlier akzeptiert bzw. als Outlier verworfen wurden.
+    // Leere BitSets zeigen an, dass die Plane über den alten Span-Pfad
+    // erzeugt wurde (Rückwärtskompatibilität).
+    // -----------------------------------------------------------------------
+
+    /// <summary>Indizes der Inlier-Punkte im globalen Dedup-Array.</summary>
+    BitSet PointIndices { get; }
+
+    /// <summary>Indizes der beim Fit verworfenen Outlier-Punkte.</summary>
+    BitSet OutlierIndices { get; }
+
     public const double MaxOutliersRatio = 0.33333333333333337; // Keep at least 66% of the points for plane fitting
 
     Vector256<double> Normal { get; }
@@ -15,13 +29,6 @@ public interface IPlane
     Vector128<double> ProjectToLocal(in Vector256<double> point3d);
     Vector256<double> ProjectToGlobal(in Vector128<double> point2d);
 
-    /// <summary>
-    /// Versucht, diese Ebene mit <paramref name="other"/> zu einer gemeinsamen Ebene
-    /// zu verschmelzen. <paramref name="unionPoints"/> ist die vereinigte, bereits
-    /// deduplizierte Punktmenge beider Flächen (z. B. über die Contour-Indizes der
-    /// global gewelteten Punktliste gesammelt) und wird beim Refit mutiert.
-    /// </summary>
-    bool TryMerge(in Precision precision, IPlane other, Span<Vector256<double>> unionPoints, out IPlane? mergedPlane);
     double DiHedralAngleCosTo(IPlane? other);
     double NormalDot(IPlane? other);
 
@@ -47,32 +54,39 @@ public interface IPlane
         return points3d;
     }
 
+    /// <summary>
+    /// BitSet-basierter TryCreate: Fit über Punkte aus <paramref name="allPoints"/>,
+    /// die über <paramref name="candidateIndices"/> adressiert werden. Das übergebene
+    /// BitSet bleibt unverändert (interner Clone). Die erzeugte Plane enthält gefüllte
+    /// <see cref="PointIndices"/> und <see cref="OutlierIndices"/>.
+    /// </summary>
     static bool TryCreate(
         PlaneKind kind,
         in Precision precision,
-        Span<Vector256<double>> points,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet candidateIndices,
         out IPlane? plane)
     {
         switch (kind)
         {
             case PlaneKind.Horizontal:
-                if (HorizontalPlane.TryCreate(in precision, points, out var horizontalPlane))
+                if (HorizontalPlane.TryCreate(in precision, allPoints, candidateIndices, out var hp))
                 {
-                    plane = horizontalPlane;
+                    plane = hp;
                     return true;
                 }
                 break;
             case PlaneKind.Vertical:
-                if (VerticalPlane.TryCreate(in precision, points, out var verticalPlane))
+                if (VerticalPlane.TryCreate(in precision, allPoints, candidateIndices, out var vp))
                 {
-                    plane = verticalPlane;
+                    plane = vp;
                     return true;
                 }
                 break;
             default:
-                if (GeneralPlane.TryCreate(in precision, points, out var generalPlane))
+                if (GeneralPlane.TryCreate(in precision, allPoints, candidateIndices, out var gp))
                 {
-                    plane = generalPlane;
+                    plane = gp;
                     return true;
                 }
                 break;
@@ -81,6 +95,18 @@ public interface IPlane
         plane = null;
         return false;
     }
+
+    /// <summary>
+    /// BitSet-basierter TryMerge: Kandidaten sind die Union aus Inliern und Outliern
+    /// beider Planes; der Refit läuft direkt auf dem Union-BitSet.
+    /// Die erzeugte Plane enthält gefüllte <see cref="PointIndices"/> und
+    /// <see cref="OutlierIndices"/>.
+    /// </summary>
+    bool TryMerge(
+        in Precision precision,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        IPlane other,
+        out IPlane? mergedPlane);
 
     static double ComputeIntersectionQuality(
         IPlane p1, IPlane p2, IPlane p3,

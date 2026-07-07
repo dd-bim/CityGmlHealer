@@ -20,14 +20,20 @@ public static class SurfaceCheck
 {
     /// <summary>
     /// Builds a cleaned polygon patch from the input boundary edges.
+    /// Die Ausgabe-Contour referenziert die globalen Punktindizes aus
+    /// <paramref name="allPoints3d"/>; nur Punkte, die dort (noch) nicht existieren
+    /// (z. B. Schnittpunkte), werden über <paramref name="newPoints"/> zurückgegeben
+    /// und sind ab <c>allPoints3d.Length</c> fortlaufend indiziert.
     /// </summary>
     internal static bool TryCreatePolygonPatch(
-        string surfaceId, int pointOffset,
+        string surfaceId,
         in Precision precision,
+        IPlane surfacePlane,
+        ReadOnlySpan<Vector256<double>> allPoints3d,
         Vector128<double> min, Vector128<double> max,
         ReadOnlySpan<Vector128<double>> inputPoints,
         ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
-        out Vector128<double>[] outputPoints,
+        out Vector256<double>[] newPoints,
         out SurfaceContour? outputBoundary,
         out SurfaceError surfaceErrors)
     {
@@ -53,31 +59,85 @@ public static class SurfaceCheck
             goto Failure;
         }
 
-        var contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-        var contourPointIndices = new BitSet();
-        outputPoints = new Vector128<double>[usedSubVertices.Count];
-        var vertexMap = new int[subVertices.Length];
-        int idx = 0;
-        foreach (int svi in usedSubVertices)
-        {
-            var sv = subVertices[svi];
-            int newIdx = pointOffset + idx;
-            vertexMap[sv.Id] = newIdx;
-            outputPoints[idx++] = sv.Point;
-            contourPointIndices.Add(newIdx);
-        }
-        foreach (var edge in boundaryEdges)
-        {
-            contourEdges.Add(new OrientedEdge(vertexMap[edge.Source], vertexMap[edge.Target]));
-        }
+        MapSubVerticesToGlobal(precision, surfacePlane, allPoints3d,
+            subVertices, usedSubVertices, boundaryEdges,
+            out newPoints, out var contourPointIndices, out var contourEdges);
 
         outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
 
         return true;
     Failure:
-        outputPoints = [];
+        newPoints = [];
         outputBoundary = null;
         return false;
+    }
+
+    /// <summary>
+    /// Bildet die verwendeten SubVertices der 2D-Partition auf globale Punktindizes ab.
+    /// Ziel: die Originalkoordinaten weitestgehend behalten — jeder SubVertex rastet
+    /// auf den nächstliegenden vorhandenen Punkt innerhalb der Punkttoleranz ein;
+    /// nur wirklich neue Positionen (z. B. Schnittpunkte) werden als neue Punkte
+    /// (Indizes ab <c>allPoints3d.Length</c>) zurückgegeben.
+    /// </summary>
+    private static void MapSubVerticesToGlobal(
+        in Precision precision,
+        IPlane surfacePlane,
+        ReadOnlySpan<Vector256<double>> allPoints3d,
+        ReadOnlySpan<SubVertex> subVertices,
+        BitSet usedSubVertices,
+        ReadOnlySpan<OrientedEdge> boundaryEdges,
+        out Vector256<double>[] newPoints,
+        out BitSet contourPointIndices,
+        out HashSet<OrientedEdge> contourEdges)
+    {
+        var vertexMap = new int[subVertices.Length];
+        var newPointsList = new List<Vector256<double>>();
+        contourPointIndices = new BitSet();
+        // Bereits vergebene globale Indizes: verhindert, dass zwei SubVertices auf
+        // denselben Punkt einrasten und dabei Kanten degenerieren würden
+        var claimed = new BitSet(allPoints3d.Length);
+        int offset = allPoints3d.Length;
+        double thresholdSq = precision.PointThresholdSquared;
+
+        foreach (int svi in usedSubVertices)
+        {
+            var point3d = surfacePlane.ProjectToGlobal(subVertices[svi].Point);
+
+            // Nächstliegenden vorhandenen Punkt innerhalb der Toleranz suchen
+            int pointIndex = -1;
+            double bestSq = thresholdSq;
+            for (int idx = 0; idx < allPoints3d.Length; idx++)
+            {
+                var diff = point3d - allPoints3d[idx];
+                double distSq = Vector256.Dot(diff, diff);
+                if (distSq <= bestSq && !claimed.Contains(idx))
+                {
+                    bestSq = distSq;
+                    pointIndex = idx;
+                }
+            }
+
+            if (pointIndex < 0)
+            {
+                pointIndex = offset + newPointsList.Count;
+                newPointsList.Add(point3d);
+            }
+            else
+            {
+                claimed.Set(pointIndex);
+            }
+
+            vertexMap[svi] = pointIndex;
+            contourPointIndices.Add(pointIndex);
+        }
+
+        contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
+        foreach (var edge in boundaryEdges)
+        {
+            contourEdges.Add(new OrientedEdge(vertexMap[edge.Source], vertexMap[edge.Target]));
+        }
+
+        newPoints = [.. newPointsList];
     }
 
     /// <summary>
@@ -135,47 +195,10 @@ public static class SurfaceCheck
             goto Failure;
         }
 
-        var contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-        var contourPointIndices = new BitSet();
-        var vertexMap = new int[subVertices.Length];
-        int offset = inputPoints3d.Length;
-        var newPointsList = new List<Vector256<double>>(usedSubVertices.Count);
-        foreach (var svi in usedSubVertices)
-        {
-            var sv = subVertices[svi];
-            int pointIndex = -1;
-            var svPoint = sv.Point;
-            var point3d = surfacePlane.ProjectToGlobal(svPoint);
-            for (idx = 0; idx < inputPoints3d.Length; idx++)
-            {
-                var point = inputPoints3d[idx];
-                if (point3d.EqualsApprox(point, precision.PointThresholdSquared))
-                {
-                    pointIndex = idx;
-                    break;
-                }
-            }
-            if (pointIndex < 0)
-            {
-                int newIdx = offset + newPointsList.Count;
-                vertexMap[svi] = newIdx;
-                contourPointIndices.Add(newIdx);
-                newPointsList.Add(surfacePlane.ProjectToGlobal(svPoint));
-            }
-            else
-            {
-                vertexMap[svi] = pointIndex;
-                contourPointIndices.Add(pointIndex);
-            }
-        }
-        foreach (var edge in boundaryEdges)
-        {
-            contourEdges.Add(new OrientedEdge(vertexMap[edge.Source], vertexMap[edge.Target]));
-        }
+        MapSubVerticesToGlobal(precision, surfacePlane, inputPoints3d,
+            subVertices, usedSubVertices, boundaryEdges,
+            out newPoints, out var contourPointIndices, out var contourEdges);
 
-
-        newPoints = [.. newPointsList];
-        //outputPatch = SurfacePatch.Create(boundaryEdges, polygonFaces, vertexMap, subHalfEdgesCount);
         outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
 
         return true;

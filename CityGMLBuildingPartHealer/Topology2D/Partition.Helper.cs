@@ -64,7 +64,7 @@ public sealed partial class Partition
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    internal static bool DeduplicateAndAverageAndSortFirstFace(
+    internal static bool DeduplicateAndSortFirstFace(
         ReadOnlySpan<Vector128<double>> inputPoints,
         Vector128<double> min,
         Vector128<double> scaleToInteger,
@@ -102,7 +102,8 @@ public sealed partial class Partition
         }
 
         // 3. Cluster im Integer-Raum bestimmen (O(N²) - bei max. 280 Punkten unter 1µs!)
-        // Da wir mit den originalen Grid-Koordinaten vergleichen, bleibt die Metrik absolut starr
+        // Die Eingabepunkte sind bereits global dedupliziert; Cluster entstehen hier nur
+        // noch in seltenen Grenzfällen der 2D-Projektion.
         for (int i = 0; i < vertexCount; i++)
         {
             var pI = gridPoints[i];
@@ -118,47 +119,34 @@ public sealed partial class Partition
             }
         }
 
-        // 4. Eindeutige Indizes vergeben und Schwerpunkte aufbauen
+        // 4. Eindeutige Indizes vergeben; als Repräsentant behält jeder Cluster den
+        //    ERSTEN Originalpunkt (keine Mittelung — Originalkoordinaten bleiben erhalten)
         int[] rootToNext = ArrayPool<int>.Shared.Rent(vertexCount);
         Array.Fill(rootToNext, -1);
 
-        var sums = ArrayPool<Vector128<long>>.Shared.Rent(vertexCount);
-        Array.Fill(sums, Vector128<long>.Zero);
-        int[] counts = ArrayPool<int>.Shared.Rent(vertexCount);
-        Array.Fill(counts, 0);
-
         int uniqueCount = 0;
+        var uniqueVertices = new Vector128<long>[vertexCount];
 
         for (int i = 0; i < vertexCount; i++)
         {
             int root = FindRoot(parents, i);
             if (rootToNext[root] < 0)
             {
+                uniqueVertices[uniqueCount] = gridPoints[i];
                 rootToNext[root] = uniqueCount++;
             }
 
-            int finalIdx = rootToNext[root];
-            mapping[i] = finalIdx; // Mapping für dein Dreiecksnetz
-
-            sums[finalIdx] += gridPoints[i];
-            counts[finalIdx]++;
+            mapping[i] = rootToNext[root]; // Mapping für dein Dreiecksnetz
         }
 
-        // 5. Die gemittelten finalen Integer-Punkte berechnen
-        finalVertices = new Vector128<long>[uniqueCount];
-        for (int i = 0; i < uniqueCount; i++)
-        {
-            // Ganzzahl-Mittelung (Schwerpunktbildung im Grid)
-            var avg = sums[i] / counts[i];
-            finalVertices[i] = avg;
-        }
+        finalVertices = uniqueCount == vertexCount
+            ? uniqueVertices
+            : uniqueVertices[..uniqueCount];
 
         // Ressourcen wieder sauber an den Pool zurückgeben
         ArrayPool<int>.Shared.Return(parents);
         ArrayPool<int>.Shared.Return(sizes);
         ArrayPool<int>.Shared.Return(rootToNext);
-        ArrayPool<Vector128<long>>.Shared.Return(sums);
-        ArrayPool<int>.Shared.Return(counts);
 
         // ==========================================
         // ERWEITERUNG: Erstes Face stabil aufbauen

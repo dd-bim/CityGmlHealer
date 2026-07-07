@@ -18,7 +18,9 @@ public sealed class VerticalPlane : IPlane
     private VerticalPlane(
         Vector256<double> mean,
         Vector256<double> normal,
-        Vector256<double> axisX)
+        Vector256<double> axisX,
+        BitSet pointIndices,
+        BitSet outlierIndices)
     {
         _mean = mean;
         Normal = normal;
@@ -28,84 +30,20 @@ public sealed class VerticalPlane : IPlane
         _axisXy = axisX.GetLower();
         _meanZ = mean[2];
         _d = Vector128.Dot(_normalXY, _meanXY);
+        PointIndices = pointIndices;
+        OutlierIndices = outlierIndices;
     }
 
     public Vector256<double> Normal { get; }
     public double D => _d;
 
-    public static bool TryCreate(
-        in Precision precision,
-        Span<Vector256<double>> points,
-        out VerticalPlane? plane)
-    {
-        if (points.Length < 3)
-        {
-            plane = null;
-            return false;
-        }
-
-        if (points.Length == 3)
-        {
-            return From3Points(precision, points, out plane);
-        }
-
-        ComputeSums(points, out var sum, out var sumSq, out var sumXY);
-        return TryCreate(in precision, points, sum, sumSq, sumXY, out plane);
-    }
-
-    private static bool TryCreate(
-        in Precision precision,
-        Span<Vector256<double>> points,
-        Vector256<double> sum,
-        Vector256<double> sumSq,
-        double sumXY,
-        out VerticalPlane? plane)
-    {
-        int maxOutlierCount = (int)(points.Length * IPlane.MaxOutliersRatio);
-
-        while (points.Length >= 3 && maxOutlierCount >= 0)
-        {
-            CalculatePlane(points.Length, sum, sumSq, sumXY, out var mean, out var normal2);
-            int outlier = FindOutlier(in precision, points, mean.GetLower(), normal2);
-            if (outlier < 0)
-            {
-                var normal = Vector256.Create(normal2, Vector128<double>.Zero);
-                double nx = normal2[0];
-                double ny = normal2[1];
-                var axisX = Vector256.Create(Vector128.Create(-ny, nx), Vector128<double>.Zero);
-                plane = new VerticalPlane(mean, normal, axisX);
-                return true;
-            }
-
-            RemovePoint(outlier, ref points, ref sum, ref sumSq, ref sumXY);
-            maxOutlierCount--;
-        }
-
-        plane = null;
-        return false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ComputeSums(
-        ReadOnlySpan<Vector256<double>> points,
-        out Vector256<double> sum,
-        out Vector256<double> sumSq,
-        out double sumXY)
-    {
-        sum = Vector256<double>.Zero;
-        sumSq = Vector256<double>.Zero;
-        sumXY = 0;
-        foreach (var p in points)
-        {
-            sum += p;
-            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
-            sumXY = double.FusedMultiplyAdd(p[0], p[1], sumXY);
-        }
-    }
+    public BitSet PointIndices { get; }
+    public BitSet OutlierIndices { get; }
 
     private static bool From3Points(
         in Precision precision,
         ReadOnlySpan<Vector256<double>> points,
+        BitSet inliers,
         out VerticalPlane? plane)
     {
         var p0 = points[0];
@@ -166,77 +104,168 @@ public sealed class VerticalPlane : IPlane
         // 5. Vollständige 3D-Vektoren für das lokale System zusammenbauen
         var axisX = Vector256.Create(edgeX, Vector128<double>.Zero);
 
-        plane = new VerticalPlane(mean, normal, axisX);
+        plane = new VerticalPlane(mean, normal, axisX, inliers, new BitSet());
         return true;
     }
 
-    public bool TryMerge(in Precision precision, IPlane other, Span<Vector256<double>> unionPoints, out IPlane? mergedPlane)
+    // --- BitSet-basierter TryCreate/TryMerge ---
+
+    public static bool TryCreate(
+        in Precision precision,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet candidateIndices,
+        out VerticalPlane? plane)
+    {
+        if (candidateIndices.Count < 3)
+        {
+            plane = null;
+            return false;
+        }
+
+        if (candidateIndices.Count == 3)
+        {
+            Span<Vector256<double>> pts3 = stackalloc Vector256<double>[3];
+            CopyPoints(allPoints, candidateIndices, pts3);
+            return From3Points(in precision, pts3, candidateIndices.Clone(), out plane);
+        }
+
+        ComputeSums(allPoints, candidateIndices, out var sum, out var sumSq, out var sumXY);
+        return TryCreateCore(in precision, allPoints, candidateIndices.Clone(), sum, sumSq, sumXY, out plane);
+    }
+
+    /// <summary>
+    /// Fit-Kern: <paramref name="inliers"/> wird bei der Outlier-Aussteuerung mutiert und
+    /// bei Erfolg direkt als <see cref="PointIndices"/> der neuen Plane übernommen.
+    /// </summary>
+    private static bool TryCreateCore(
+        in Precision precision,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet inliers,
+        Vector256<double> sum,
+        Vector256<double> sumSq,
+        double sumXY,
+        out VerticalPlane? plane)
+    {
+        int maxOutlierCount = (int)(inliers.Count * IPlane.MaxOutliersRatio);
+        var outliers = new BitSet();
+
+        while (inliers.Count >= 3 && maxOutlierCount >= 0)
+        {
+            CalculatePlane(inliers.Count, sum, sumSq, sumXY, out var mean, out var normal2);
+            int outlier = FindOutlier(in precision, allPoints, inliers, mean.GetLower(), normal2);
+            if (outlier < 0)
+            {
+                var normal = Vector256.Create(normal2, Vector128<double>.Zero);
+                double nx = normal2[0], ny = normal2[1];
+                var axisX = Vector256.Create(Vector128.Create(-ny, nx), Vector128<double>.Zero);
+
+                plane = new VerticalPlane(mean, normal, axisX, inliers, outliers);
+                return true;
+            }
+
+            inliers.Remove(outlier);
+            outliers.Set(outlier);
+            var removedPoint = allPoints[outlier];
+            sum -= removedPoint;
+            sumSq = Vector256.FusedMultiplyAdd(-removedPoint, removedPoint, sumSq);
+            sumXY = double.FusedMultiplyAdd(-removedPoint[0], removedPoint[1], sumXY);
+            maxOutlierCount--;
+        }
+
+        plane = null;
+        return false;
+    }
+
+    public bool TryMerge(
+        in Precision precision,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        IPlane other,
+        out IPlane? mergedPlane)
     {
         mergedPlane = null;
-        if (other is not VerticalPlane || unionPoints.Length < 3)
-        {
+        if (other is not VerticalPlane otherV)
             return false;
-        }
 
-        ComputeSums(unionPoints, out var sum, out var sumSq, out var sumXY);
+        // Kandidaten = Inlier + Outlier beider Planes; das frische Union-BitSet
+        // dient direkt als Arbeitsmenge des Refits
+        var candidates = PointIndices.Union(OutlierIndices);
+        candidates.UnionWith(otherV.PointIndices);
+        candidates.UnionWith(otherV.OutlierIndices);
 
-        // Fast-Reject: grober Fit über alle Punkte; liegen mehr Punkte als das
+        if (candidates.Count < 3)
+            return false;
+
+        ComputeSums(allPoints, candidates, out var sum, out var sumSq, out var sumXY);
+
+        // Fast-Reject: grober Fit über alle Kandidaten; liegen mehr Punkte als das
         // Outlier-Budget deutlich daneben (4x PlaneThreshold), lohnt kein Refit
-        CalculatePlane(unionPoints.Length, sum, sumSq, sumXY, out var mean3D, out var normal);
+        CalculatePlane(candidates.Count, sum, sumSq, sumXY, out var mean3D, out var normal);
         var mean = mean3D.GetLower();
-
         double maxThresholdSq = 16 * precision.PlaneThresholdSquared;
-        int maxOutlierCount = (int)(unionPoints.Length * IPlane.MaxOutliersRatio);
-        foreach (var p in unionPoints)
+        int maxOutlierCount = (int)(candidates.Count * IPlane.MaxOutliersRatio);
+        foreach (int i in candidates)
         {
-            double dist = Vector128.Dot(p.GetLower() - mean, normal);
+            double dist = Vector128.Dot(allPoints[i].GetLower() - mean, normal);
             if (IPlane.Square(dist) > maxThresholdSq && --maxOutlierCount < 0)
-            {
                 return false;
-            }
         }
 
-        if (!TryCreate(in precision, unionPoints, sum, sumSq, sumXY, out var mergedVertical))
-        {
+        if (!TryCreateCore(in precision, allPoints, candidates, sum, sumSq, sumXY, out var merged))
             return false;
-        }
 
-        mergedPlane = mergedVertical;
+        mergedPlane = merged;
         return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void RemovePoint(int outlier, ref Span<Vector256<double>> points,
-        ref Vector256<double> sum,
-        ref Vector256<double> sumSq,
-        ref double sumXY)
+    private static void ComputeSums(
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet indices,
+        out Vector256<double> sum,
+        out Vector256<double> sumSq,
+        out double sumXY)
     {
-        var point = points[outlier];
-        points[outlier] = points[^1];
-        points = points[..^1];
-        sum -= point;
-        sumSq = Vector256.FusedMultiplyAdd(-point, point, sumSq);
-        sumXY = double.FusedMultiplyAdd(-point[0], point[1], sumXY);
+        sum = Vector256<double>.Zero;
+        sumSq = Vector256<double>.Zero;
+        sumXY = 0;
+        foreach (int i in indices)
+        {
+            var p = allPoints[i];
+            sum += p;
+            sumSq = Vector256.FusedMultiplyAdd(p, p, sumSq);
+            sumXY = double.FusedMultiplyAdd(p[0], p[1], sumXY);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopyPoints(
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet indices,
+        Span<Vector256<double>> target)
+    {
+        int write = 0;
+        foreach (int i in indices)
+            target[write++] = allPoints[i];
     }
 
     private static int FindOutlier(
         in Precision precision,
-        ReadOnlySpan<Vector256<double>> points,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet indices,
         Vector128<double> mean,
         Vector128<double> normal)
     {
         double thresholdSq = precision.PlaneThresholdSquared;
         int outlier = -1;
-        for (int i = 0; i < points.Length; i++)
+        foreach (int i in indices)
         {
-            double current = IPlane.Square(Vector128.Dot(points[i].GetLower() - mean, normal));
+            double current = IPlane.Square(Vector128.Dot(allPoints[i].GetLower() - mean, normal));
             if (current > thresholdSq)
             {
                 thresholdSq = current;
                 outlier = i;
             }
         }
-
         return outlier;
     }
 
@@ -310,7 +339,7 @@ public sealed class VerticalPlane : IPlane
 
 
     public IPlane Flipped()
-        => new VerticalPlane(_mean, -Normal, -_axisX);
+        => new VerticalPlane(_mean, -Normal, -_axisX, PointIndices, OutlierIndices);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)

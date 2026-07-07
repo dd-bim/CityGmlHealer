@@ -23,7 +23,23 @@ public static class SurfaceBuilder
     /// <summary>
     /// Converts one CityGML surface into the internal planar surface representation.
     /// </summary>
-    internal static bool TryAddSurface(BuildingPartSolid buildingPartSolid, Surface surface)
+    /// <param name="buildingPartSolid">Target solid; <see cref="BuildingPartSolid.Points"/> enthält bereits
+    /// die global dedupizierten, Anchor-relativen Punkte.</param>
+    /// <param name="surface">Die zu verarbeitende CityGML-Surface.</param>
+    /// <param name="mapping">
+    /// Globales Mapping Rohpunkt-Index → deduplizierter Index in <see cref="BuildingPartSolid.Points"/>,
+    /// wie es <see cref="Deduplication.Deduplicate3d"/> liefert.
+    /// </param>
+    /// <param name="pointOffset">
+    /// Startposition dieser Surface im flachen Rohpunkt-Puffer aus Phase 1 von
+    /// <see cref="BuildingPartSolid.TryHeal"/>; zusammen mit <paramref name="mapping"/> ergibt sich
+    /// der globale deduplizierte Index jedes Ring-Punktes.
+    /// </param>
+    internal static bool TryAddSurface(
+        BuildingPartSolid buildingPartSolid,
+        Surface surface,
+        ReadOnlySpan<int> mapping,
+        int pointOffset)
     {
         ArgumentNullException.ThrowIfNull(buildingPartSolid);
         ArgumentNullException.ThrowIfNull(surface);
@@ -34,45 +50,61 @@ public static class SurfaceBuilder
             return false;
         }
 
+        // globalPoints ist ein Snapshot des Backing-Arrays; es wird nur während der
+        // Ring-Schleife (vor AddRange) gelesen, sodass kein Stale-Span entsteht.
+        var globalPoints = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
+
         var ringOffsets = new List<int>(surface.RingCount + 1) { 0 };
+        // vertices3d wird direkt mit Anchor-relativen Punkten aus dem globalen Puffer befüllt –
+        // kein gesonderter Anchor-Abzug mehr nötig.
         var vertices3d = new List<Vector256<double>>(surface.PointCount);
+        // candidateIndices: globale Dedup-Indizes der Fit-Kandidaten; das BitSet
+        // dedupliziert mehrfach referenzierte Punkte (z. B. gemeinsame Ringecken) automatisch
+        var candidateIndices = new BitSet(buildingPartSolid.Points.Count);
 
         int validPolygonCount = 0;
-        var anchor = buildingPartSolid.Anchor;
+
+        // rawIdx zählt die Position im flachen Rohpunkt-Puffer dieser Surface (= Phase 1 von TryHeal).
+        // Er muss für JEDEN Ring (auch fehlerhafte) weitergeschaltet werden, damit das Mapping stimmt.
+        int rawIdx = 0;
+
         foreach (var polygon in surface.Polygons)
         {
-            if (polygon.PolygonErrors != PolygonError.None)
-            {
-                continue;
-            }
+            bool polygonHasErrors = polygon.PolygonErrors != PolygonError.None;
+            bool isFirstRing = true;
+            bool exteriorInvalid = false;
 
-            bool isExterior = true;
-            bool isPolygonValid = true;
             foreach (var ring in polygon.LinearRings)
             {
-                if (ring.LinearRingErrors != LinearRingError.None || ring.Points.Length < 3)
-                {
-                    if (isExterior)
-                    {
-                        isPolygonValid = false;
-                        break;
-                    }
+                int ringPointCount = ring.Points.Length;
+                bool ringInvalid = ring.LinearRingErrors != LinearRingError.None || ringPointCount < 3;
 
+                // Ungültige Ringe, Fehler-Polygone oder nach einem ungültigen Außenring:
+                // rawIdx weiterschalten, aber keine Punkte sammeln.
+                if (polygonHasErrors || exteriorInvalid || ringInvalid)
+                {
+                    rawIdx += ringPointCount;
+                    // Außenring-Fehler nur beim ersten Ring setzen
+                    if (!polygonHasErrors && isFirstRing && ringInvalid)
+                        exteriorInvalid = true;
+                    isFirstRing = false;
                     continue;
                 }
 
-                isExterior = false;
-                foreach (var point in ring.Points)
+                isFirstRing = false;
+                for (int k = 0; k < ringPointCount; k++)
                 {
-                    vertices3d.Add(point - anchor);
+                    // Anchor-relativer, deduplizierter Punkt direkt aus dem globalen Puffer
+                    int globalIdx = mapping[pointOffset + rawIdx];
+                    vertices3d.Add(globalPoints[globalIdx]);
+                    candidateIndices.Set(globalIdx);
+                    rawIdx++;
                 }
-                 ringOffsets.Add(vertices3d.Count);
+                ringOffsets.Add(vertices3d.Count);
             }
 
-            if (isPolygonValid)
-            {
+            if (!polygonHasErrors && !exteriorInvalid)
                 validPolygonCount++;
-            }
         }
 
         SurfaceError surfaceErrors;
@@ -84,7 +116,10 @@ public static class SurfaceBuilder
 
         var planeKind = GetPlaneKind(surface.SurfaceType);
         var points3d = CollectionsMarshal.AsSpan(vertices3d);
-        if (!TryCreatePlane(buildingPartSolid.Precision, planeKind, points3d, out var plane, out surfaceErrors) || plane is null)
+        if (!TryCreatePlane(buildingPartSolid.Precision, planeKind,
+                CollectionsMarshal.AsSpan(buildingPartSolid.Points),
+                candidateIndices,
+                out var plane, out surfaceErrors) || plane is null)
         {
             goto Failed;
         }
@@ -153,14 +188,19 @@ public static class SurfaceBuilder
             // Wir schneiden den Edge-Span exakt auf die geschriebene Länge zu
             var validEdgesSpan = boundaryEdges[..edgeCount];
 
-            if (!SurfaceCheck.TryCreatePolygonPatch(surface.GmlId, buildingPartSolid.Points.Count, buildingPartSolid.Precision, min, max, points2d,
+            // Die Contour referenziert direkt die globalen Dedup-Indizes; nur wirklich
+            // neue Punkte (z. B. Schnittpunkte) werden an die globale Liste angehängt.
+            if (!SurfaceCheck.TryCreatePolygonPatch(surface.GmlId, buildingPartSolid.Precision, plane,
+                CollectionsMarshal.AsSpan(buildingPartSolid.Points), min, max, points2d,
                 validEdgesSpan, // Übergabe direkt als Span
-                out var outputPoints2d, out var surfaceContour, out surfaceErrors) || surfaceContour is null)
+                out var newPoints3d, out var surfaceContour, out surfaceErrors) || surfaceContour is null)
             {
                 goto Failed;
             }
-            var vertices = plane.ProjectToGlobal(outputPoints2d);
-            buildingPartSolid.Points.AddRange(vertices);
+            if (newPoints3d.Length > 0)
+            {
+                buildingPartSolid.Points.AddRange(newPoints3d);
+            }
             buildingPartSolid.SurfaceContours.Add(surfaceContour);
             buildingPartSolid.SurfaceTypes.Add(surface.SurfaceType);
             buildingPartSolid.SurfaceGmlIds.Add(surface.GmlId);
@@ -187,23 +227,23 @@ public static class SurfaceBuilder
     #region Helpers
 
     /// <summary>
-    /// Creates the best-fit plane for a surface based on its 3D points.
+    /// Creates the best-fit plane for a surface based on global deduplicated point indices.
     /// </summary>
     private static bool TryCreatePlane(
         in Precision precision,
         PlaneKind planeKind,
-        ReadOnlySpan<Vector256<double>> inputPoints3d,
+        ReadOnlySpan<Vector256<double>> allPoints,
+        BitSet candidateIndices,
         out IPlane? plane,
         out SurfaceError surfaceError)
     {
-        if (inputPoints3d.Length < 3)
+        if (candidateIndices.Count < 3)
         {
             plane = null;
             surfaceError = SurfaceError.NotPlanar;
             return false;
         }
-        var points3d = inputPoints3d.ToArray();
-        if (!IPlane.TryCreate(planeKind, precision, points3d, out plane))
+        if (!IPlane.TryCreate(planeKind, precision, allPoints, candidateIndices, out plane))
         {
             surfaceError = SurfaceError.NotPlanar;
             return false;
@@ -225,10 +265,6 @@ public static class SurfaceBuilder
             SurfaceType.Wall => PlaneKind.Vertical,
             _ => PlaneKind.General
         };
-
- 
-
-
 
     #endregion
 

@@ -139,8 +139,8 @@ public sealed partial class Partition
             mapping = [];
             return false;
         }
-        // deduplicate points and average their positions, to avoid issues with coincident points
-        if (!DeduplicateAndAverageAndSortFirstFace(points, min, scaleToInteger, deduplicationTolerance, out var uniquePoints, out mapping))
+        // deduplicate coincident points; each cluster keeps its first original point
+        if (!DeduplicateAndSortFirstFace(points, min, scaleToInteger, deduplicationTolerance, out var uniquePoints, out mapping))
         {
             partition = null;
             mapping = [];

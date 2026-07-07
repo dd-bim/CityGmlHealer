@@ -59,7 +59,13 @@ public sealed partial class BuildingPartSolid
 
     #region Construction
 
-    private BuildingPartSolid(in Precision precision, int cityGmlFileSqlId, int buildingSqlId, BuildingPart buildingPart)
+    /// <param name="anchor">
+    /// Koordinatenursprung für alle internen Punkte (= globalMin aus der Deduplizierung).
+    /// Alle Einträge in <see cref="Points"/> sind relativ zu diesem Wert gespeichert;
+    /// bei der Ausgabe wird er wieder addiert.
+    /// </param>
+    private BuildingPartSolid(in Precision precision, int cityGmlFileSqlId, int buildingSqlId,
+        BuildingPart buildingPart, Vector256<double> anchor)
     {
         Precision = precision;
         CityGmlFileSqlId = cityGmlFileSqlId;
@@ -69,11 +75,13 @@ public sealed partial class BuildingPartSolid
         Errors = BuildingPartError.None;
 
         int surfaceCapacity = buildingPart.Surfaces.Length;
-        int pointCapacity = buildingPart.PointCount;
 
-        Anchor = buildingPart.Min + ((buildingPart.Max - buildingPart.Min) * Vector256.Create(0.5, 0.5, 0.5, 0.0));
+        // Anchor = globales Minimum aus der upfront-Deduplizierung (wird in TryHeal gesetzt).
+        // Alle Points werden relativ dazu gespeichert; beim Export wird Anchor addiert.
+        Anchor = anchor;
 
-        Points = new List<Vector256<double>>(pointCapacity);
+        // Capacity wird in TryHeal nach Kenntnis der tatsächlichen unique-Point-Anzahl gesetzt.
+        Points = [];
         InvalidSurfaces = new List<Surface>(surfaceCapacity);
 
         SurfaceTypes = new List<SurfaceType>(surfaceCapacity);
@@ -108,16 +116,69 @@ public sealed partial class BuildingPartSolid
             {
                 return false;
             }
-            var buildingPartSolid = new BuildingPartSolid(precision, cityGmlFileSqlId, buildingSqlId, buildingPart);
-            int validGroundSurfaces = 0, validRoofSurfaces = 0, validWallSurfaces = 0;
 
-            foreach (var surface in buildingPart.Surfaces)
+            var surfaces = buildingPart.Surfaces;
+
+            // ----------------------------------------------------------------
+            // Phase 1: Alle Rohpunkte sämtlicher Surfaces (inkl. fehlerhafter
+            //          Polygone und Ringe) in einem flachen Puffer sammeln.
+            //          Pro Surface wird der Startoffset im Puffer gemerkt, damit
+            //          TryAddSurface später über das globale Mapping zugreifen kann.
+            // ----------------------------------------------------------------
+            var allRawPoints = new List<Vector256<double>>(buildingPart.PointCount);
+            var surfacePointOffsets = new int[surfaces.Length];
+            for (int si = 0; si < surfaces.Length; si++)
             {
+                surfacePointOffsets[si] = allRawPoints.Count;
+                foreach (var polygon in surfaces[si].Polygons)
+                    foreach (var ring in polygon.LinearRings)
+                        foreach (var point in ring.Points)
+                            allRawPoints.Add(point);
+            }
+
+            // ----------------------------------------------------------------
+            // Phase 2: Globale Deduplizierung aller Rohpunkte.
+            //          globalMin wird als Anchor verwendet – alle Points werden
+            //          relativ dazu gespeichert, was spätere Berechnungen
+            //          (Ebenenanpassung, Projektion) numerisch stabilisiert.
+            // ----------------------------------------------------------------
+            if (!Deduplication.Deduplicate3d(
+                    CollectionsMarshal.AsSpan(allRawPoints),
+                    precision.Decimals, precision.PointThreshold,
+                    out var globalMin, out _, out var uniquePoints, out var mapping))
+            {
+                return false;
+            }
+
+            // ----------------------------------------------------------------
+            // Phase 3: BuildingPartSolid aufbauen.
+            //          Points werden mit allen einzigartigen Punkten relativ zu
+            //          globalMin vorbelegt. TryAddSurface greift über mapping[]
+            //          direkt auf diese vor-dedupizierten Punkte zu.
+            // ----------------------------------------------------------------
+            var buildingPartSolid = new BuildingPartSolid(
+                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin);
+
+            // Kapazität: vorhandene unique-Punkte + geschätzte Anzahl rückprojizierter Surface-Punkte
+            buildingPartSolid.Points.Capacity = uniquePoints.Length;
+            foreach (var p in uniquePoints)
+                buildingPartSolid.Points.Add(p - globalMin);
+
+            // ----------------------------------------------------------------
+            // Phase 4: Surfaces einzeln auswerten.
+            //          TryAddSurface baut vertices3d nicht mehr aus Rohpunkten,
+            //          sondern schlägt die globalMin-relativen Punkte über das
+            //          Mapping nach – ohne erneuten Anchor-Abzug.
+            // ----------------------------------------------------------------
+            int validGroundSurfaces = 0, validRoofSurfaces = 0, validWallSurfaces = 0;
+            for (int si = 0; si < surfaces.Length; si++)
+            {
+                var surface = surfaces[si];
 #if false
-            int count = buildingPartSolid.Points.Count;
-            Console.Write("Processing surface {0} of type {1} with {2} polygons and {3} points. ", surface.GmlId, surface.SurfaceType, surface.Polygons.Length, surface.PointCount);
+                int count = buildingPartSolid.Points.Count;
+                Console.Write("Processing surface {0} of type {1} with {2} polygons and {3} points. ", surface.GmlId, surface.SurfaceType, surface.Polygons.Length, surface.PointCount);
 #endif
-                if (SurfaceBuilder.TryAddSurface(buildingPartSolid, surface))
+                if (SurfaceBuilder.TryAddSurface(buildingPartSolid, surface, mapping, surfacePointOffsets[si]))
                 {
                     switch (surface.SurfaceType)
                     {
@@ -132,16 +193,15 @@ public sealed partial class BuildingPartSolid
                             break;
                     }
 #if false
-                Console.WriteLine("Added {0} points.", buildingPartSolid.Points.Count - count);
+                    Console.WriteLine("Added {0} points.", buildingPartSolid.Points.Count - count);
 #endif
                 }
 #if false
-            else
-            {
-                Console.WriteLine("failed to add.");
-            }
+                else
+                {
+                    Console.WriteLine("failed to add.");
+                }
 #endif
-
             }
 
             if (validGroundSurfaces + validWallSurfaces + validRoofSurfaces == 0)
@@ -162,8 +222,6 @@ public sealed partial class BuildingPartSolid
                 goto Failed;
             }
 
-            buildingPartSolid.DeduplicateVertices();
-
             if (!buildingPartSolid.MergeSurfaces())
             {
                 buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
@@ -171,42 +229,42 @@ public sealed partial class BuildingPartSolid
             }
 
 #if false
-        buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_orient");
+            buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_orient");
 #endif
 
             if (!buildingPartSolid.FindHolesAndOrientSurfaces())
             {
                 buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
 #if false
-            buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
+                buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
                 goto Failed;
             }
 #if false
-        buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_recalc");
+            buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_recalc");
 #endif
 
             if (!buildingPartSolid.RecalculatePoints())
             {
                 buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
 #if false
-            buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
+                buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
                 goto Failed;
             }
 #if false
-        buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_healing");
+            buildingPartSolid.DumpFailedDebugState(precision, suffix: "before_healing");
 #endif
 
             if (!buildingPartSolid.TryCreateHealedBuildingPart(buildingPart, out healedBuildingPart))
             {
 #if false
-            buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
+                buildingPartSolid.DumpFailedDebugState(precision, suffix: "failed");
 #endif
                 goto Failed;
             }
 #if false
-        buildingPartSolid.WriteObj(suffix: "healed");
+            buildingPartSolid.WriteObj(suffix: "healed");
 #endif
             return true;
         }
@@ -253,38 +311,6 @@ public sealed partial class BuildingPartSolid
         WriteObj(null, suffix);
     }
 #endif
-
-    #endregion
-
-    #region Deduplication
-
-    internal void DeduplicateVertices()
-    {
-        int vertexCount = Points.Count;
-        if (vertexCount < 2)
-        {
-            return;
-        }
-
-        // Globales Vertex-Welding über das Voxel-Grid in Deduplication
-        var span = CollectionsMarshal.AsSpan(Points);
-        if (!Deduplication.Deduplicate3d(span, Precision.Decimals, Precision.PointThreshold,
-                out _, out _, out var uniquePoints, out var mapping))
-        {
-            // Gebiet/Parameter für das Welding ungeeignet — Punkte unverändert lassen
-            return;
-        }
-
-        // Mapping immer anwenden: auch ohne Verschmelzung sind die Ausgabepunkte
-        // aufs Gitter gerundet und ihre Reihenfolge ist nicht garantiert die der Eingabe
-        foreach (var surfaceContour in SurfaceContours)
-        {
-            surfaceContour.UpdateIndices(mapping);
-        }
-
-        Points.Clear();
-        Points.AddRange(uniquePoints);
-    }
 
     #endregion
 
@@ -529,21 +555,24 @@ public sealed partial class BuildingPartSolid
             int src = ring[^1].Vertex;
             var contourPoints = new BitSet();
             var contourEdges = new HashSet<OrientedEdge>(ring.Count);
-            var points = new List<Vector256<double>>(ring.Count);
+            // orderedPoints in Ring-Umlaufreihenfolge — CalculatePolygonArea benötigt
+            // die Polygonreihenfolge, nicht die (sortierte) BitSet-Reihenfolge
+            var orderedPoints = new List<Vector256<double>>(ring.Count);
             foreach (var (tgt, surfaceIndex) in ring)
             {
                 var edge = new OrientedEdge() { Source = tgt, Target = src };
                 contourEdges.Add(edge);
                 src = tgt;
-                if(contourPoints.Add(src))
-                    points.Add(pointSpan[src]);
+                if (contourPoints.Add(src))
+                    orderedPoints.Add(pointSpan[src]);
             }
-            var planePoints = CollectionsMarshal.AsSpan(points);
-            if (!IPlane.TryCreate(PlaneKind.General, Precision, planePoints, out var plane) || plane is null)
+
+            if (!IPlane.TryCreate(PlaneKind.General, Precision, pointSpan, contourPoints, out var plane) || plane is null)
             {
                 return false;
             }
-            var area = VectorExtensions.CalculatePolygonArea(planePoints, plane.Normal);
+
+            var area = VectorExtensions.CalculatePolygonArea(CollectionsMarshal.AsSpan(orderedPoints), plane.Normal);
             var newSurfaceId = NewSurfaceId();
             SurfaceGmlIds.Add(newSurfaceId);
             SurfaceTypes.Add(SurfaceType.Roof);
@@ -557,43 +586,6 @@ public sealed partial class BuildingPartSolid
         }
 
         return edges.Count == 0;
-
-        //// search vertices of free edges and add their incident edges
-        //var openVertices = new Dictionary<int, List<SortItem>>(VertexCount);
-        //foreach (var (edge, surfaceIdx) in edges)
-        //{
-        //    if (!openVertices.TryGetValue(edge.Source, out var list))
-        //    {
-        //        list = new List<SortItem>(2);
-        //        openVertices.Add(edge.Source, list);
-        //    }
-        //    list.Add(new SortItem(edge.Target, surfaceIdx, false));
-        //    if (!openVertices.TryGetValue(edge.Target, out list))
-        //    {
-        //        list = new List<SortItem>(2);
-        //        openVertices.Add(edge.Target, list);
-        //    }
-        //    list.Add(new SortItem(edge.Source, surfaceIdx, true));
-        //}
-
-        //return openVertices.Count == 0;
-
-        //// sort the incident (in/out) half-edges of each vertex in CCW order
-        //// and group collinear edges together (sorted by length)
-        //var openVerticesGrouped = new Dictionary<int, List<CollinearEdgeGroup>>(openVertices.Count);
-        //foreach (var (src, list) in openVertices)
-        //{
-        //    if (list.Count < 2)
-        //    {
-        //        return false;
-        //    }
-        //    var edgeGroups = ProcessAndGroupEdges(src, list);
-        //    openVerticesGrouped.Add(src, edgeGroups);
-        //}
-
-        //return true;
-
-
     }
 
     private struct SortItem(int tgt, int surfaceIdx, bool reverse)
@@ -661,146 +653,9 @@ public sealed partial class BuildingPartSolid
         }
     }
 
-    //private const double Epsilon = 1e-12; // Schützt vor ungenauen Determinanten bei fast identischen Winkeln
-
-    //private List<CollinearEdgeGroup> ProcessAndGroupEdges(int src, List<SortItem> list)
-    //{
-    //    if (list.Count == 0) return [];
-
-    //    // 1. Akkumulation der Normale via nativer SIMD-Befehle
-    //    var nrm = Vector256<double>.Zero;
-    //    foreach (var item in list)
-    //    {
-    //        var plane = SurfacePlanes[item.SurfaceIdx];
-    //        nrm = Vector256.FusedMultiplyAdd(plane.Normal, Vector256.Create(plane.Weight), nrm);
-    //    }
-
-    //    // 2. Basisvektoren der Ebene bestimmen
-    //    var srcP = Points[src];
-    //    nrm = nrm.Normalize();
-    //    nrm.CreateOrthonormalBasis(out var uAxis, out var vAxis);
-
-    //    // 3. Allokationsfreier Speicher aus dem Pool
-    //    Span<SortItem> sortedItems = CollectionsMarshal.AsSpan(list);
-
-    //    for (int i = 0; i < sortedItems.Length; i++)
-    //    {
-    //        ref var item = ref sortedItems[i];
-    //        var dir = Points[item.Target] - srcP;
-
-    //        // Reine SIMD-Projektion (Skalarprodukt)
-    //        double x = Vector256.Dot(dir, uAxis);
-    //        double y = Vector256.Dot(dir, vAxis);
-    //        item.Set(x, y);
-    //    }
-
-    //    // 4. Widerspruchsfreier Sortier-Comparer
-    //    sortedItems.Sort((a, b) =>
-    //    {
-    //        // Exakte Halbraum-Klassifizierung
-    //        bool aUp = a.XY[1] > 0 || (a.XY[1] == 0 && a.XY[0] >= 0);
-    //        bool bUp = b.XY[1] > 0 || (b.XY[1] == 0 && b.XY[0] >= 0);
-
-    //        if (aUp != bUp) return aUp ? -1 : 1;
-
-    //        // 2D-Determinante für relative CCW-Lage
-    //        double det = Vector128.Dot(a.N, b.XY);
-
-    //        if (det > Epsilon) return -1;
-    //        if (det < -Epsilon) return 1;
-
-    //        // Verhindert ein "Springen" naheliegender Punkte
-    //        if (Math.Abs(a.Length - b.Length) > Epsilon)
-    //        {
-    //            return a.Length.CompareTo(b.Length);
-    //        }
-
-    //        // Absolut konsistenter Fallback über die ID (Garantiert strenge schwache Ordnung)
-    //        return a.Target.CompareTo(b.Target);
-    //    });
-
-    //    // SCHRITT 2: Kollineare Kanten in Gruppen zusammenfassen
-    //    var groupedEdges = new List<CollinearEdgeGroup>(sortedItems.Length);
-    //    var pointsSpan = CollectionsMarshal.AsSpan(Points);
-    //    foreach (var item in sortedItems)
-    //    {
-    //        bool matched = false;
-
-    //        // Da wir im Uhrzeigersinn sortiert haben, müssen wir meistens nur 
-    //        // die letzte Gruppe prüfen. Zur absoluten Sicherheit prüfen wir die bestehenden Gruppen.
-    //        for (int i = groupedEdges.Count - 1; i >= 0; i--)
-    //        {
-    //            var group = groupedEdges[i];
-    //            if (group.AddCollinearItem(Precision, item, pointsSpan))
-    //            {
-    //                matched = true;
-    //                break;
-    //            }
-    //        }
-
-    //        if (!matched)
-    //        {
-    //            // Neue Richtungsgruppe aufmachen
-    //            var newGroup = new CollinearEdgeGroup(src, item, pointsSpan);
-    //            groupedEdges.Add(newGroup);
-    //        }
-    //    }
-
-    //    return groupedEdges;
-    //}
-
     #endregion
 
     #region Helpers
-
-    //private bool CleanUpUsedPoints(out Vector256<double> min, out Vector256<double> max, out int triangleCount)
-    //{
-    //    min = Vector256.Create(double.PositiveInfinity);
-    //    max = Vector256.Create(double.NegativeInfinity);
-    //    var usedPoints = new FastBitSet.Builder(Points.Count);
-    //    triangleCount = 0;
-    //    for (int i = 0; i < SurfaceErrors.Count; i++)
-    //    {
-    //        if (SurfaceErrors[i] != SurfaceError.None)
-    //        {
-    //            continue;
-    //        }
-    //        var surfacePatch = SurfacePatches[i];
-    //        if (surfacePatch.PointIndices.Length < 3)
-    //        {
-    //            SurfaceErrors[i] = SurfaceError.InvalidTopology;
-    //            continue;
-    //        }
-    //        triangleCount += surfacePatch.PointIndices.Length / 3;
-    //        foreach (var index in surfacePatch.PointIndices)
-    //        {
-    //            usedPoints.Add(index);
-    //        }
-    //    }
-    //    int[] mapping = new int[Points.Count];
-    //    int newIndex = 0;
-    //    for (int i = 0; i < Points.Count; i++)
-    //    {
-    //        if (usedPoints.Contains(i))
-    //        {
-    //            var p = Points[i];
-    //            min = Vector256.Min(min, p);
-    //            max = Vector256.Max(max, p);
-    //            mapping[i] = newIndex;
-    //            Points[newIndex++] = p;
-    //        }
-    //        else
-    //        {
-    //            mapping[i] = -1;
-    //        }
-    //    }
-    //    Points.RemoveRange(newIndex, Points.Count - newIndex);
-    //    foreach (var surfacePatch in SurfacePatches)
-    //    {
-    //        surfacePatch.RemapPointIndices(mapping);
-    //    }
-    //    return Points.Count > 5 && triangleCount > 7;
-    //}
 
     private bool MergeSurfaces()
     {
@@ -825,20 +680,10 @@ public sealed partial class BuildingPartSolid
                     continue;
                 }
 
-                // Vereinigte Punktmenge beider Contours: die globale Punktliste ist
-                // dedupliziert, gemeinsame Kantenpunkte zählen damit genau einmal
-                var unionIndices = new BitSet(VertexCount);
-                unionIndices.UnionWith(contourI.PointIndices);
-                unionIndices.UnionWith(contourJ.PointIndices);
-                var unionPoints = new Vector256<double>[unionIndices.Count];
+                // Index-basierter Merge: Kandidaten werden intern aus den
+                // PointIndices/OutlierIndices beider Planes aufgebaut.
                 var pointSpan = CollectionsMarshal.AsSpan(Points);
-                int write = 0;
-                foreach (int pi in unionIndices)
-                {
-                    unionPoints[write++] = pointSpan[pi];
-                }
-
-                if (!planeI.TryMerge(Precision, planeJ, unionPoints, out var mergedPlane)
+                if (!planeI.TryMerge(Precision, pointSpan, planeJ, out var mergedPlane)
                     || mergedPlane == null)
                 {
                     continue;
