@@ -266,10 +266,10 @@ public sealed partial class Triangulation
         int baseE = t * 3;
         int a = _triVerts[baseE], b = _triVerts[baseE + 1], c = _triVerts[baseE + 2];
 
-        if (IsGhost(c)) return DeterminantSign(_points[b], _points[a], p) < 0;
-        if (IsGhost(a)) return DeterminantSign(_points[c], _points[b], p) < 0;
-        if (IsGhost(b)) return DeterminantSign(_points[a], _points[c], p) < 0;
-
-        return p.MustFlipDelaunay(_points[a], _points[b], _points[c]);
+        return IsGhost(c)
+            ? DeterminantSign(_points[b], _points[a], p) < 0
+            : IsGhost(a)
+            ? DeterminantSign(_points[c], _points[b], p) < 0
+            : IsGhost(b) ? DeterminantSign(_points[a], _points[c], p) < 0 : p.MustFlipDelaunay(_points[a], _points[b], _points[c]);
     }
 }
