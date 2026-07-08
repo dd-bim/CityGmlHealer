@@ -1,6 +1,7 @@
 using CityGmlGeometry;
 
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 using static CityGmlGeometry.VectorExtensions;
@@ -13,7 +14,7 @@ namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 /// (<see cref="_triVerts"/>/<see cref="_triOpp"/>, 3 Einträge pro Dreieck), gerichtete Halbkanten
 /// werden nicht als eigene Objekte gehalten, sondern rein positionell als
 /// <c>edgeId = dreieck*3+ecke</c> adressiert. Der unbeschränkte Rand wird über "Ghost-Dreiecke"
-/// modelliert (ein virtueller Vertex <see cref="_ghostVertex"/> "im Unendlichen", ein Ghost-Dreieck
+/// modelliert (ein virtueller Vertex <see cref="GhostVertex"/> "im Unendlichen", ein Ghost-Dreieck
 /// pro Hüllkante) — das macht Punktlokalisierung, Kavitäts-Wachstum und Neuvermaschung in
 /// <c>Triangulation.Insert.cs</c> vollständig uniform (kein Sonderfall für Hüllerweiterung nötig).
 /// Deckt nur den Aufbau + schnittfreie Constraint-Einfügung (<c>Triangulation.Constrain.cs</c>) +
@@ -26,41 +27,64 @@ public sealed partial class Triangulation
     private static readonly int[] NextCorner = [1, 2, 0];
     private static readonly int[] PrevCorner = [2, 0, 1];
 
+    /// <summary>
+    /// Sentinel für den virtuellen Ghost-Vertex — bewusst von der Vertex-Anzahl entkoppelt (anders
+    /// als früher, wo er als letzter Array-Index geführt wurde), damit echte Vertices per
+    /// <see cref="AppendVertex"/> beliebig nachträglich angehängt werden können, ohne den Ghost
+    /// jemals umnummerieren zu müssen. Kein Eintrag in <see cref="_points"/> nötig: jeder Zugriffspfad
+    /// prüft <see cref="IsGhost"/>/<see cref="IsGhostTriangle"/> vorher oder überspringt den
+    /// Ghost-Vertex explizit über <see cref="SkipGhost"/>, <c>_points[GhostVertex]</c> wird nirgends
+    /// dereferenziert.
+    /// </summary>
+    private const int GhostVertex = -1;
+
     private readonly List<int> _triVerts;
     private readonly List<int> _triOpp;
     private readonly Stack<int> _freeTriangles;
     private readonly BitSet _deletedTriangles;
     private readonly BitSet _fixedEdges;
-    private readonly Vector128<long>[] _points;
-    private readonly int[] _vertexIncident;
-    private readonly int _ghostVertex;
+    private readonly List<Vector128<long>> _points;
+    private readonly List<int> _vertexIncident;
     private int _lastTriangle;
 
-    /// <summary>Anzahl echter (Nicht-Ghost-)Vertices.</summary>
-    public int VertexCount => _points.Length - 1;
+    /// <summary>Anzahl echter (Nicht-Ghost-)Vertices (inklusive nachträglich per <see cref="AppendVertex"/> eingefügter).</summary>
+    public int VertexCount => _points.Count;
 
     /// <summary>Anzahl belegter Dreiecks-Slots (inklusive gelöschter, wiederverwendbarer Slots).</summary>
     public int TriangleCount => _triVerts.Count / 3;
 
     /// <summary>Ganzzahl-Rasterkoordinaten aller echten Vertices, indiziert 0..VertexCount-1.</summary>
-    public ReadOnlySpan<Vector128<long>> Points => _points.AsSpan(0, VertexCount);
+    public ReadOnlySpan<Vector128<long>> Points => CollectionsMarshal.AsSpan(_points);
 
     private Triangulation(ReadOnlySpan<Vector128<long>> uniqueGridPoints)
     {
         int n = uniqueGridPoints.Length;
-        _ghostVertex = n;
-        _points = new Vector128<long>[n + 1];
-        uniqueGridPoints.CopyTo(_points);
-        _points[n] = default;
-
         int triCapacityGuess = Math.Max(8, (2 * n) + 4);
+        _points = new List<Vector128<long>>(triCapacityGuess);
+        _points.AddRange(uniqueGridPoints);
+
         _triVerts = new List<int>(triCapacityGuess * 3);
         _triOpp = new List<int>(triCapacityGuess * 3);
         _freeTriangles = new Stack<int>();
         _deletedTriangles = new BitSet();
         _fixedEdges = new BitSet();
-        _vertexIncident = new int[n];
+        _vertexIncident = new List<int>(triCapacityGuess);
+        _vertexIncident.AddRange(new int[n]);
         _lastTriangle = 0;
+    }
+
+    /// <summary>
+    /// Hängt einen neuen echten Vertex an (z. B. ein auf das Gitter gerundeter Constraint-
+    /// Schnittpunkt, siehe <see cref="TrySnapInsertOnEdge"/>) und liefert dessen neuen Index.
+    /// <see cref="_vertexIncident"/> wird vorläufig auf <c>-1</c> gesetzt; der Aufrufer muss ihn
+    /// nach dem eigentlichen Mesh-Umbau auf eine gültige inzidente Kante setzen.
+    /// </summary>
+    private int AppendVertex(Vector128<long> p)
+    {
+        int v = _points.Count;
+        _points.Add(p);
+        _vertexIncident.Add(-1);
+        return v;
     }
 
     /// <summary>
@@ -102,7 +126,7 @@ public sealed partial class Triangulation
     /// </summary>
     private void BuildInitialMesh(int v0, int v1, int v2)
     {
-        int g = _ghostVertex;
+        int g = GhostVertex;
         int t0 = NewTriangle(v0, v1, v2);
         int g0 = NewTriangle(v1, v0, g);
         int g1 = NewTriangle(v2, v1, g);
@@ -188,7 +212,7 @@ public sealed partial class Triangulation
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool IsGhost(int vertex) => vertex == _ghostVertex;
+    private bool IsGhost(int vertex) => vertex == GhostVertex;
 
     private bool IsGhostTriangle(int t)
     {
