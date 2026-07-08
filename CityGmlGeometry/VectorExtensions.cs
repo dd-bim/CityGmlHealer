@@ -160,7 +160,7 @@ public static class VectorExtensions
 
     /// <summary>Prüft komponentenweise, ob p innerhalb der Bounding-Box von p1 und p2 liegt (setzt Kollinearität mit p1-p2 voraus).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static bool IsPointOnSegment(Vector128<long> p1, Vector128<long> p2, Vector128<long> p)
+    public static bool IsPointOnSegment(Vector128<long> p1, Vector128<long> p2, Vector128<long> p)
     {
         Vector128<long> min = Vector128.Min(p1, p2);
         Vector128<long> max = Vector128.Max(p1, p2);

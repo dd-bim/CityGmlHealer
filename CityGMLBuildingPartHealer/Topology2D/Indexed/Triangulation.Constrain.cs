@@ -1,3 +1,5 @@
+using CityGmlGeometry;
+
 using System.Runtime.Intrinsics;
 
 using static CityGmlGeometry.VectorExtensions;
@@ -18,10 +20,21 @@ public sealed partial class Triangulation
     /// <paramref name="source"/> und <paramref name="target"/> per reinem Kantenflippen begehbar zu
     /// machen, ohne neue Vertices einzufügen. Schlägt das fehl (z. B. weil eine kreuzende Kante
     /// nicht flippbar ist, etwa weil sie selbst fixiert ist), muss der Aufrufer stattdessen auf den
-    /// DCEL-Fallback (<see cref="Partition.InsertConstraintSegment"/>) zurückfallen.
+    /// DCEL-Fallback (<see cref="Partition.InsertConstraintSegment"/>) zurückfallen — oder, für den
+    /// häufigeren Fall eines echten Kantenschnitts, <see cref="TryConstrainSegmentSnapped"/> nutzen.
     /// </summary>
-    public bool TryConstrainSegment(int source, int target)
+    public bool TryConstrainSegment(int source, int target) => TryConstrainSegmentCore(source, target, out _);
+
+    /// <summary>
+    /// Kern von <see cref="TryConstrainSegment"/>, zusätzlich mit Angabe der konkreten blockierenden
+    /// fixierten Kante (<paramref name="blockingFixedEdge"/>, <c>-1</c> wenn keine gefunden wurde),
+    /// falls der Grund des Scheiterns ein echter, unflippbarer Kantenschnitt war. Ermöglicht
+    /// <see cref="TryConstrainSegmentSnapped"/>, gezielt genau dort per Snap-Rounding einen neuen
+    /// Vertex einzufügen, ohne die Walk-Logik ein zweites Mal zu implementieren.
+    /// </summary>
+    private bool TryConstrainSegmentCore(int source, int target, out int blockingFixedEdge)
     {
+        blockingFixedEdge = -1;
         if (source == target) return true;
 
         var src = _points[source];
@@ -29,11 +42,14 @@ public sealed partial class Triangulation
 
         _transversalEdges.Clear();
 
-        if (!GetTransversalsAndConstrainCollinear(src, tgt, source, target, out bool skippedConstraint))
+        if (!GetTransversalsAndConstrainCollinear(src, tgt, source, target, out bool skippedConstraint, out blockingFixedEdge))
             return false;
 
         if (_transversalEdges.Count > 0 && !TryClearSegmentPath(src, tgt))
+        {
+            blockingFixedEdge = -1;
             return false;
+        }
 
         bool done = !skippedConstraint;
         foreach (var (va, vb) in _transversalEdges)
@@ -52,6 +68,7 @@ public sealed partial class Triangulation
 
         EnforceDelaunay();
 
+        if (done) blockingFixedEdge = -1;
         return done;
     }
 
@@ -61,13 +78,17 @@ public sealed partial class Triangulation
     /// kollinear liegenden Kanten direkt (markiert sie sofort als Constraint), und sammelt für den
     /// restlichen Weg alle das Zielsegment kreuzenden Kanten als Vertex-Paare in
     /// <see cref="_transversalEdges"/> zur späteren Flip-Bereinigung durch
-    /// <see cref="TryClearSegmentPath"/>.
+    /// <see cref="TryClearSegmentPath"/>. Merkt sich in <paramref name="blockingFixedEdge"/> die
+    /// erste angetroffene, bereits fixierte Kante, die den direkten Weg blockiert (für
+    /// <see cref="TryConstrainSegmentSnapped"/>) — nur die erste, da diese für einen iterativen
+    /// Snap-Rounding-Versuch genügt.
     /// </summary>
     private bool GetTransversalsAndConstrainCollinear(
         Vector128<long> src, Vector128<long> tgt,
-        int source, int target, out bool skippedConstraint)
+        int source, int target, out bool skippedConstraint, out int blockingFixedEdge)
     {
         skippedConstraint = false;
+        blockingFixedEdge = -1;
         int guard = (TriangleCount * 2) + 16;
         bool onVertex = true;
         int currRight = -1;
@@ -105,9 +126,15 @@ public sealed partial class Triangulation
                 return _transversalEdges.Count > 0;
 
             if (!(IsFixedEdge(exitSide) || IsFixedEdge(entrySide)))
+            {
                 _transversalEdges.Add((Origin(entrySide), Dest(entrySide)));
+            }
             else
+            {
                 skippedConstraint = true;
+                if (blockingFixedEdge < 0)
+                    blockingFixedEdge = IsFixedEdge(exitSide) ? exitSide : entrySide;
+            }
 
             onVertex = false;
             currRight = NextEdge(entrySide);
@@ -346,5 +373,237 @@ public sealed partial class Triangulation
             _delaunayQueued.Remove(e);
             FlipSide(e, delaunay: true, out _);
         }
+    }
+
+    /// <summary>
+    /// Snap-Rounding-Variante von <see cref="TryConstrainSegment"/>: löst — anders als diese — auch
+    /// den Fall, dass die einzufügende Kante eine bereits fixierte Kante wirklich kreuzt (echter
+    /// Kantenschnitt), indem der Schnittpunkt aufs Integer-Gitter gerundet und als echter neuer
+    /// Vertex eingefügt wird (<see cref="TrySnapInsertOnEdge"/>), statt wie
+    /// <see cref="Partition.InsertConstraintSegment"/> exakte <see cref="Fraction"/>-Zwischenpunkte
+    /// zu halten. Läuft iterativ von <paramref name="source"/> Richtung <paramref name="target"/>,
+    /// materialisiert bei jedem Blocker einen neuen Punkt und macht von dort weiter — jeder
+    /// Fortschrittsschritt läuft wieder durch <see cref="TryConstrainSegmentCore"/>, sodass ein durch
+    /// Rundung entstandenes Folgeproblem automatisch von der nächsten Iteration mit erkannt wird,
+    /// ohne eine eigene Simplizitäts-/Monotonie-Prüfung am Ende. Schlägt irgendein Guard fehl
+    /// (Schnittpunkt liegt nach Rundung nicht mehr auf der blockierenden Kante, oder der
+    /// Fortschritts-Guard läuft ab), liefert diese Methode <c>false</c> — der Aufrufer
+    /// (<see cref="SurfaceCheck"/>) fällt dann wie gehabt für die gesamte Surface auf den
+    /// bestehenden <see cref="Partition"/>-Pfad zurück.
+    /// </summary>
+    public bool TryConstrainSegmentSnapped(int source, int target)
+    {
+        int guard = (TriangleCount * 2) + 16;
+
+        while (source != target)
+        {
+            if (guard-- <= 0)
+            {
+#if DEBUG
+                Diagnostics.GuardExhausted++;
+#endif
+                return false;
+            }
+
+            if (TryConstrainSegmentCore(source, target, out int blockingFixedEdge))
+                return true;
+
+            if (blockingFixedEdge < 0)
+                return false; // anderer Fehlschlag (kein Schnittpunkt-Fall) -> regulärer Fallback
+
+#if DEBUG
+            Diagnostics.BlockingEdgeFound++;
+#endif
+            if (!TrySnapInsertOnEdge(blockingFixedEdge, source, target, out int p))
+            {
+#if DEBUG
+                Diagnostics.SnapGuardFailed++;
+#endif
+                return false; // Guard getroffen -> regulärer Fallback
+            }
+
+            if (!TryConstrainSegmentCore(source, p, out _))
+            {
+#if DEBUG
+                Diagnostics.PostSnapHopFailed++;
+#endif
+                return false; // sollte nach dem Split trivial gelingen; falls nicht: Fallback
+            }
+
+#if DEBUG
+            Diagnostics.SnapSucceeded++;
+#endif
+            source = p;
+        }
+
+        return true;
+    }
+
+#if DEBUG
+    /// <summary>Temporäre Batch-Diagnose zur Messung, wie oft Snap-Rounding tatsächlich greift.</summary>
+    public static class Diagnostics
+    {
+        public static int BlockingEdgeFound;
+        public static int SnapSucceeded;
+        public static int SnapGuardFailed;
+        public static int PostSnapHopFailed;
+        public static int GuardExhausted;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation.TryConstrainSegmentSnapped Diagnostics ===");
+            Console.WriteLine($"  Blockierende fixierte Kante gefunden (Schnittpunkt-Fall): {BlockingEdgeFound}");
+            Console.WriteLine($"  Snap erfolgreich (Vertex eingefügt): {SnapSucceeded}");
+            Console.WriteLine($"  Snap-Guard getroffen (Fallback auf Partition): {SnapGuardFailed}");
+            Console.WriteLine($"  Folge-Hop nach Snap fehlgeschlagen (Fallback): {PostSnapHopFailed}");
+            Console.WriteLine($"  Fortschritts-Guard erschöpft (Fallback): {GuardExhausted}");
+        }
+    }
+#endif
+
+    /// <summary>
+    /// Berechnet den exakten Schnittpunkt von <paramref name="source"/>→<paramref name="target"/>
+    /// mit der blockierenden fixierten Kante <paramref name="blockingEdge"/>
+    /// (<see cref="VectorExtensions.Intersect"/>, exakte rationale Position), rundet ihn aufs
+    /// Integer-Gitter (<see cref="Fraction.PointAt"/> liefert den exakten interpolierten Punkt
+    /// direkt im Gitterraum, keine Rückrechnung über <c>min</c>/<c>scaleToInteger</c> nötig) und
+    /// fügt ihn — nach bestandenen Guards — per <see cref="SplitFixedEdgeAt"/> als echten Vertex
+    /// ein. Guard 1 (Kollision mit einem vorhandenen Endpunkt) behebt gezielt dieselbe Bug-Klasse
+    /// wie der dokumentierte, unbehobene Bug in <see cref="Partition.InsertConstraintSegment"/>
+    /// (dort fehlt genau dieser Guard, was dort zu einer Endlosschleife führen kann).
+    /// </summary>
+    private bool TrySnapInsertOnEdge(int blockingEdge, int source, int target, out int newVertex)
+    {
+        newVertex = -1;
+
+        var src = _points[source];
+        var tgt = _points[target];
+        int edgeOriginV = Origin(blockingEdge);
+        int edgeDestV = Dest(blockingEdge);
+        var edgeSrc = _points[edgeOriginV];
+        var edgeTgt = _points[edgeDestV];
+
+        if (!Intersect(src, tgt, edgeSrc, edgeTgt, out _, out Fraction posOnEdge))
+            return false;
+
+        Vector128<double> exactPoint = posOnEdge.PointAt(edgeSrc, edgeTgt);
+        Vector128<long> snapped = Vector128.ConvertToInt64(Vector128.Round(exactPoint));
+
+        // Guard 1: Kollision mit einem der beiden Endpunkte der blockierenden Kante -> auf den
+        // vorhandenen Vertex einrasten statt einen (geometrisch identischen) neuen anzulegen.
+        if (snapped == edgeSrc) { newVertex = edgeOriginV; return true; }
+        if (snapped == edgeTgt) { newVertex = edgeDestV; return true; }
+
+        // Guard 2: der gerundete Punkt muss weiterhin exakt auf der blockierenden Kante liegen
+        // (kollinear und echt zwischen ihren Endpunkten) -- sonst würde der Split eine entartete
+        // oder falsch orientierte Geometrie erzeugen.
+        if (DeterminantSign(edgeSrc, edgeTgt, snapped) != 0) return false;
+        if (!IsPointOnSegment(edgeSrc, edgeTgt, snapped)) return false;
+
+        newVertex = AppendVertex(snapped);
+        SplitFixedEdgeAt(blockingEdge, newVertex);
+        return true;
+    }
+
+    /// <summary>
+    /// Spaltet die fixierte Kante <paramref name="edge"/> (a→b, mit Nachbardreiecken (a,b,c) und
+    /// (b,a,d)) am neuen Vertex <paramref name="v"/> in a→v/v→b auf — Array-Äquivalent zu
+    /// <see cref="Partition.SplitHalfedge"/>. Vereinfacht gegenüber diesem: der Aufrufer
+    /// (<see cref="TryConstrainSegmentSnapped"/> über <see cref="GetTransversalsAndConstrainCollinear"/>)
+    /// garantiert bereits, dass beide Nachbardreiecke echte (Nicht-Ghost-)Dreiecke sind (der Walk
+    /// bricht vor Erreichen einer Hüllkante ab) — der Sonderfall „Nachbarseite ist die
+    /// Exterior-Face" aus dem DCEL-Original entfällt deshalb. Twin- und Fixed-Bit-Übernahme der
+    /// vier äußeren Randkanten folgt demselben Muster wie <see cref="FlipSide"/>.
+    /// </summary>
+    private void SplitFixedEdgeAt(int edge, int v)
+    {
+        int e = IsFixedEdge(edge) ? edge : Twin(edge);
+        int twinE = Twin(e);
+
+        int t1 = TriangleOf(e);
+        int t2 = TriangleOf(twinE);
+
+        int eBC = NextEdge(e);
+        int eCA = PrevEdge(e);
+        int eAD = NextEdge(twinE);
+        int eDB = PrevEdge(twinE);
+
+        int a = Origin(e), b = Dest(e);
+        int c = Dest(eBC);
+        int d = Dest(eAD);
+
+        int twinBC = Twin(eBC);
+        int twinCA = Twin(eCA);
+        int twinAD = Twin(eAD);
+        int twinDB = Twin(eDB);
+        bool fixedBC = IsFixedEdge(eBC);
+        bool fixedCA = IsFixedEdge(eCA);
+        bool fixedAD = IsFixedEdge(eAD);
+        bool fixedDB = IsFixedEdge(eDB);
+        bool fixedForward = IsFixedEdge(e);      // a->b
+        bool fixedBackward = IsFixedEdge(twinE); // b->a
+
+        int t3 = NewTriangle(v, b, c);
+        int t4 = NewTriangle(v, a, d);
+
+        int t1Base = t1 * 3;
+        int t2Base = t2 * 3;
+        int t3Base = t3 * 3;
+        int t4Base = t4 * 3;
+
+        _triVerts[t1Base + 0] = a; _triVerts[t1Base + 1] = v; _triVerts[t1Base + 2] = c;
+        _triVerts[t2Base + 0] = b; _triVerts[t2Base + 1] = v; _triVerts[t2Base + 2] = d;
+        // t3 = (v,b,c) und t4 = (v,a,d) sind bereits durch NewTriangle korrekt gesetzt.
+
+        int newAV = t1Base + 0; // a -> v
+        int newVC = t1Base + 1; // v -> c
+        int newCA = t1Base + 2; // c -> a
+
+        int newBV = t2Base + 0; // b -> v
+        int newVD = t2Base + 1; // v -> d
+        int newDB = t2Base + 2; // d -> b
+
+        int newVB = t3Base + 0; // v -> b
+        int newBC = t3Base + 1; // b -> c
+        int newCV = t3Base + 2; // c -> v
+
+        int newVA = t4Base + 0; // v -> a
+        int newAD = t4Base + 1; // a -> d
+        int newDV = t4Base + 2; // d -> v
+
+        SetTwin(newCA, twinCA);
+        SetTwin(newBC, twinBC);
+        SetTwin(newAD, twinAD);
+        SetTwin(newDB, twinDB);
+        SetTwin(newVC, newCV);
+        SetTwin(newAV, newVA);
+        SetTwin(newVB, newBV);
+        SetTwin(newVD, newDV);
+
+        SetFixedBit(newCA, fixedCA);
+        SetFixedBit(newBC, fixedBC);
+        SetFixedBit(newAD, fixedAD);
+        SetFixedBit(newDB, fixedDB);
+        SetFixedBit(newVC, false);
+        SetFixedBit(newCV, false);
+        SetFixedBit(newVD, false);
+        SetFixedBit(newDV, false);
+        SetFixedBit(newAV, fixedForward);
+        SetFixedBit(newVB, fixedForward);
+        SetFixedBit(newBV, fixedBackward);
+        SetFixedBit(newVA, fixedBackward);
+
+        _vertexIncident[a] = newAV;
+        _vertexIncident[v] = newVC;
+        _vertexIncident[b] = newBC;
+        _vertexIncident[c] = newCA;
+        _vertexIncident[d] = newDB;
+
+        EnqueueDelaunayCheck(newCA);
+        EnqueueDelaunayCheck(newBC);
+        EnqueueDelaunayCheck(newAD);
+        EnqueueDelaunayCheck(newDB);
+
+        EnforceDelaunay();
     }
 }

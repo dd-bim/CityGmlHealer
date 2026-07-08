@@ -92,10 +92,12 @@ public static class SurfaceCheck
     /// <summary>
     /// Schneller Vorpfad zu <see cref="TryInner"/>: baut die unconstrained Delaunay-Triangulation
     /// der Eingabepunkte array-basiert auf (<see cref="Triangulation.TryCreate"/>), fügt alle
-    /// Randkanten rein flip-basiert ein (<see cref="Triangulation.TryConstrainSegment"/>, ohne neue
-    /// Schnittpunkt-Vertices) und liest bei Erfolg die Randkontur direkt aus den Arrays
-    /// (<see cref="Triangulation.TryGetBoundaryContour"/>). Bricht irgendein Schritt ab — ein
-    /// Constraint braucht einen echten Kantenschnitt, der Ringexport findet kollineare Randpunkte
+    /// Randkanten ein (<see cref="Triangulation.TryConstrainSegmentSnapped"/> — primär flip-basiert,
+    /// bei einem echten Kantenschnitt mit bereits fixierten Kanten per Snap-Rounding: Schnittpunkt
+    /// aufs Integer-Gitter runden und als echten Vertex einfügen, statt wie der DCEL-Fallback
+    /// exakte <see cref="Fraction"/>-Zwischenpunkte zu halten) und liest bei Erfolg die Randkontur
+    /// direkt aus den Arrays (<see cref="Triangulation.TryGetBoundaryContour"/>). Bricht irgendein
+    /// Schritt ab — ein Guard im Snap-Rounding trippt, der Ringexport findet kollineare Randpunkte
     /// oder keine eindeutige Komponente — liefert diese Methode <c>false</c>, ohne einen
     /// Teilzustand zurückzugeben; der Aufrufer verwirft ihn vollständig und fällt auf den
     /// bestehenden <see cref="Partition"/>-Pfad (<see cref="TryInner"/>) zurück. Nur für den
@@ -123,18 +125,27 @@ public static class SurfaceCheck
         if (!Partition.DeduplicateAndSortFirstFace(inputPoints, min, scaleToInteger, deduplicationTolerance,
                 out var uniqueGridPoints, out var mapping))
         {
+#if DEBUG
+            FastPathDiagnostics.DedupFail++;
+#endif
             return false;
         }
 
         if (!Triangulation.TryCreate(uniqueGridPoints, out var triangulation) || triangulation is null)
         {
+#if DEBUG
+            FastPathDiagnostics.CreateFail++;
+#endif
             return false;
         }
 
         foreach (var edge in inputBoundaryEdges)
         {
-            if (!triangulation.TryConstrainSegment(mapping[edge.Source], mapping[edge.Target]))
+            if (!triangulation.TryConstrainSegmentSnapped(mapping[edge.Source], mapping[edge.Target]))
             {
+#if DEBUG
+                FastPathDiagnostics.ConstrainFail++;
+#endif
                 return false;
             }
         }
@@ -143,6 +154,9 @@ public static class SurfaceCheck
                 out var usedVertices, out var boundaryEdges, out double area)
             || usedVertices.Count < 3 || boundaryEdges.Length < 3)
         {
+#if DEBUG
+            FastPathDiagnostics.ContourFail++;
+#endif
             return false;
         }
 
@@ -150,8 +164,33 @@ public static class SurfaceCheck
             usedVertices, boundaryEdges, out newPoints, out var contourPointIndices, out var contourEdges);
 
         outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
+#if DEBUG
+        FastPathDiagnostics.Success++;
+#endif
         return true;
     }
+
+#if DEBUG
+    /// <summary>Temporäre Batch-Diagnose: an welcher Stelle TryFastPath auf Partition zurückfällt.</summary>
+    public static class FastPathDiagnostics
+    {
+        public static int DedupFail;
+        public static int CreateFail;
+        public static int ConstrainFail;
+        public static int ContourFail;
+        public static int Success;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== SurfaceCheck.TryFastPath Diagnostics ===");
+            Console.WriteLine($"  Erfolg: {Success}");
+            Console.WriteLine($"  Fallback bei Dedup: {DedupFail}");
+            Console.WriteLine($"  Fallback bei Triangulation.TryCreate (initialer unconstrained Aufbau): {CreateFail}");
+            Console.WriteLine($"  Fallback bei TryConstrainSegmentSnapped: {ConstrainFail}");
+            Console.WriteLine($"  Fallback bei TryGetBoundaryContour: {ContourFail}");
+        }
+    }
+#endif
 
     /// <summary>
     /// Array-Variante von <see cref="MapSubVerticesToGlobal"/>: bildet Vertexindizes der
