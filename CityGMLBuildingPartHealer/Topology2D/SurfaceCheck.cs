@@ -1,4 +1,5 @@
 ﻿using CityGMLBuildingPartHealer.Topology2D.Core;
+using CityGMLBuildingPartHealer.Topology2D.Indexed;
 
 using CityGmlElements.Errors;
 
@@ -57,6 +58,17 @@ public static class SurfaceCheck
             goto Failure;
         }
 
+        // Schneller Vorpfad (array-basierte Triangulation, siehe Indexed/Triangulation*.cs): deckt
+        // den schnittfreien Normalfall ab. Scheitert er irgendwo (echter Kantenschnitt nötig,
+        // kollineare Randpunkte, mehrdeutige Komponenten), bleibt der bestehende, unveränderte
+        // Partition-Pfad unten der alleinige Fallback — kein Versuch, einen Teilzustand zu retten.
+        if (TryFastPath(precision, surfacePlane, allPoints3d, min, scaleToInteger, scaleToDouble,
+                deduplicationTolerance, inputPoints, inputBoundaryEdges, out newPoints, out outputBoundary))
+        {
+            surfaceErrors = SurfaceError.None;
+            return true;
+        }
+
         if (!TryInner(surfaceId, 5, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
          min, max, inputPoints, inputBoundaryEdges, out var subVertices,
          out OrientedEdge[] boundaryEdges, out var usedSubVertices, out surfaceErrors, out double area))
@@ -75,6 +87,135 @@ public static class SurfaceCheck
         newPoints = [];
         outputBoundary = null;
         return false;
+    }
+
+    /// <summary>
+    /// Schneller Vorpfad zu <see cref="TryInner"/>: baut die unconstrained Delaunay-Triangulation
+    /// der Eingabepunkte array-basiert auf (<see cref="Triangulation.TryCreate"/>), fügt alle
+    /// Randkanten rein flip-basiert ein (<see cref="Triangulation.TryConstrainSegment"/>, ohne neue
+    /// Schnittpunkt-Vertices) und liest bei Erfolg die Randkontur direkt aus den Arrays
+    /// (<see cref="Triangulation.TryGetBoundaryContour"/>). Bricht irgendein Schritt ab — ein
+    /// Constraint braucht einen echten Kantenschnitt, der Ringexport findet kollineare Randpunkte
+    /// oder keine eindeutige Komponente — liefert diese Methode <c>false</c>, ohne einen
+    /// Teilzustand zurückzugeben; der Aufrufer verwirft ihn vollständig und fällt auf den
+    /// bestehenden <see cref="Partition"/>-Pfad (<see cref="TryInner"/>) zurück. Nur für den
+    /// Nicht-Union-Fall (<see cref="TryCreatePolygonPatch"/>) gedacht: <see cref="TryMergePolygonEdges"/>
+    /// verlangt für <c>dounion=true</c> eine strengere Eindeutigkeits-Prüfung (keine gemischten
+    /// Winding-Number-Vorzeichen), die <see cref="Triangulation.TryGetBoundaryContour"/> nicht
+    /// nachbildet.
+    /// </summary>
+    private static bool TryFastPath(
+        in Precision precision,
+        IPlane surfacePlane,
+        ReadOnlySpan<Vector256<double>> allPoints3d,
+        Vector128<double> min,
+        Vector128<double> scaleToInteger,
+        Vector128<double> scaleToDouble,
+        double deduplicationTolerance,
+        ReadOnlySpan<Vector128<double>> inputPoints,
+        ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
+        out Vector256<double>[] newPoints,
+        out SurfaceContour? outputBoundary)
+    {
+        newPoints = [];
+        outputBoundary = null;
+
+        if (!Partition.DeduplicateAndSortFirstFace(inputPoints, min, scaleToInteger, deduplicationTolerance,
+                out var uniqueGridPoints, out var mapping))
+        {
+            return false;
+        }
+
+        if (!Triangulation.TryCreate(uniqueGridPoints, out var triangulation) || triangulation is null)
+        {
+            return false;
+        }
+
+        foreach (var edge in inputBoundaryEdges)
+        {
+            if (!triangulation.TryConstrainSegment(mapping[edge.Source], mapping[edge.Target]))
+            {
+                return false;
+            }
+        }
+
+        if (!triangulation.TryGetBoundaryContour(precision, min, scaleToDouble,
+                out var usedVertices, out var boundaryEdges, out double area)
+            || usedVertices.Count < 3 || boundaryEdges.Length < 3)
+        {
+            return false;
+        }
+
+        MapVertexIndicesToGlobal(precision, surfacePlane, allPoints3d, triangulation.Points, min, scaleToDouble,
+            usedVertices, boundaryEdges, out newPoints, out var contourPointIndices, out var contourEdges);
+
+        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
+        return true;
+    }
+
+    /// <summary>
+    /// Array-Variante von <see cref="MapSubVerticesToGlobal"/>: bildet Vertexindizes der
+    /// Index-<see cref="Triangulation"/> (statt <see cref="SubVertex"/>) auf globale Punktindizes
+    /// ab, mit derselben "nächster Punkt in Toleranz sonst neu"-Logik.
+    /// </summary>
+    private static void MapVertexIndicesToGlobal(
+        in Precision precision,
+        IPlane surfacePlane,
+        ReadOnlySpan<Vector256<double>> allPoints3d,
+        ReadOnlySpan<Vector128<long>> gridPoints,
+        Vector128<double> min,
+        Vector128<double> scaleToDouble,
+        BitSet usedVertices,
+        ReadOnlySpan<OrientedEdge> boundaryEdges,
+        out Vector256<double>[] newPoints,
+        out BitSet contourPointIndices,
+        out HashSet<OrientedEdge> contourEdges)
+    {
+        var vertexMap = new int[gridPoints.Length];
+        var newPointsList = new List<Vector256<double>>();
+        contourPointIndices = new BitSet();
+        var claimed = new BitSet(allPoints3d.Length);
+        int offset = allPoints3d.Length;
+        double thresholdSq = precision.PointThresholdSquared;
+
+        foreach (int vi in usedVertices)
+        {
+            var point3d = surfacePlane.ProjectToGlobal(gridPoints[vi].ToGlobalDouble(min, scaleToDouble));
+
+            int pointIndex = -1;
+            double bestSq = thresholdSq;
+            for (int idx = 0; idx < allPoints3d.Length; idx++)
+            {
+                var diff = point3d - allPoints3d[idx];
+                double distSq = Vector256.Dot(diff, diff);
+                if (distSq <= bestSq && !claimed.Contains(idx))
+                {
+                    bestSq = distSq;
+                    pointIndex = idx;
+                }
+            }
+
+            if (pointIndex < 0)
+            {
+                pointIndex = offset + newPointsList.Count;
+                newPointsList.Add(point3d);
+            }
+            else
+            {
+                claimed.Set(pointIndex);
+            }
+
+            vertexMap[vi] = pointIndex;
+            contourPointIndices.Add(pointIndex);
+        }
+
+        contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
+        foreach (var edge in boundaryEdges)
+        {
+            contourEdges.Add(new OrientedEdge(vertexMap[edge.Source], vertexMap[edge.Target]));
+        }
+
+        newPoints = [.. newPointsList];
     }
 
     /// <summary>
