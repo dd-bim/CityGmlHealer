@@ -363,3 +363,4 @@ MigrationBackup/
 FodyWeavers.xsd
 *.svg
 /citygml2sqlite/publish.zip
+/doc/doc.zip
