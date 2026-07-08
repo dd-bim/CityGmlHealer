@@ -197,6 +197,9 @@ internal class Program
                 {
                     Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
                 }
+#if DEBUG
+                BuildingPartSolid.Diagnostics.PrintSummary();
+#endif
             }
             catch (Exception ex)
             {
