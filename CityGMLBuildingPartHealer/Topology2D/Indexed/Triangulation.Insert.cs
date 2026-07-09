@@ -22,7 +22,7 @@ public sealed partial class Triangulation
     /// als Fächer von <paramref name="v"/> zu jeder Randkante neu. Da <see cref="InCircle"/> für
     /// Ghost-Dreiecke uniform mitspielt, deckt derselbe Code automatisch auch die Hüllerweiterung ab
     /// (neue Ghost-Dreiecke entstehen dabei implizit als normale Fächer-Dreiecke mit dem
-    /// Ghost-Vertex als dritter Ecke) — kein Sonderfall wie in <see cref="Partition.InsertPoint"/>
+    /// Ghost-Vertex als dritter Ecke) — kein Sonderfall wie in <c>Partition.InsertPoint</c>
     /// nötig. Vorbedingung: es existieren noch keine fixierten Kanten (Aufbau-Phase, vor jeder
     /// Constraint-Einfügung), daher ist keine Rücksicht auf <see cref="_fixedEdges"/> nötig.
     /// </summary>

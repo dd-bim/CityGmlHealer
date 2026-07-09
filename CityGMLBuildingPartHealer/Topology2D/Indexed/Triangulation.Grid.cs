@@ -1,19 +1,22 @@
-﻿using CityGmlGeometry;
-
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 using static CityGmlGeometry.VectorExtensions;
 
-namespace CityGMLBuildingPartHealer.Topology2D;
+namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 
-
-public sealed partial class Partition
+public sealed partial class Triangulation
 {
-
-    /// <summary>Obergrenze <see cref="MaxCoordinate"/> als Gleitkomma-Vektor, für Vergleiche gegen die skalierte Ausdehnung.</summary>
-    public static readonly Vector128<double> MaxGridLimit = Vector128.Create((double)(Partition.MaxCoordinate));
+    /// <summary>
+    /// Maximal darstellbare Ganzzahl-Koordinate im Raster. Bewusst knapp unter
+    /// <see cref="int.MaxValue"/>: die exakten Orientierungs-/Schnitttests rechnen überlauffrei in
+    /// <c>long</c>/<c>Int128</c> bei Koordinaten in <c>[0, MaxCoordinate]</c> mit einer Marge —
+    /// <b>den Wertebereich nicht ohne Prüfung dieser Rechnung vergrößern</b>.
+    /// <see cref="TryDetermineGridScale"/> erzwingt diese Grenze aktiv, unabhängig von der
+    /// tatsächlichen räumlichen Ausdehnung der Eingabegeometrie.
+    /// </summary>
+    public const int MaxCoordinate = int.MaxValue - 1;
 
     /// <summary>
     /// Bestimmt den Skalierungsfaktor vom globalen Gleitkomma-Koordinatenraum auf das
@@ -44,11 +47,11 @@ public sealed partial class Partition
         // 3. Prüfen, ob die größte Ausdehnung mit dieser Skalierung das Int32-Limit sprengt
         double maxExtent = Math.Max(sizeX, sizeY);
 
-        if (maxExtent * targetScale > (int.MaxValue - 1))
+        if (maxExtent * targetScale > MaxCoordinate)
         {
-            // Die Geometrie ist zu groß für den Wunsch-Faktor! 
+            // Die Geometrie ist zu groß für den Wunsch-Faktor!
             // Wir versuchen dynamisch den maximal erlaubten Faktor für dieses Polygon zu berechnen:
-            targetScale = (int.MaxValue - 1) / maxExtent;
+            targetScale = MaxCoordinate / maxExtent;
 
             // Sicherheitsprüfung: Ist dieser Notfall-Faktor immer noch feiner oder gleich der Toleranz?
             // Wenn das Raster gröber als die Toleranz werden müsste, versagt das System.
@@ -65,18 +68,17 @@ public sealed partial class Partition
         scaleToInteger = Vector128.Create(targetScale);
         scaleToDouble = Vector128.Create(1.0 / targetScale);
 
-        // Die Toleranz umgerechnet in Gittereinheiten für deine "DeduplicateAndAverageAndSortFirstFace"-Methode
+        // Die Toleranz umgerechnet in Gittereinheiten für DeduplicateAndSortFirstFace
         deduplicationTolerance = tolerance * targetScale;
 
         return true;
     }
 
-
     /// <summary>
     /// Dedupliziert Rasterpunkte per Union-Find (jeder Cluster behält seinen ersten
     /// Originalpunkt, keine Mittelung) und bringt anschließend die ersten drei eindeutigen Punkte
     /// in eine deterministische, garantiert CCW-orientierte und nicht-kollineare Reihenfolge —
-    /// die Grundlage für das Startdreieck der Triangulation in <c>TryCreate</c>.
+    /// die Grundlage für das Startdreieck der Triangulation in <see cref="TryCreate"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     internal static bool DeduplicateAndSortFirstFace(
@@ -96,7 +98,7 @@ public sealed partial class Partition
         }
 
         // 1. Alle Punkte mithilfe der vorbereiteten Werte in das feine Integer-Gitter konvertieren
-        // Nutzt deine optimierte ToIntegerGrid-Logik parallel im Register
+        // Nutzt die optimierte ToIntegerGrid-Logik parallel im Register
         var gridPoints = new Vector128<long>[vertexCount];
         for (int i = 0; i < vertexCount; i++)
         {
@@ -153,7 +155,7 @@ public sealed partial class Partition
                     rootToNext[root] = uniqueCount++;
                 }
 
-                mapping[i] = rootToNext[root]; // Mapping für dein Dreiecksnetz
+                mapping[i] = rootToNext[root]; // Mapping für das Dreiecksnetz
             }
         }
         finally
@@ -257,6 +259,4 @@ public sealed partial class Partition
             }
         }
     }
-
-
 }

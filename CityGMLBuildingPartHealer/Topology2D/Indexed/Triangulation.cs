@@ -10,7 +10,7 @@ namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 
 /// <summary>
 /// Schlanke, array-basierte Delaunay-Triangulation als schnelle Vorstufe zur DCEL-basierten
-/// <see cref="Partition"/>: Dreiecke liegen als flache <c>int</c>-Arrays vor
+/// <c>Partition</c>: Dreiecke liegen als flache <c>int</c>-Arrays vor
 /// (<see cref="_triVerts"/>/<see cref="_triOpp"/>, 3 Einträge pro Dreieck), gerichtete Halbkanten
 /// werden nicht als eigene Objekte gehalten, sondern rein positionell als
 /// <c>edgeId = dreieck*3+ecke</c> adressiert. Der unbeschränkte Rand wird über "Ghost-Dreiecke"
@@ -20,7 +20,7 @@ namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 /// Deckt nur den Aufbau + schnittfreie Constraint-Einfügung (<c>Triangulation.Constrain.cs</c>) +
 /// Face-Klassifizierung/Ringexport (<c>Triangulation.Faces.cs</c>) ab; bei echtem Kantenschnitt oder
 /// kollinearen Randpunkten fällt der Aufrufer (<see cref="SurfaceCheck"/>) auf die bestehende,
-/// unveränderte <see cref="Partition"/> zurück.
+/// unveränderte <c>Partition</c> zurück.
 /// </summary>
 public sealed partial class Triangulation
 {
@@ -89,9 +89,9 @@ public sealed partial class Triangulation
 
     /// <summary>
     /// Baut die unconstrained Delaunay-Triangulation der bereits deduplizierten, CCW-sortierten
-    /// Rasterpunkte auf (analog <see cref="Partition.TryCreate(ReadOnlySpan{Vector128{double}}, Vector128{double}, Vector128{double}, Vector128{double}, Vector128{double}, double, out Partition?, out int[])"/>,
+    /// Rasterpunkte auf (analog <c>Partition.TryCreate</c>,
     /// nur ohne den vorgelagerten Dedup-Schritt — der bleibt beim Aufrufer, siehe
-    /// <see cref="Partition.DeduplicateAndSortFirstFace"/>). <paramref name="uniqueGridPoints"/> muss
+    /// <c>Partition.DeduplicateAndSortFirstFace</c>). <paramref name="uniqueGridPoints"/> muss
     /// mindestens 3, garantiert nicht-kollineare, CCW-orientierte Punkte enthalten (Index 0,1,2 bilden
     /// das Startdreieck).
     /// </summary>
@@ -101,7 +101,7 @@ public sealed partial class Triangulation
     /// die Folge. Die beiden in der Praxis dominanten Auslöser (Punkt exakt auf einer inneren Kante
     /// bzw. exakt auf einer Hüllkante) behandelt <see cref="InsertPoint"/> inzwischen selbst per
     /// Kanten-Split bzw. Ghost-Aufnahme; übrig bleiben exotische Restfälle. Der Aufrufer
-    /// (<see cref="SurfaceCheck"/>) fällt dann auf den bestehenden <see cref="Partition"/>-Pfad
+    /// (<see cref="SurfaceCheck"/>) fällt dann auf den bestehenden <c>Partition</c>-Pfad
     /// zurück.
     /// </returns>
     public static bool TryCreate(ReadOnlySpan<Vector128<long>> uniqueGridPoints, out Triangulation? triangulation)
@@ -240,7 +240,7 @@ public sealed partial class Triangulation
     /// Twin (anders als z. B. <see cref="MarkFixed"/>-Aufrufer vielleicht vermuten würden): die
     /// Winding-Number-Klassifizierung (<see cref="ClassifyFaces"/>) braucht genau diese gerichtete
     /// Asymmetrie (welche der beiden Richtungen fixiert ist, kodiert die Randlauf-Richtung des
-    /// Eingabepolygons), analog zu <see cref="Partition.HalfEdge.IsFixed"/> im DCEL-Original, wo
+    /// Eingabepolygons), analog zu <c>Partition.HalfEdge.IsFixed</c> im DCEL-Original, wo
     /// ebenfalls nur eine der beiden <c>HalfEdge</c>-Richtungen gesetzt wird. Prüfungen, ob eine
     /// Kante überhaupt (in irgendeiner Richtung) constrained ist, müssen deshalb explizit
     /// <c>IsFixedEdge(e) || IsFixedEdge(Twin(e))</c> prüfen (siehe <see cref="FlipSide"/>).

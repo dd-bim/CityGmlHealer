@@ -24,16 +24,16 @@ public sealed partial class Triangulation
     /// <summary>
     /// Versucht, aus der aktuellen (bereits vollständig, schnittfrei constrained) Triangulation die
     /// bereinigte Randkontur zu lesen: Winding-Number-Klassifizierung (<see cref="ClassifyFaces"/>,
-    /// Array-Portierung von <see cref="Partition.ClassifyFaces"/>), gefolgt vom Ringexport der
-    /// ausgewählten Komponente (Array-Portierung von <see cref="Partition.GetComponentRings"/>,
+    /// Array-Portierung von <c>Partition.ClassifyFaces</c>), gefolgt vom Ringexport der
+    /// ausgewählten Komponente (Array-Portierung von <c>Partition.GetComponentRings</c>,
     /// ohne dessen Kollinear-Bereinigung/Rebuild-Schleife). Liefert <c>false</c>, sobald irgendeine
     /// Bedingung nicht dem einfachen Normalfall entspricht — der Aufrufer fällt dann auf den
-    /// bestehenden <see cref="Partition"/>-Pfad zurück, statt hier eine eigene Bereinigungslogik zu
+    /// bestehenden <c>Partition</c>-Pfad zurück, statt hier eine eigene Bereinigungslogik zu
     /// duplizieren:
     /// <list type="bullet">
     /// <item>keine oder mehr als eine zusammenhängende Komponente mit Winding-Number ≠ 0,</item>
     /// <item>bei <paramref name="requireUniformWinding"/> (Union-Fall, siehe
-    /// <see cref="Partition.GetPolygonFaces"/> mit <c>doUnion=true</c>): gemischte
+    /// <c>Partition.GetPolygonFaces</c> mit <c>doUnion=true</c>): gemischte
     /// Winding-Number-Vorzeichen,</item>
     /// <item>ein geometrisch kollinearer Punkt entlang eines Rings (statt ihn stillschweigend zu
     /// entfernen und neu aufzubauen),</item>
@@ -243,14 +243,14 @@ public sealed partial class Triangulation
 #endif
 
     /// <summary>
-    /// Array-Äquivalent zu <see cref="Partition.GetPolygonFaces"/> für den einfachen Normalfall
+    /// Array-Äquivalent zu <c>Partition.GetPolygonFaces</c> für den einfachen Normalfall
     /// (finale Export-Triangulierung, siehe <see cref="SurfaceCheck.GetTriangles"/>): klassifiziert
     /// die Dreiecke per Winding-Number (<see cref="ClassifyFaces"/>) und liefert die Vertex-Tripel
     /// (CCW, Triangulation-Vertexindizes) aller Dreiecke mit Winding-Number ≠ 0. Liefert
     /// <c>false</c>, wenn keine solchen Dreiecke existieren oder sie mehr als eine zusammenhängende
     /// Komponente bilden — die Nebenkomponenten-Toleranzlogik des DCEL-Originals
-    /// (<see cref="Partition.AreaRatioTolerance"/>) wird bewusst nicht nachgebildet; solche Fälle
-    /// übernimmt der <see cref="Partition"/>-Fallback des Aufrufers.
+    /// (<c>Partition.AreaRatioTolerance</c>) wird bewusst nicht nachgebildet; solche Fälle
+    /// übernimmt der <c>Partition</c>-Fallback des Aufrufers.
     /// </summary>
     public bool TryGetInteriorTriangles(out int[] triangles)
     {
@@ -330,9 +330,9 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.ClassifyFaces"/>: flutet levelweise von ALLEN
+    /// Array-Portierung von <c>Partition.ClassifyFaces</c>: flutet levelweise von ALLEN
     /// Ghost-Dreiecken aus (Winding-Number 0 — sie übernehmen gemeinsam die Rolle der einzelnen
-    /// <see cref="Partition.Exterior"/>-Face, da der unbeschränkte Rand hier über mehrere
+    /// <c>Partition.Exterior</c>-Face, da der unbeschränkte Rand hier über mehrere
     /// Ghost-Dreiecke statt eine einzelne Face modelliert ist), wobei jede überquerte fixierte Kante
     /// die Winding-Number je nach Richtung um ±1 ändert.
     /// </summary>

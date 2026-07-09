@@ -15,12 +15,12 @@ public sealed partial class Triangulation
     private readonly HashSet<int> _delaunayQueued = new(16);
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.TryConstraintSegment"/> (dort
+    /// Array-Portierung von <c>Partition.TryConstraintSegment</c> (dort
     /// <c>Partition.Triangulation.cs:397-440</c>): versucht, eine direkte Kante zwischen
     /// <paramref name="source"/> und <paramref name="target"/> per reinem Kantenflippen begehbar zu
     /// machen, ohne neue Vertices einzufügen. Schlägt das fehl (z. B. weil eine kreuzende Kante
     /// nicht flippbar ist, etwa weil sie selbst fixiert ist), muss der Aufrufer stattdessen auf den
-    /// DCEL-Fallback (<see cref="Partition.InsertConstraintSegment"/>) zurückfallen — oder, für den
+    /// DCEL-Fallback (<c>Partition.InsertConstraintSegment</c>) zurückfallen — oder, für den
     /// häufigeren Fall eines echten Kantenschnitts, <see cref="TryConstrainSegmentSnapped"/> nutzen.
     /// </summary>
     public bool TryConstrainSegment(int source, int target) => TryConstrainSegmentCore(source, target, out _);
@@ -73,7 +73,7 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.GetTransversalsAndConstrainCollinear"/>: läuft von
+    /// Array-Portierung von <c>Partition.GetTransversalsAndConstrainCollinear</c>: läuft von
     /// <paramref name="source"/> in Richtung <paramref name="target"/>, folgt dabei bereits
     /// kollinear liegenden Kanten direkt (markiert sie sofort als Constraint), und sammelt für den
     /// restlichen Weg alle das Zielsegment kreuzenden Kanten als Vertex-Paare in
@@ -148,7 +148,7 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.RightIncident(Vertex, Vector128{long}, Vector128{long}, out HalfEdge)"/>:
+    /// Array-Portierung von <c>Partition.RightIncident</c>:
     /// findet die im Uhrzeigersinn am weitesten rechts liegende, von <paramref name="vertex"/>
     /// ausgehende Kante relativ zur Richtung src→tgt (oder eine kollineare Kante in derselben
     /// Richtung). Kanten, die auf den Ghost-Vertex zeigen, werden bei der Stern-Rotation
@@ -197,7 +197,7 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.TryClearSegmentPath"/>: versucht iterativ, alle von
+    /// Array-Portierung von <c>Partition.TryClearSegmentPath</c>: versucht iterativ, alle von
     /// <see cref="GetTransversalsAndConstrainCollinear"/> gesammelten kreuzenden Kanten wegzuflippen,
     /// bis keine mehr das Zielsegment kreuzt. Referenziert Kanten über Vertex-Paare statt über rohe
     /// Kanten-Ids: ein Flip verschiebt die 4 Randkanten des betroffenen Vierecks ggf. auf andere
@@ -262,7 +262,7 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.FlipSide"/>: flippt die Kante <paramref name="edge"/>
+    /// Array-Portierung von <c>Partition.FlipSide</c>: flippt die Kante <paramref name="edge"/>
     /// (a→b, mit Nachbardreiecken (a,b,c) und (b,a,d)) zur neuen Diagonale (d,c), falls zulässig.
     /// Beide beteiligten Dreiecks-Slots werden komplett neu beschrieben (nicht nur rotiert), daher
     /// müssen die vier Rand-Kanten des Vierecks (b→c, c→a, a→d, d→b) — deren Twin- UND Fixed-Status
@@ -362,7 +362,7 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Array-Portierung von <see cref="Partition.EnforceDelaunay"/>: arbeitet die von
+    /// Array-Portierung von <c>Partition.EnforceDelaunay</c>: arbeitet die von
     /// <see cref="FlipSide"/> befüllte Warteschlange ab, bis lokal wieder überall die
     /// Delaunay-Bedingung gilt (außerhalb fixierter Kanten).
     /// </summary>
@@ -380,7 +380,7 @@ public sealed partial class Triangulation
     /// den Fall, dass die einzufügende Kante eine bereits fixierte Kante wirklich kreuzt (echter
     /// Kantenschnitt), indem der Schnittpunkt aufs Integer-Gitter gerundet und als echter neuer
     /// Vertex eingefügt wird (<see cref="TrySnapInsertOnEdge"/>), statt wie
-    /// <see cref="Partition.InsertConstraintSegment"/> exakte <see cref="Fraction"/>-Zwischenpunkte
+    /// <c>Partition.InsertConstraintSegment</c> exakte <see cref="Fraction"/>-Zwischenpunkte
     /// zu halten. Läuft iterativ von <paramref name="source"/> Richtung <paramref name="target"/>,
     /// materialisiert bei jedem Blocker einen neuen Punkt und macht von dort weiter — jeder
     /// Fortschrittsschritt läuft wieder durch <see cref="TryConstrainSegmentCore"/>, sodass ein durch
@@ -389,7 +389,7 @@ public sealed partial class Triangulation
     /// (Schnittpunkt liegt nach Rundung nicht mehr auf der blockierenden Kante, oder der
     /// Fortschritts-Guard läuft ab), liefert diese Methode <c>false</c> — der Aufrufer
     /// (<see cref="SurfaceCheck"/>) fällt dann wie gehabt für die gesamte Surface auf den
-    /// bestehenden <see cref="Partition"/>-Pfad zurück.
+    /// bestehenden <c>Partition</c>-Pfad zurück.
     /// </summary>
     public bool TryConstrainSegmentSnapped(int source, int target)
     {
@@ -454,9 +454,9 @@ public sealed partial class Triangulation
             Console.WriteLine("=== Triangulation.TryConstrainSegmentSnapped Diagnostics ===");
             Console.WriteLine($"  Blockierende fixierte Kante gefunden (Schnittpunkt-Fall): {BlockingEdgeFound}");
             Console.WriteLine($"  Snap erfolgreich (Vertex eingefügt): {SnapSucceeded}");
-            Console.WriteLine($"  Snap-Guard getroffen (Fallback auf Partition): {SnapGuardFailed}");
-            Console.WriteLine($"  Folge-Hop nach Snap fehlgeschlagen (Fallback): {PostSnapHopFailed}");
-            Console.WriteLine($"  Fortschritts-Guard erschöpft (Fallback): {GuardExhausted}");
+            Console.WriteLine($"  Snap-Guard getroffen (Abbruch): {SnapGuardFailed}");
+            Console.WriteLine($"  Folge-Hop nach Snap fehlgeschlagen (Abbruch): {PostSnapHopFailed}");
+            Console.WriteLine($"  Fortschritts-Guard erschöpft (Abbruch): {GuardExhausted}");
         }
     }
 #endif
@@ -469,7 +469,7 @@ public sealed partial class Triangulation
     /// direkt im Gitterraum, keine Rückrechnung über <c>min</c>/<c>scaleToInteger</c> nötig) und
     /// fügt ihn — nach bestandenen Guards — per <see cref="SplitFixedEdgeAt"/> als echten Vertex
     /// ein. Guard 1 (Kollision mit einem vorhandenen Endpunkt) behebt gezielt dieselbe Bug-Klasse
-    /// wie der dokumentierte, unbehobene Bug in <see cref="Partition.InsertConstraintSegment"/>
+    /// wie der dokumentierte, unbehobene Bug in <c>Partition.InsertConstraintSegment</c>
     /// (dort fehlt genau dieser Guard, was dort zu einer Endlosschleife führen kann).
     /// </summary>
     private bool TrySnapInsertOnEdge(int blockingEdge, int source, int target, out int newVertex)
@@ -522,7 +522,7 @@ public sealed partial class Triangulation
     /// <summary>
     /// Spaltet die Kante <paramref name="e"/> (a→b, mit Nachbardreiecken (a,b,c) und (b,a,d)) am
     /// neuen Vertex <paramref name="v"/> in a→v/v→b auf — Array-Äquivalent zu
-    /// <see cref="Partition.SplitHalfedge"/>. Vereinfacht gegenüber diesem: beide Aufrufer
+    /// <c>Partition.SplitHalfedge</c>. Vereinfacht gegenüber diesem: beide Aufrufer
     /// (<see cref="SplitFixedEdgeAt"/> über <see cref="GetTransversalsAndConstrainCollinear"/>,
     /// <see cref="InsertPoint"/> über <see cref="Locate"/>) garantieren bereits, dass beide
     /// Nachbardreiecke echte (Nicht-Ghost-)Dreiecke sind — der Sonderfall „Nachbarseite ist die

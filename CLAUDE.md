@@ -28,7 +28,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
 1. **CityGmlGeometry** — geometrische Grundbausteine, keine Abhängigkeiten.
    - `Precision`: zentrales Toleranz-/Rundungsobjekt (decimals, point-/plane-threshold), wird durch die gesamte Pipeline gereicht.
    - `Plane/`: `IPlane` mit den Implementierungen `GeneralPlane`, `HorizontalPlane`, `VerticalPlane` (Ebenen-Fitting je Flächenart).
-   - `Fraction`: exakte rationale Arithmetik für robuste Schnittpunktberechnung; `BitSet`, `Dictionary128`, `VectorExtensions` als Hilfsstrukturen.
+   - `Fraction`: exakte rationale Arithmetik für robuste Schnittpunktberechnung (Snap-Rounding); `BitSet`, `VectorExtensions` als Hilfsstrukturen.
    - Nutzt `unsafe` und hat Overflow-Checks (`CheckForOverflowUnderflow`) in Debug **und** Release aktiviert.
 
 2. **CityGmlElements** — CityGML-Domänenmodell und I/O.
@@ -40,7 +40,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
 
 3. **CityGMLBuildingPartHealer** — der eigentliche Heilungsalgorithmus.
    - `BuildingPartSolid` (partial class über `BuildingPartSolid.cs`, `.Surface.cs`, `.Export.cs`): statische Pipeline `TryHeal(...)` — baut aus einem `BuildingPart` ein Solid, klassifiziert/fittet Ebenen pro Fläche, projiziert in 2D, repariert die Topologie und liefert bei Erfolg ein neues, geheiltes `BuildingPart` über den `out`-Parameter zurück (bei Misserfolg das Original). Geheilte/neue Surfaces enthalten die volle Geometrie; unverändert übernommene alte Surfaces werden komplett durchgereicht, veränderte/entfernte nur mit `SurfaceError` und leeren Daten. Die SQLite-Persistenz übernimmt ausschließlich `WriteSqlite` in CityGmlElements (Aufruf in `Program.cs`).
-   - `Topology2D/`: 2D-Topologie-Kern auf Halbkanten-Basis (DCEL). `Partition` (partial class: `.Helper`, `.Reconstruction`, `.Topology`, `.Triangulation`, `.Visualization`) verwaltet `Vertex`/`SubVertex`, `HalfEdge`/`SubHalfEdge`, `Face`. Koordinaten werden auf ein Integer-Raster skaliert (`TryDetermineGridScale`); Schnittpunkte auf Kanten werden als `Fraction`-Positionen (SubVertices/SubHalfEdges) exakt gehalten. `SurfaceCheck.TryCreatePolygonPatch` ist der Einstieg pro Fläche: Bereinigung, Ringrekonstruktion (Winding Numbers), constrained Triangulation.
+   - `Topology2D/Indexed/`: 2D-Topologie-Kern als index-basierte constrained Delaunay-Triangulation. `Triangulation` (partial class: `.Grid`, `.Insert`, `.Constrain`, `.Faces`) arbeitet auf flachen `int`-Arrays mit Ghost-Dreiecken für den unbeschränkten Rand; Koordinaten werden auf ein Integer-Raster skaliert (`TryDetermineGridScale`, `Vector128<long>`), echte Kantenschnitte per Snap-Rounding (exakter `Fraction`-Schnittpunkt, aufs Raster gerundet, als echter Vertex eingefügt) gelöst. `SurfaceCheck` ist das Bindeglied pro Fläche: `TryCreatePolygonPatch` (Contour-Rekonstruktion, Winding Numbers), `GetTriangles` (Export-Vermaschung), `TryMergePolygonEdges` (koplanarer Union-Merge mit strengerer Eindeutigkeitsprüfung). Die frühere DCEL-`Partition` (SubVertex/SubHalfEdge/`Fraction`-Positionen auf Kanten) wurde vollständig durch die Index-Triangulation ersetzt.
 
 4. **citygml2sqlite** — CLI (`Program.cs`): Argument-Parsing, Datei-Schleife, Fortschrittsausgabe, Erfolgs-/Fehlerstatistik.
 
@@ -48,10 +48,10 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
 
 Der Code ist bewusst auf Performance getrimmt — beim Bearbeiten diesen Stil beibehalten:
 - 3D-Punkte sind `Vector256<double>` (x, y, z, w=0), 2D-Punkte `Vector128<double>`; SIMD-Intrinsics statt eigener Vektorklassen. Punkte werden relativ zu einem `Anchor` (Bounding-Box-Mitte) gespeichert.
-- Vorab dimensionierte Listen/Arrays, wiederverwendete Cache-Collections als Felder (`_halfEdgeQueueCache` usw.), `stackalloc`, `ArrayPool`, `Span`/`ReadOnlySpan` in Signaturen.
+- Vorab dimensionierte Listen/Arrays, wiederverwendete Cache-Collections als Felder (`_cavityQueue` usw.), `stackalloc`, `ArrayPool`, `Span`/`ReadOnlySpan` in Signaturen.
 - Fehlerbehandlung über `bool Try...(..., out ...)`-Muster plus Fehler-Flags, nicht über Exceptions.
 
 ## Debug-Ausgaben
 
 - Im DEBUG-Build löscht `Program.Main` beim Start alle `*.obj`/`*.svg` neben der EXE.
-- `BuildingPartSolid.WriteObj(...)` schreibt Wavefront-OBJ-Dateien, `Partition.WriteSvg(...)` SVG-Visualisierungen der 2D-Topologie. Viele Aufrufe sind über `#if false` / auskommentierte Zeilen deaktiviert und dienen als gezielt aktivierbare Debug-Hilfen bei Geometrieproblemen.
+- `BuildingPartSolid.WriteObj(...)` schreibt Wavefront-OBJ-Dateien. Manche Aufrufe sind über `#if false` / auskommentierte Zeilen deaktiviert und dienen als gezielt aktivierbare Debug-Hilfen bei Geometrieproblemen. Im DEBUG-Build sammeln mehrere `Diagnostics`-Klassen (`SurfaceCheck.FastPathDiagnostics` usw.) Batch-Zähler, die `Program.Main` am Ende ausgibt.
