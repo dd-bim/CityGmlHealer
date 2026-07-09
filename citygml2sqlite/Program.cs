@@ -25,7 +25,7 @@ internal class Program
     {
         try
         {
-            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var buildingFunctions))
+            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var pinchEdgeThreshold, out var buildingFunctions))
             {
                 PrintUsage();
                 return;
@@ -55,7 +55,7 @@ internal class Program
             int failed = 0;
             int filesFailed = 0;
 
-            var precision = new Precision(decimals, pointThreshold, planeThreshold);
+            var precision = new Precision(decimals, pointThreshold, planeThreshold, pinchEdgeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
 
             if (!WriteSqlite.WriteToSqlite(dbPath, out var connection))
@@ -237,12 +237,14 @@ internal class Program
         out int decimals,
         out double pointThreshold,
         out double planeThreshold,
+        out double? pinchEdgeThreshold,
         out string[] buildingFunctions)
     {
         gmlFolderPath = string.Empty;
         decimals = 3;
         pointThreshold = 0.001;
         planeThreshold = 0.001;
+        pinchEdgeThreshold = null;
         buildingFunctions = [];
 
         if (args.Length < 1)
@@ -268,6 +270,11 @@ internal class Program
                 if (!double.TryParse(arg.AsSpan(18), CultureInfo.InvariantCulture, out planeThreshold))
                     planeThreshold = 0.001;
             }
+            else if (arg.StartsWith("--pinch-edge-threshold=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (double.TryParse(arg.AsSpan(24), CultureInfo.InvariantCulture, out double parsedPinchThreshold))
+                    pinchEdgeThreshold = parsedPinchThreshold;
+            }
             else if (arg.StartsWith("--functions=", StringComparison.OrdinalIgnoreCase))
             {
                 var functionsStr = arg[12..];
@@ -289,6 +296,7 @@ internal class Program
         Console.WriteLine("  --decimals=<n>              Decimal places for precision (default: 3)");
         Console.WriteLine("  --point-threshold=<n>       Point threshold (default: 0.001)");
         Console.WriteLine("  --plane-threshold=<n>       Plane threshold (default: 0.001)");
+        Console.WriteLine("  --pinch-edge-threshold=<n>  Kanten-Pinch-Kollaps-Schwelle (default: point-threshold * 4)");
         Console.WriteLine("  --functions=<func1,func2>   Optional building function filter (comma-separated). If omitted, all buildings are processed.");
         Console.WriteLine();
         Console.WriteLine("Example:");

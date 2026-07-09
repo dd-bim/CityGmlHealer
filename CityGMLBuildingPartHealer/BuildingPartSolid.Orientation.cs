@@ -87,6 +87,12 @@ public sealed partial class BuildingPartSolid
         // dennoch bei >2 Ownern, greift unten exakt der bisherige Fehlerpfad.
         TryResolveRedundantSyntheticEdges(participants);
 
+        // Kurze Non-Manifold-Kanten (>2 Owner, kein koplanares Paar, Länge < PinchEdgeThreshold)
+        // kollabieren: typisch Digitalisierungsrauschen an einer Gebäudeecke (derselbe physische
+        // Eckpunkt zweimal mit wenigen Zentimetern Abstand erfasst), keine echte First-/Grat-Situation.
+        // Rein additiv/opportunistisch, gleiches Sicherheitsnetz-Prinzip wie oben.
+        TryCollapseShortPinchEdges(participants);
+
         if (!TryBuildAdjacency(participants, out var adjacency, out int conflictA, out int conflictB))
         {
 #if DEBUG
@@ -296,6 +302,12 @@ public sealed partial class BuildingPartSolid
         public static int PairFlipConflicts;
         public static int NonManifoldEdgeMergeCandidate;
         public static int NonManifoldEdgePinch;
+        public static int EdgePinchLenBucket0;
+        public static int EdgePinchLenBucket1;
+        public static int EdgePinchLenBucket2;
+        public static int EdgePinchLenBucket3;
+        public static int EdgePinchLenBucket4;
+        public static int EdgePinchLenBucket5;
         public static int NonManifoldVertexPinch;
         public static int VertexPinchResolved;
         public static int VertexPinchUnresolved;
@@ -311,6 +323,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
             Console.WriteLine($"  Erfolgreich über Ring-Verarbeitung: {SuccessViaRings}");
             Console.WriteLine($"  Non-Manifold-Klassifikation: Kante-Merge-Kandidat={NonManifoldEdgeMergeCandidate}, Kante-Pinch={NonManifoldEdgePinch}, Vertex-Pinch={NonManifoldVertexPinch}");
+            Console.WriteLine($"  Kante-Pinch Längenverteilung: <5cm={EdgePinchLenBucket0}, 5-10cm={EdgePinchLenBucket1}, 10-20cm={EdgePinchLenBucket2}, 20-50cm={EdgePinchLenBucket3}, 50cm-1m={EdgePinchLenBucket4}, >1m={EdgePinchLenBucket5}");
             Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
         }
     }
@@ -344,7 +357,7 @@ public sealed partial class BuildingPartSolid
             }
         }
 
-        foreach (var owners in edgeOwners.Values)
+        foreach (var (key, owners) in edgeOwners)
         {
             if (owners.Count <= 2)
                 continue;
@@ -366,7 +379,19 @@ public sealed partial class BuildingPartSolid
             if (coplanarPairFound)
                 Diagnostics.NonManifoldEdgeMergeCandidate++;
             else
+            {
                 Diagnostics.NonManifoldEdgePinch++;
+                var p1 = Points[key.Item1] + Anchor;
+                var p2 = Points[key.Item2] + Anchor;
+                var d = p2 - p1;
+                double len = Math.Sqrt(d.GetElement(0) * d.GetElement(0) + d.GetElement(1) * d.GetElement(1) + d.GetElement(2) * d.GetElement(2));
+                if (len < 0.05) Diagnostics.EdgePinchLenBucket0++;
+                else if (len < 0.10) Diagnostics.EdgePinchLenBucket1++;
+                else if (len < 0.20) Diagnostics.EdgePinchLenBucket2++;
+                else if (len < 0.50) Diagnostics.EdgePinchLenBucket3++;
+                else if (len < 1.00) Diagnostics.EdgePinchLenBucket4++;
+                else Diagnostics.EdgePinchLenBucket5++;
+            }
         }
     }
 
@@ -647,6 +672,87 @@ public sealed partial class BuildingPartSolid
                 continue;
 
             minorityContour.TryRevertSyntheticPoint(syntheticEndpoint);
+        }
+    }
+
+    /// <summary>
+    /// Kollabiert kurze Non-Manifold-Kanten (>2 Owner, KEIN koplanares Owner-Paar — echter
+    /// Kante-Pinch, nicht die Zuständigkeit von <see cref="TryResolveRedundantSyntheticEdges"/> —
+    /// mit Länge unter <see cref="Precision.PinchEdgeThreshold"/>) auf einen einzigen, kanonischen
+    /// Endpunkt. Typischer Fall: dieselbe physische Gebäudeecke wurde in den Quelldaten zweimal mit
+    /// wenigen Zentimetern Abstand digitalisiert, wodurch zwei rechtwinklige Wände und eine
+    /// Dach-/Bodenfläche sich eine winzige Kante statt eines gemeinsamen Punktes teilen — keine echte
+    /// First-/Grat-Situation (die bleibt, > <see cref="Precision.PinchEdgeThreshold"/>, unangetastet
+    /// und fällt weiterhin dem bestehenden <see cref="TryBuildAdjacency"/>-Fehlerpfad zu). Nach dem
+    /// Kollaps hat der kanonische Punkt alle beteiligten Flächen als Nachbarn — ein gewöhnlicher
+    /// Mehrflächen-Eckpunkt, den <see cref="TryRecalculateVertex"/> bereits korrekt verarbeitet.
+    /// Sicherheitsnetz: erst bei ALLEN Ownern prüfen, ob <see cref="SurfaceContour.TryRemovePoint"/>
+    /// dort strukturell möglich ist (Grad-2-Vorbedingung), bevor irgendeine Mutation committet wird
+    /// — scheitert es für auch nur einen Owner, bleibt die Kante komplett unangetastet.
+    /// </summary>
+    private void TryCollapseShortPinchEdges(BitSet participants)
+    {
+        var edgeOwners = new Dictionary<(int, int), List<int>>();
+        foreach (int s in participants)
+        {
+            foreach (var edge in SurfaceContours[s].Edges)
+            {
+                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                if (!edgeOwners.TryGetValue(key, out var owners))
+                {
+                    owners = new List<int>(2);
+                    edgeOwners[key] = owners;
+                }
+                if (!owners.Contains(s))
+                    owners.Add(s);
+            }
+        }
+
+        var pointSpan = CollectionsMarshal.AsSpan(Points);
+        foreach (var ((a, b), owners) in edgeOwners)
+        {
+            if (owners.Count <= 2)
+                continue;
+
+            bool coplanarPairFound = false;
+            for (int i = 0; i < owners.Count && !coplanarPairFound; i++)
+            {
+                var planeA = SurfacePlanes[owners[i]];
+                for (int j = i + 1; j < owners.Count; j++)
+                {
+                    if (planeA.DiHedralAngleCosTo(SurfacePlanes[owners[j]]) >= 0.7071)
+                    {
+                        coplanarPairFound = true;
+                        break;
+                    }
+                }
+            }
+            if (coplanarPairFound)
+                continue;
+
+            var d = pointSpan[b] - pointSpan[a];
+            double lengthSquared = d.GetElement(0) * d.GetElement(0) + d.GetElement(1) * d.GetElement(1) + d.GetElement(2) * d.GetElement(2);
+            if (lengthSquared >= Precision.PinchEdgeThreshold * Precision.PinchEdgeThreshold)
+                continue;
+
+            // a < b (Schlüssel-Normalisierung oben) — a als kanonischen Punkt behalten, b entfernen.
+            // Erst bei ALLEN Ownern die Machbarkeit prüfen, bevor irgendeine Mutation committet wird.
+            bool allRemovable = true;
+            foreach (int s in owners)
+            {
+                if (!SurfaceContours[s].CanRemovePoint(b))
+                {
+                    allRemovable = false;
+                    break;
+                }
+            }
+            if (!allRemovable)
+                continue;
+
+            foreach (int s in owners)
+            {
+                SurfaceContours[s].TryRemovePoint(b);
+            }
         }
     }
 

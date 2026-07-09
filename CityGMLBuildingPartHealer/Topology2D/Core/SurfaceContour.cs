@@ -169,29 +169,70 @@ public sealed class SurfaceContour
         if (!SyntheticPointOrigins.ContainsKey(pointIndex))
             return false;
 
-        OrientedEdge? incoming = null, outgoing = null;
+        if (!TryRemovePointCore(pointIndex))
+            return false;
+
+        SyntheticPointOrigins.Remove(pointIndex);
+        return true;
+    }
+
+    /// <summary>
+    /// Entfernt einen beliebigen Grad-2-Punkt aus der Kontur (verschmilzt seine beiden anliegenden
+    /// Kanten zu einer) — anders als <see cref="TryRevertSyntheticPoint"/> unabhängig davon, ob der
+    /// Punkt synthetisch eingefügt wurde. Für <c>TryCollapseShortPinchEdges</c>
+    /// (<c>BuildingPartSolid.Orientation.cs</c>): kollabiert eine kurze Non-Manifold-Kante (typisch
+    /// Digitalisierungsrauschen an einer Gebäudeecke) auf einen einzigen, kanonischen Punkt. Liefert
+    /// <c>false</c>, wenn der Punkt nicht genau einen eingehenden und einen ausgehenden Kantenpartner
+    /// hat — dann bleibt die Kontur unangetastet.
+    /// </summary>
+    public bool TryRemovePoint(int pointIndex) => TryRemovePointCore(pointIndex);
+
+    /// <summary>
+    /// Prüft ohne Mutation, ob <see cref="TryRemovePoint"/> für diesen Punkt gelingen würde (genau
+    /// ein eingehender und ein ausgehender Kantenpartner). Für Aufrufer, die erst bei ALLEN
+    /// beteiligten Konturen die Machbarkeit sicherstellen müssen, bevor irgendeine Mutation
+    /// committet wird (z. B. <c>TryCollapseShortPinchEdges</c>).
+    /// </summary>
+    public bool CanRemovePoint(int pointIndex) => TryFindIncidentEdges(pointIndex, out _, out _);
+
+    private bool TryRemovePointCore(int pointIndex)
+    {
+        if (!TryFindIncidentEdges(pointIndex, out var incoming, out var outgoing))
+            return false;
+
+        Edges.Remove(incoming);
+        Edges.Remove(outgoing);
+        Edges.Add(new OrientedEdge(incoming.Source, outgoing.Target));
+        PointIndices.Remove(pointIndex);
+        return true;
+    }
+
+    /// <summary>
+    /// Sucht die (genau) eine eingehende und eine ausgehende Kante an <paramref name="pointIndex"/>.
+    /// Liefert <c>false</c> bei Grad ≠ 2 (mehr als eine eingehende/ausgehende Kante oder keine) —
+    /// der Punkt ist dann kein einfacher Randpunkt (z. B. eine Verzweigung), sicher zu entfernen.
+    /// </summary>
+    private bool TryFindIncidentEdges(int pointIndex, out OrientedEdge incoming, out OrientedEdge outgoing)
+    {
+        incoming = default;
+        outgoing = default;
+        bool hasIncoming = false, hasOutgoing = false;
         foreach (var edge in Edges)
         {
             if (edge.Target == pointIndex)
             {
-                if (incoming.HasValue) return false;
+                if (hasIncoming) return false;
                 incoming = edge;
+                hasIncoming = true;
             }
             if (edge.Source == pointIndex)
             {
-                if (outgoing.HasValue) return false;
+                if (hasOutgoing) return false;
                 outgoing = edge;
+                hasOutgoing = true;
             }
         }
-        if (!incoming.HasValue || !outgoing.HasValue)
-            return false;
-
-        Edges.Remove(incoming.Value);
-        Edges.Remove(outgoing.Value);
-        Edges.Add(new OrientedEdge(incoming.Value.Source, outgoing.Value.Target));
-        PointIndices.Remove(pointIndex);
-        SyntheticPointOrigins.Remove(pointIndex);
-        return true;
+        return hasIncoming && hasOutgoing;
     }
 
     public SurfaceContour Merge(in Precision precision, ReadOnlySpan<Vector256<double>> points, SurfaceContour other)

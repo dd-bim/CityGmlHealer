@@ -25,11 +25,24 @@ public readonly struct Precision
 
     public readonly double PlaneThresholdSquared;
 
-    public Precision(int decimals, double pointThreshold, double planeThreshold)
+    /// <summary>
+    /// Längen-Schwelle für das Kollabieren kurzer Non-Manifold-Kanten (Kante-Pinch ohne koplanares
+    /// Owner-Paar, typisch Digitalisierungsrauschen an einer Gebäudeecke — derselbe physische
+    /// Eckpunkt wurde beim Erfassen zweimal mit wenigen Zentimetern Abstand aufgenommen), siehe
+    /// <c>BuildingPartSolid.TryCollapseShortPinchEdges</c>. Keine feste mathematische Abhängigkeit zu
+    /// <see cref="PointThreshold"/>/<see cref="PlaneThreshold"/> (die Kantenlänge spiegelt das
+    /// Digitalisierungsrauschen der Quelldaten wider, nicht eine Healer-Toleranz) — der Default als
+    /// Vielfaches von <see cref="PointThreshold"/> ist aber ein sinnvoller Ausgangspunkt, da Nutzer
+    /// mit ungenaueren Quelldaten i. d. R. auch ein größeres <see cref="PointThreshold"/> setzen.
+    /// </summary>
+    public readonly double PinchEdgeThreshold;
+
+    public Precision(int decimals, double pointThreshold, double planeThreshold, double? pinchEdgeThreshold = null)
     {
         Decimals = Math.Clamp(decimals, 0, 9);
         PointThreshold = pointThreshold;
         PlaneThreshold = planeThreshold;
+        PinchEdgeThreshold = pinchEdgeThreshold ?? pointThreshold * 4;
 
         double ds = double.Exp10(Decimals);
         DecimalsThreshold = 1.0 / ds;
