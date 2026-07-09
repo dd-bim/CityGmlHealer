@@ -21,13 +21,15 @@ namespace CityGmlElements;
 public static class ReadCityGml
 {
     /// <summary>
-    /// Lädt eine CityGML-Datei, filtert die Gebäude nach den gewünschten Funktionscodes
+    /// Lädt eine CityGML-Datei, wendet optional einen Filter für Gebäude-Funktionscodes an
     /// (siehe <paramref name="buildingFunctions"/>) und extrahiert Gebäude samt BuildingParts.
+    /// Wenn <paramref name="buildingFunctions"/> leer ist oder keinen Eintrag enthält, werden
+    /// alle Gebäude eingelesen, ohne eine Funktionskategorie zu prüfen.
     /// </summary>
     /// <param name="precision">Rundungs-/Toleranzeinstellungen für das Parsen der Geometrie.</param>
     /// <param name="gmlFilePath">Pfad zur CityGML-Datei.</param>
-    /// <param name="buildingFunctions">Erlaubte Gebäudefunktions-Codes (z. B. "1000" für Wohngebäude); nicht passende Gebäude werden beim Einlesen übersprungen.</param>
-    /// <returns>Das eingelesene Datei-Modell inklusive aller gefilterten Gebäude.</returns>
+    /// <param name="buildingFunctions">Optionale erlaubte Gebäudefunktions-Codes (z. B. "1000" für Wohngebäude). Wenn die Liste leer ist, wird keine Kategorieprüfung angewendet.</param>
+    /// <returns>Das eingelesene Datei-Modell inklusive aller gefilterten oder aller unbegrenzten Gebäude.</returns>
     public static CityGmlFile ReadCityGmlFile(in Precision precision, in string gmlFilePath, string[] buildingFunctions)
     {
         if (string.IsNullOrWhiteSpace(gmlFilePath))
@@ -64,7 +66,9 @@ public static class ReadCityGml
     /// <summary>
     /// Liest ein einzelnes <c>bldg:Building</c>-Element ein. Liefert <c>false</c>, wenn das
     /// Gebäude anhand seines Funktionscodes nicht zu den gewünschten <paramref name="buildingFunctions"/>
-    /// gehört (dann wird es komplett übersprungen, nicht einmal als ungültig aufgenommen).
+    /// gehört, sofern ein Filter angegeben wurde (dann wird es komplett übersprungen, nicht einmal
+    /// als ungültig aufgenommen). Wenn <paramref name="buildingFunctions"/> leer ist, wird keine
+    /// Kategorieprüfung angewendet.
     /// </summary>
     private static bool ReadBuilding(in Precision precision, string[] buildingFunctions,
         XElement buildingElem, XNamespace nsBldg, XNamespace nsGml, XNamespace nsGen, out Building? building)
@@ -84,11 +88,14 @@ public static class ReadCityGml
             building = null;
             return false;
         }
-        string buildingFunction = function[(underlineIndex + 1)..];
-        if (!buildingFunctions.Contains(buildingFunction, StringComparer.InvariantCultureIgnoreCase))
+        if (buildingFunctions.Length > 0)
         {
-            building = null;
-            return false;
+            string buildingFunction = function[(underlineIndex + 1)..];
+            if (!buildingFunctions.Contains(buildingFunction, StringComparer.InvariantCultureIgnoreCase))
+            {
+                building = null;
+                return false;
+            }
         }
 
         string buildingId = buildingElem.Attribute(nsGml + "id")?.Value?.Trim() ?? string.Empty;

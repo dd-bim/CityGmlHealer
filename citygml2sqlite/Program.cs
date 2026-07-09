@@ -17,6 +17,8 @@ internal class Program
     /// Fehlerbehandlung ist dreistufig: pro Datei (siehe innere <c>try/catch</c> in der
     /// Dateischleife), pro Verarbeitungsphase (Datenbank/Batch) und als letzte Absicherung für
     /// den gesamten Lauf – so bricht eine einzelne fehlerhafte Datei nie den kompletten Batch ab.
+    /// Optional kann über <c>--functions</c> ein Funktionsfilter angegeben werden; wird er nicht
+    /// übergeben, werden alle Gebäude ohne Kategorieprüfung verarbeitet.
     /// </summary>
     /// <param name="args">Kommandozeilenargumente, siehe <see cref="PrintUsage"/>.</param>
     static void Main(string[] args)
@@ -224,7 +226,9 @@ internal class Program
     /// <summary>
     /// Wertet die Kommandozeilenargumente aus. <paramref name="args"/>[0] ist zwingend der
     /// Eingabeordner; alle weiteren Argumente sind optionale <c>--key=wert</c>-Paare, die bei
-    /// ungültigem Format still auf ihren Default zurückfallen (kein Fehlerabbruch).
+    /// ungültigem Format still auf ihren Default zurückfallen (kein Fehlerabbruch). Der optionale
+    /// <c>--functions</c>-Filter wird nur angewendet, wenn er explizit übergeben wird; fehlt er,
+    /// werden alle Gebäude ohne Kategorieprüfung verarbeitet.
     /// </summary>
     /// <returns><c>false</c>, wenn kein Eingabeordner angegeben wurde (dann wird die Usage-Hilfe angezeigt).</returns>
     private static bool ParseArguments(
@@ -285,9 +289,10 @@ internal class Program
         Console.WriteLine("  --decimals=<n>              Decimal places for precision (default: 3)");
         Console.WriteLine("  --point-threshold=<n>       Point threshold (default: 0.001)");
         Console.WriteLine("  --plane-threshold=<n>       Plane threshold (default: 0.001)");
-        Console.WriteLine("  --functions=<func1,func2>   Building function categories (comma-separated)");
+        Console.WriteLine("  --functions=<func1,func2>   Optional building function filter (comma-separated). If omitted, all buildings are processed.");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");
+        Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001");
     }
 }
