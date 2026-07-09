@@ -270,9 +270,17 @@ public sealed partial class Triangulation
     /// (<see cref="TryReduceToDominantComponent"/>) — sonst, und wenn gar keine
     /// Interior-Dreiecke existieren, <c>false</c>.
     /// </summary>
-    public bool TryGetInteriorTriangles(out int[] triangles)
+    /// <param name="emptyInterior">
+    /// <c>true</c>, wenn die Klassifizierung überhaupt keine Interior-Dreiecke fand (Winding
+    /// überall 0): die constrained Kanten heben sich vollständig paarweise auf — die Kontur ist
+    /// im Toleranzmodell flächenlos (typisch: eine schmaler als die Punkttoleranz geratene
+    /// Loch-Füllfläche, deren Ränder beim Grid-Dedup zusammenfallen). Der Aufrufer kann solche
+    /// Flächen gefahrlos leer exportieren statt die Heilung abzubrechen.
+    /// </param>
+    public bool TryGetInteriorTriangles(out int[] triangles, out bool emptyInterior)
     {
         triangles = [];
+        emptyInterior = false;
         var winding = ClassifyFaces();
 
         _componentTriangles.Clear();
@@ -288,6 +296,7 @@ public sealed partial class Triangulation
 #if DEBUG
             ContourDiagnostics.InteriorEmptyFail++;
 #endif
+            emptyInterior = true;
             return false;
         }
 

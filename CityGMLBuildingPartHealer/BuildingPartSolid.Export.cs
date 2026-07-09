@@ -55,8 +55,27 @@ public sealed partial class BuildingPartSolid
             }
 
             if (!SurfaceCheck.GetTriangles(SurfaceGmlIds[surfaceIndex], Precision, SurfacePlanes[surfaceIndex],
-                    SurfaceContours[surfaceIndex], points3d, out int[] triangles))
+                    SurfaceContours[surfaceIndex], points3d, out int[] triangles, out bool degenerateContour))
             {
+                // Kontur im Toleranzmodell flächenlos (typisch: eine schmaler als die
+                // Punkttoleranz geratene Loch-Füllfläche, deren Ränder im Raster zusammenfallen):
+                // trägt geometrisch nichts zum Solid bei — leer mit SurfaceError exportieren
+                // (Audit-Trail wie bei anderen verworfenen Surfaces) statt den gesamten
+                // BuildingPart zu verwerfen; der verbleibende Spalt ist schmaler als die Toleranz.
+                if (degenerateContour)
+                {
+                    surfaces.Add(new Surface(
+                        SurfaceTypes[surfaceIndex],
+                        SurfaceGmlIds[surfaceIndex],
+                        SurfaceAttributes[surfaceIndex],
+                        SurfaceErrors[surfaceIndex] | SurfaceError.NoValidPolygons,
+                        SurfaceCorrections[surfaceIndex],
+                        [],
+                        -1,
+                        -1));
+                    continue;
+                }
+
                 Errors |= BuildingPartError.HealingFailed;
                 return false;
             }
