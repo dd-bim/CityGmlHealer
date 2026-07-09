@@ -203,6 +203,7 @@ internal class Program
                 BuildingPartSolid.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Core.HalfEdgeMesh.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Core.HalfEdgeMesh.RawMeshDiagnostics.PrintSummary();
+                BuildingPartSolid.RepairDivergenceDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.InsertDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.ContourDiagnostics.PrintSummary();

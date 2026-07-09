@@ -186,12 +186,13 @@ public sealed partial class BuildingPartSolid
             // ----------------------------------------------------------------
             // Phase 4: Surfaces zweiphasig auswerten (siehe SurfaceBuilder): zuerst für ALLE
             //          Surfaces die Rohring-Daten sammeln (TryCollectRawSurface, liest nur, hängt
-            //          nichts an Points an), danach für jede erfolgreich gesammelte Surface die
-            //          eigentliche Reparatur (TryRepairSurface). Verhaltensneutral gegenüber der
-            //          früheren Einzelschleife (Phase 1 einer Surface liest nie Punkte, die eine
-            //          ANDERE Surface in ihrer Phase 2 neu angehängt hat) — schafft die Grundlage
-            //          für ein früh, direkt aus den Rohringen gebautes HalfEdgeMesh (unten, rein
-            //          additiv/DEBUG).
+            //          nichts an Points an), daraus das Rohring-Halbkantenmesh aufbauen (die
+            //          verbindliche Quelle der Surface-Randfolgen, Design-Break Schritt 2), und
+            //          erst danach jede Surface auf Basis ihrer konformen MESH-Ringe reparieren
+            //          (TryRepairSurface) — die frühere surface-lokale Randvereinfachung
+            //          (PolygonPure2DCleaner) entfällt, da sie die Randkonformität zwischen
+            //          Nachbarflächen zerstörte (unterschiedliche 2D-Projektionen!), die danach
+            //          fehleranfällig rekonstruiert werden musste (SynchronizeCollinearPoints).
             // ----------------------------------------------------------------
             var rawSurfaceData = new SurfaceBuilder.RawSurfaceData?[surfaces.Length];
             for (int si = 0; si < surfaces.Length; si++)
@@ -202,17 +203,44 @@ public sealed partial class BuildingPartSolid
                 }
             }
 
-#if DEBUG
-            // Fundament-Schritt "Design Break" (siehe Plan): Halbkantenmesh direkt aus den
-            // Rohringen, VOR jeder Surface-lokalen Reparatur — rein additiv, ohne Einfluss auf
-            // Reparatur oder Heilungsergebnis. Dient nur dem Nachweis, dass die Rohtopologie sauber
-            // aufgebaut werden kann, als Grundlage für eine spätere T-Junction-Auflösung.
-            if (HalfEdgeMesh.TryBuildFromRawRings(
-                    rawSurfaceData, buildingPartSolid.Points.Count, out _, out var rawMeshStats))
+            if (!HalfEdgeMesh.TryBuildFromRawRings(
+                    rawSurfaceData, buildingPartSolid.Points.Count, out var rawMesh, out var rawMeshStats))
             {
-                HalfEdgeMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
+                buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
+                goto Failed;
             }
+#if DEBUG
+            HalfEdgeMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
 #endif
+
+            // Konformer Ring-Feed: die Randfolgen jeder Surface kommen ab hier aus dem Mesh
+            // (Duplikat-kollabiert, über alle Nachbarflächen konsistent), nicht mehr aus den
+            // surface-eigenen Rohring-Kopien. Surfaces ohne einen einzigen Mesh-Ring (alle Rohringe
+            // degeneriert) werden wie bisher als NoValidPolygons aussortiert.
+            for (int si = 0; si < surfaces.Length; si++)
+            {
+                if (rawSurfaceData[si] is not { } data)
+                    continue;
+
+                if (!rawMesh.TryGetSurfaceRings(si, out var meshIndices, out var meshRingOffsets))
+                {
+                    rawSurfaceData[si] = null;
+                    buildingPartSolid.InvalidSurfaces.Add(
+                        surfaces[si] with { SurfaceErrors = SurfaceError.NoValidPolygons, Polygons = [] });
+                    continue;
+                }
+
+                var meshVertices = new List<Vector256<double>>(meshIndices.Count);
+                foreach (int gi in meshIndices)
+                    meshVertices.Add(buildingPartSolid.Points[gi]);
+
+                rawSurfaceData[si] = data with
+                {
+                    Vertices3d = meshVertices,
+                    GlobalIndices = meshIndices,
+                    RingOffsets = meshRingOffsets
+                };
+            }
 
             int validGroundSurfaces = 0, validRoofSurfaces = 0, validWallSurfaces = 0;
             for (int si = 0; si < surfaces.Length; si++)
@@ -223,6 +251,11 @@ public sealed partial class BuildingPartSolid
                 var surface = surfaces[si];
                 if (SurfaceBuilder.TryRepairSurface(buildingPartSolid, surface, data))
                 {
+#if DEBUG
+                    // Kernmetrik des Design-Breaks: wie oft überlebt die konforme Mesh-Randfolge
+                    // die Reparatur unverändert (siehe RepairDivergenceDiagnostics)?
+                    ClassifyRepairDivergence(buildingPartSolid, data);
+#endif
                     switch (surface.SurfaceType)
                     {
                         case SurfaceType.Ground:
@@ -315,6 +348,83 @@ public sealed partial class BuildingPartSolid
     #endregion
 
     #region Debug helpers
+
+#if DEBUG
+    /// <summary>
+    /// Batch-Diagnose (Design-Break-Kernmetrik): vergleicht pro Surface die konformen
+    /// Input-Mesh-Ringe (richtungs-normalisiert) mit der von der Reparatur erzeugten Kontur.
+    /// "Identisch" heißt: die Randkonformität zwischen Nachbarflächen hat die Reparatur
+    /// unbeschadet überlebt — jede andere Kategorie ist potenzielle Divergenz, die später
+    /// von SynchronizeCollinearPoints/Loch-Füllung kompensiert werden muss.
+    /// </summary>
+    public static class RepairDivergenceDiagnostics
+    {
+        public static int Identical;
+        public static int PointsDropped;
+        public static int PointsAdded;
+        public static int PointsDroppedAndAdded;
+        public static int SamePointsRerouted;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Reparatur-Divergenz (Input-Mesh-Ring vs. Output-Kontur, pro Surface) ===");
+            Console.WriteLine($"  Identisch (Kanten exakt gleich): {Identical}");
+            Console.WriteLine($"  Punkte entfernt: {PointsDropped}");
+            Console.WriteLine($"  Punkte hinzugekommen: {PointsAdded}");
+            Console.WriteLine($"  Punkte entfernt UND hinzugekommen: {PointsDroppedAndAdded}");
+            Console.WriteLine($"  Gleiche Punktmenge, aber andere Kanten (rerouted): {SamePointsRerouted}");
+        }
+    }
+
+    private static void ClassifyRepairDivergence(BuildingPartSolid solid, in SurfaceBuilder.RawSurfaceData data)
+    {
+        var contour = solid.SurfaceContours[^1];
+
+        // Richtungs-normalisiert vergleichen (kleinerer Index zuerst): die Kontur kann gegenüber
+        // dem Input-Ring legitim invertiert sein (Orientierung wird erst später normalisiert).
+        var inEdges = new HashSet<(int, int)>(data.GlobalIndices.Count);
+        var inPoints = new HashSet<int>(data.GlobalIndices.Count);
+        for (int r = 0; r < data.RingOffsets.Count - 1; r++)
+        {
+            int start = data.RingOffsets[r];
+            int end = data.RingOffsets[r + 1];
+            for (int k = start; k < end; k++)
+            {
+                int a = data.GlobalIndices[k];
+                int b = data.GlobalIndices[k + 1 == end ? start : k + 1];
+                inEdges.Add(a < b ? (a, b) : (b, a));
+                inPoints.Add(a);
+            }
+        }
+
+        var outEdges = new HashSet<(int, int)>(contour.Edges.Count);
+        foreach (var e in contour.Edges)
+        {
+            outEdges.Add(e.Source < e.Target ? (e.Source, e.Target) : (e.Target, e.Source));
+        }
+
+        if (inEdges.SetEquals(outEdges))
+        {
+            RepairDivergenceDiagnostics.Identical++;
+            return;
+        }
+
+        bool dropped = false, added = false;
+        foreach (int p in inPoints)
+        {
+            if (!contour.PointIndices.Contains(p)) { dropped = true; break; }
+        }
+        foreach (int p in contour.PointIndices)
+        {
+            if (!inPoints.Contains(p)) { added = true; break; }
+        }
+
+        if (dropped && added) RepairDivergenceDiagnostics.PointsDroppedAndAdded++;
+        else if (dropped) RepairDivergenceDiagnostics.PointsDropped++;
+        else if (added) RepairDivergenceDiagnostics.PointsAdded++;
+        else RepairDivergenceDiagnostics.SamePointsRerouted++;
+    }
+#endif
 
 #if false
     /// <summary>

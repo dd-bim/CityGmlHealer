@@ -58,6 +58,40 @@ public sealed class HalfEdgeMesh
     /// <summary>Eine beliebige ausgehende Halbkante an diesem Vertex, oder <c>-1</c>, falls der Vertex an keiner teilnehmenden Surface beteiligt ist.</summary>
     public int VertexHalfEdge(int vertex) => _vertexFirstHalfEdge[vertex];
 
+    /// <summary>
+    /// Extrahiert die Ring-Punktfolgen einer Surface als globale Punktindizes, im selben Format wie
+    /// <see cref="SurfaceBuilder.RawSurfaceData"/> (flache Punktfolge + Ring-Offsets mit führender 0)
+    /// — der produktive Feed für <see cref="SurfaceBuilder.TryRepairSurface"/> im Design-Break:
+    /// die Reparatur erhält damit die konformen, Duplikat-kollabierten Mesh-Ringe statt der
+    /// surface-lokal vereinfachten Rohringe. Liefert <c>false</c>, wenn die Surface keinen einzigen
+    /// Ring im Mesh hat (alle Rohringe degeneriert-kollabiert).
+    /// </summary>
+    public bool TryGetSurfaceRings(int surface, out List<int> globalIndices, out List<int> ringOffsets)
+    {
+        int ringCount = RingCount(surface);
+        if (ringCount == 0)
+        {
+            globalIndices = [];
+            ringOffsets = [];
+            return false;
+        }
+
+        globalIndices = new List<int>(ringCount * 4);
+        ringOffsets = new List<int>(ringCount + 1) { 0 };
+        for (int r = 0; r < ringCount; r++)
+        {
+            int start = RingStart(surface, r);
+            int he = start;
+            do
+            {
+                globalIndices.Add(_origin[he]);
+                he = _next[he];
+            } while (he != start);
+            ringOffsets.Add(globalIndices.Count);
+        }
+        return true;
+    }
+
     /// <summary>Ergebnis eines einzelnen <see cref="TryBuild"/>-Aufrufs, zur Akkumulation in <see cref="Diagnostics"/>.</summary>
     public readonly record struct BuildStats(
         int TotalHalfEdges, int RingsBuilt,
@@ -154,16 +188,18 @@ public sealed class HalfEdgeMesh
     /// <summary>
     /// Baut die Halbkantenstruktur direkt aus den ROHRING-Punktfolgen aller Surfaces auf (globale
     /// Dedup-Indizes aus <see cref="SurfaceBuilder.TryCollectRawSurface"/>, VOR jeder Surface-lokalen
-    /// Reparatur) — Fundament-Schritt für den Design Break: rein additiv/DEBUG, beeinflusst weder
-    /// Reparatur noch Heilungsergebnis. Anders als <see cref="TryBuild"/> (arbeitet auf bereits
-    /// reparierten, garantiert sauberen <see cref="SurfaceContour"/>-Konturen) können Rohringe
-    /// aufeinanderfolgende gleiche Punkte enthalten (Duplikate nach Dedup, vor jeder 2D-Bereinigung)
-    /// — diese werden vor dem Ring-Aufbau kollabiert; bleiben dabei weniger als 3 unterschiedliche
-    /// Punkte übrig, wird der Ring übersprungen (<see cref="RawBuildStats.DegenerateRingsSkipped"/>),
-    /// nicht als Fehler behandelt. Die Twin-Zuordnung ist trotzdem ein exakter Index-Vergleich (keine
-    /// Toleranzsuche nötig, siehe <see cref="Deduplication"/>-Analyse im Plan) — echte T-Junctions
-    /// (ein Punkt einer Fläche liegt auf der KANTE einer anderen, nicht auf einem Vertex) bleiben in
-    /// diesem Fundament-Schritt bewusst als Rand-/Lückenkanten (1 Owner) unaufgelöst.
+    /// Reparatur) — seit dem Design-Break-Schritt 2 die PRODUKTIVE, verbindliche Quelle der
+    /// Surface-Randfolgen: <see cref="TryGetSurfaceRings"/> liefert die konformen Ringe an
+    /// <see cref="SurfaceBuilder.TryRepairSurface"/>. Anders als <see cref="TryBuild"/> (arbeitet
+    /// auf bereits reparierten, garantiert sauberen <see cref="SurfaceContour"/>-Konturen) können
+    /// Rohringe aufeinanderfolgende gleiche Punkte enthalten (Duplikate nach Dedup, vor jeder
+    /// 2D-Bereinigung) — diese werden vor dem Ring-Aufbau kollabiert; bleiben dabei weniger als 3
+    /// unterschiedliche Punkte übrig, wird der Ring übersprungen
+    /// (<see cref="RawBuildStats.DegenerateRingsSkipped"/>), nicht als Fehler behandelt. Die
+    /// Twin-Zuordnung ist ein exakter Index-Vergleich (keine Toleranzsuche nötig — die globale,
+    /// transitive Deduplizierung matcht koinzidente Eckpunkte bereits über Surface-Grenzen hinweg);
+    /// echte T-Junctions (ein Punkt einer Fläche liegt auf der KANTE einer anderen, nicht auf einem
+    /// Vertex) bleiben vorerst als Rand-/Lückenkanten (1 Owner) unaufgelöst.
     /// </summary>
     internal static bool TryBuildFromRawRings(
         IReadOnlyList<SurfaceBuilder.RawSurfaceData?> rawSurfaceData,

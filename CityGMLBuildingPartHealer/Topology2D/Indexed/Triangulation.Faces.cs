@@ -25,19 +25,19 @@ public sealed partial class Triangulation
 
     /// <summary>
     /// Versucht, aus der aktuellen (bereits vollständig, schnittfrei constrained) Triangulation die
-    /// bereinigte Randkontur zu lesen: Winding-Number-Klassifizierung (<see cref="ClassifyFaces"/>,
+    /// Randkontur zu lesen: Winding-Number-Klassifizierung (<see cref="ClassifyFaces"/>,
     /// historisch eine Array-Portierung von <c>Partition.ClassifyFaces</c>, DCEL-Original,
-    /// inzwischen vollständig entfernt), gefolgt vom Ringexport der ausgewählten Komponente
-    /// (ursprünglich Array-Portierung von <c>Partition.GetComponentRings</c>, ohne dessen
-    /// Kollinear-Bereinigung/Rebuild-Schleife). Liefert <c>false</c>, sobald irgendeine Bedingung
-    /// nicht dem einfachen Normalfall entspricht — der Aufrufer behandelt das dann als Fehlschlag:
+    /// inzwischen vollständig entfernt), gefolgt vom Ringexport der ausgewählten Komponente.
+    /// Seit dem Design-Break-Schritt 2 OHNE jede Kollinear-Vereinfachung: alle Randvertices bleiben
+    /// erhalten (die frühere Entfernung arbeitete in der surface-eigenen 2D-Projektion und
+    /// zerstörte damit die Randkonformität zwischen Nachbarflächen). Liefert <c>false</c>, sobald
+    /// irgendeine Bedingung nicht dem einfachen Normalfall entspricht — der Aufrufer behandelt das
+    /// dann als Fehlschlag:
     /// <list type="bullet">
     /// <item>keine oder mehr als eine zusammenhängende Komponente mit Winding-Number ≠ 0,</item>
     /// <item>bei <paramref name="requireUniformWinding"/> (Union-Fall, siehe
     /// <c>Partition.GetPolygonFaces</c> mit <c>doUnion=true</c>): gemischte
     /// Winding-Number-Vorzeichen,</item>
-    /// <item>ein geometrisch kollinearer Punkt entlang eines Rings (statt ihn stillschweigend zu
-    /// entfernen und neu aufzubauen),</item>
     /// <item>ein topologischer Abriss beim Ringlauf.</item>
     /// </list>
     /// </summary>
@@ -113,8 +113,6 @@ public sealed partial class Triangulation
         var edgesOut = new OrientedEdge[totalEdgesCount];
         int edgeWriteIdx = 0;
         Span<int> ringBuf = totalEdgesCount <= 256 ? stackalloc int[totalEdgesCount] : new int[totalEdgesCount];
-        double maxDistance = precision.PointThreshold;
-
         while (_boundaryEdgeSet.TryGetFirst(out int startEdge))
         {
             int firstVertex = Origin(startEdge);
@@ -131,21 +129,14 @@ public sealed partial class Triangulation
 
                 int currentVertexId = Origin(currentEdge);
 
-                // Kollinearer Zwischenpunkt: der bisher letzte Ringpunkt war redundant (der Rand
-                // verläuft dort gerade durch) -- ersetzen statt einen neuen Punkt anzuhängen, analog
-                // Partition.GetComponentRings Stufe 2. ringCount bleibt dabei unverändert, deckt so
-                // auch Ketten mehrerer aufeinanderfolgender kollinearer Punkte korrekt ab, weil der
-                // nächste Vergleich wieder gegen die (jetzt aktualisierten) letzten zwei Einträge läuft.
-                if (ringCount >= 2 && IsGeometricallyCollinear(
-                        ringBuf[ringCount - 2], ringBuf[ringCount - 1], currentVertexId,
-                        maxDistance, min, scaleToDouble))
-                {
-                    ringBuf[ringCount - 1] = currentVertexId;
-                }
-                else
-                {
-                    ringBuf[ringCount++] = currentVertexId;
-                }
+                // Design-Break Schritt 2: KEINE Kollinear-Vereinfachung mehr beim Ringexport —
+                // die frühere Entfernung kollinearer Zwischenpunkte (analog
+                // Partition.GetComponentRings Stufe 2) arbeitete in der surface-eigenen
+                // 2D-Projektion und entfernte damit auf jeder Seite einer geteilten Kante ANDERE
+                // Punkte — der Hauptzerstörer der Randkonformität zwischen Nachbarflächen
+                // (empirisch: 377k von 1,14M Surfaces verloren Punkte). Vereinfachung passiert,
+                // falls gewünscht, künftig konsistent auf dem Rohring-Halbkantenmesh.
+                ringBuf[ringCount++] = currentVertexId;
 
                 if (Dest(currentEdge) == firstVertex)
                 {
@@ -170,34 +161,9 @@ public sealed partial class Triangulation
 
             if (ringCount < 3 || currentEdge != startEdge)
                 return false;
-
-            // Ringschluss-Naht bereinigen (Verschmelzungsnähte können exakt auf dem Start-/Endpunkt
-            // liegen, siehe Stufe 3 in Partition.GetComponentRings): abwechselnd prüfen, ob der
-            // letzte Ringpunkt kollinear zum Übergang auf den ersten ist (dann entfällt er) bzw. ob
-            // der erste Ringpunkt kollinear zum Übergang auf den zweiten ist (dann rückt der Ring um
-            // eins nach links), bis sich nichts mehr ändert.
-            bool ringChanged;
-            do
-            {
-                ringChanged = false;
-                if (ringCount < 3) break;
-
-                if (IsGeometricallyCollinear(ringBuf[ringCount - 2], ringBuf[ringCount - 1], ringBuf[0], maxDistance, min, scaleToDouble))
-                {
-                    ringCount--;
-                    ringChanged = true;
-                }
-
-                if (ringCount >= 3 && IsGeometricallyCollinear(ringBuf[ringCount - 1], ringBuf[0], ringBuf[1], maxDistance, min, scaleToDouble))
-                {
-                    ringBuf[1..ringCount].CopyTo(ringBuf[..]);
-                    ringCount--;
-                    ringChanged = true;
-                }
-            } while (ringChanged);
-
-            if (ringCount < 3)
-                return false;
+            // Die frühere Ringschluss-Naht-Bereinigung (kollineare Punkte um den willkürlichen
+            // Start-/Endpunkt entfernen, Stufe 3 in Partition.GetComponentRings) entfällt aus
+            // demselben Grund wie die Kollinear-Vereinfachung oben (Design-Break Schritt 2).
 
             int startVertexId = ringBuf[0];
             usedVertices.Add(startVertexId);
@@ -396,28 +362,6 @@ public sealed partial class Triangulation
         Vector128<long> ab = b - a;
         Vector128<long> ac = c - a;
         return Math.Abs(((double)ab.GetElement(0) * ac.GetElement(1)) - ((double)ab.GetElement(1) * ac.GetElement(0)));
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private bool IsGeometricallyCollinear(int v1, int v2, int v3, double threshold, Vector128<double> min, Vector128<double> scaleToDouble)
-    {
-        var p1 = _points[v1].ToGlobalDouble(min, scaleToDouble);
-        var p2 = _points[v2].ToGlobalDouble(min, scaleToDouble);
-        var p3 = _points[v3].ToGlobalDouble(min, scaleToDouble);
-
-        var v1v = p2 - p1;
-        var v2v = p3 - p2;
-
-        double len1Sq = Vector128.Dot(v1v, v1v);
-        double len2Sq = Vector128.Dot(v2v, v2v);
-        if (len1Sq < 1e-20 || len2Sq < 1e-20) return true;
-
-        double area = (v1v.GetElement(0) * v2v.GetElement(1)) - (v1v.GetElement(1) * v2v.GetElement(0));
-        double baseLenSq = Vector128.Dot(p3 - p1, p3 - p1);
-        if (baseLenSq < 1e-20) return true;
-
-        double distance = Math.Abs(area) / Math.Sqrt(baseLenSq);
-        return distance <= threshold;
     }
 
     private bool IsSingleComponent(BitSet triangles)

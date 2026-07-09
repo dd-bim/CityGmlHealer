@@ -18,13 +18,12 @@ namespace CityGMLBuildingPartHealer;
 /// <summary>
 /// Wandelt einzelne CityGML-<see cref="Surface"/>s in die interne planare Repräsentation um.
 /// Zwei Phasen (bewusst getrennt, siehe <see cref="BuildingPartSolid.TryHeal"/>: Phase 1 läuft für
-/// ALLE Surfaces, bevor Phase 2 für irgendeine beginnt — Grundlage für ein früh, direkt aus den
-/// Rohringen gebautes <see cref="Topology2D.Core.HalfEdgeMesh"/>): <see cref="TryCollectRawSurface"/>
-/// bildet Rohpunkte auf die global deduplizierten Punkte ab und bestimmt die Best-Fit-Ebene;
-/// <see cref="TryRepairSurface"/> projiziert die Ringe in die Ebene, bereinigt sie lokal
-/// (<see cref="PolygonPure2DCleaner"/>) und baut über <see cref="SurfaceCheck.TryCreatePolygonPatch"/>
-/// eine topologisch saubere Contour (constrained Delaunay, Winding-Number-Klassifizierung,
-/// Kollinear-Bereinigung).
+/// ALLE Surfaces, danach wird das Rohring-<see cref="Topology2D.Core.HalfEdgeMesh"/> als
+/// verbindliche Quelle der Randfolgen aufgebaut, erst dann beginnt Phase 2):
+/// <see cref="TryCollectRawSurface"/> bildet Rohpunkte auf die global deduplizierten Punkte ab und
+/// bestimmt die Best-Fit-Ebene; <see cref="TryRepairSurface"/> projiziert die konformen MESH-Ringe
+/// in die Ebene und baut über <see cref="SurfaceCheck.TryCreatePolygonPatch"/> eine topologisch
+/// saubere Contour (constrained Delaunay, Winding-Number-Klassifizierung).
 /// </summary>
 public static class SurfaceBuilder
 {
@@ -169,9 +168,15 @@ public static class SurfaceBuilder
 
     /// <summary>
     /// Phase 2 von <see cref="TryAddSurface"/>s früherem Ablauf: die eigentliche Reparatur (2D-
-    /// Projektion, lokale Bereinigung, <see cref="SurfaceCheck.TryCreatePolygonPatch"/>) auf Basis
-    /// des von <see cref="TryCollectRawSurface"/> gelieferten Datensatzes — unverändert dieselbe
-    /// Logik wie zuvor in <c>TryAddSurface</c>, nur ohne die vorgelagerte Rohring-Sammlung.
+    /// Projektion, <see cref="SurfaceCheck.TryCreatePolygonPatch"/>) auf Basis der konformen
+    /// MESH-Ringe (<see cref="Topology2D.Core.HalfEdgeMesh.TryGetSurfaceRings"/>, siehe
+    /// <see cref="BuildingPartSolid.TryHeal"/>). Die frühere surface-lokale Randvereinfachung
+    /// (<c>PolygonPure2DCleaner</c>) entfällt bewusst: sie entfernte kollineare Punkte pro Surface
+    /// unabhängig (in unterschiedlichen 2D-Projektionen) und zerstörte damit die Randkonformität
+    /// zwischen Nachbarflächen, die anschließend fehleranfällig rekonstruiert werden musste
+    /// (<c>SynchronizeCollinearPoints</c>, D2/D7). Die Mesh-Ringe sind bereits Duplikat-kollabiert
+    /// und werden verbatim übernommen; die Triangulation verarbeitet kollineare Randpunkte selbst
+    /// (Kanten-Split-Vorpfad/Ghost-Aufnahme in <c>Triangulation.InsertPoint</c>).
     /// </summary>
     internal static bool TryRepairSurface(
         BuildingPartSolid buildingPartSolid,
@@ -183,8 +188,13 @@ public static class SurfaceBuilder
         var points3d = CollectionsMarshal.AsSpan(rawData.Vertices3d);
         SurfaceError surfaceErrors;
 
+        if (ringOffsets.Count < 2)
+        {
+            surfaceErrors = SurfaceError.NoValidPolygons;
+            goto Failed;
+        }
+
         var points2d = plane.ProjectToLocal(points3d).AsSpan();
-        int writePtr = 0; // Zeigt immer auf die nächste freie Stelle im Ziel-Array
 
         // OPTIMIERUNG 1: ArrayPool statt List<T>, um Heap-Allokationen zu vermeiden
         // Maximal werden points2d.Length Edges benötigt
@@ -195,54 +205,53 @@ public static class SurfaceBuilder
         // Bounds-Initialisierung für die Inline-Berechnung
         Vector128<double> min = Vector128.Create(double.MaxValue);
         Vector128<double> max = Vector128.Create(double.MinValue);
-        bool hasValidPoints = false;
+
+        int writePtr = 0; // Kompaktierung: nur behaltene Ringe wandern (verbatim) nach vorn
 
         try
         {
+            // Mesh-Ringe verbatim übernehmen (keine Punktentfernung innerhalb behaltener Ringe —
+            // die zerstörte früher die Randkonformität zwischen Nachbarflächen). Einzig die
+            // Verwerfungs-Semantik des früheren CleanPolygon2D bleibt erhalten: degenerierte
+            // Sliver-Ringe (< 3 effektive Ecken nach Kollinear-Zusammenfassung,
+            // PolygonPure2DCleaner.HasMinimumCorners) würden die Triangulation als flächenlose
+            // Konturen scheitern lassen — Außenring degeneriert => Surface ungültig, Loch
+            // degeneriert => nur das Loch überspringen (exakt wie zuvor).
             for (var i = 0; i < ringOffsets.Count - 1; i++)
             {
                 int origStart = ringOffsets[i];
                 int origEnd = ringOffsets[i + 1];
+                int count = origEnd - origStart;
 
                 var source2d = points2d[origStart..origEnd];
-                var target2d = points2d[writePtr..(writePtr + source2d.Length)];
-
-                // OPTIMIERUNG 2: Wir übergeben min/max per 'ref' direkt in die Methode
-                if (!PolygonPure2DCleaner.CleanPolygon2D(
-                    buildingPartSolid.Precision,
-                    source2d,
-                    target2d,
-                    ref min,
-                    ref max,
-                    ref hasValidPoints,
-                    out int finalCount))
+                if (!PolygonPure2DCleaner.HasMinimumCorners(buildingPartSolid.Precision, source2d))
                 {
                     if (i == 0)
                     {
                         surfaceErrors = SurfaceError.NoValidPolygons;
                         goto Failed;
                     }
-                    continue; // Ein fehlerhaftes Loch wird übersprungen
+                    continue; // Ein degeneriertes Loch wird übersprungen
                 }
 
-                // OPTIMIERUNG 3: Edges direkt im Span erzeugen (Vermeidung von List.Add-Overhead)
-                for (int j = 0; j < finalCount - 1; j++)
+                source2d.CopyTo(points2d[writePtr..(writePtr + count)]);
+
+                for (int j = writePtr; j < writePtr + count; j++)
                 {
-                    boundaryEdges[edgeCount++] = new OrientedEdge { Source = writePtr + j, Target = writePtr + j + 1 };
+                    min = Vector128.Min(min, points2d[j]);
+                    max = Vector128.Max(max, points2d[j]);
                 }
-                boundaryEdges[edgeCount++] = new OrientedEdge { Source = writePtr + finalCount - 1, Target = writePtr };
 
-                writePtr += finalCount;
+                for (int j = writePtr; j < writePtr + count - 1; j++)
+                {
+                    boundaryEdges[edgeCount++] = new OrientedEdge { Source = j, Target = j + 1 };
+                }
+                boundaryEdges[edgeCount++] = new OrientedEdge { Source = writePtr + count - 1, Target = writePtr };
+
+                writePtr += count;
             }
 
             points2d = points2d[..writePtr];
-
-            // TryGetBounds wurde komplett wegrationalisiert
-            if (!hasValidPoints)
-            {
-                surfaceErrors = SurfaceError.NoValidPolygons;
-                goto Failed;
-            }
 
             // Wir schneiden den Edge-Span exakt auf die geschriebene Länge zu
             var validEdgesSpan = boundaryEdges[..edgeCount];
