@@ -63,7 +63,8 @@ public static class SurfaceCheck
         // kollineare Randpunkte, mehrdeutige Komponenten), bleibt der bestehende, unveränderte
         // Partition-Pfad unten der alleinige Fallback — kein Versuch, einen Teilzustand zu retten.
         if (TryFastPath(precision, surfacePlane, allPoints3d, min, scaleToInteger, scaleToDouble,
-                deduplicationTolerance, inputPoints, inputBoundaryEdges, out newPoints, out outputBoundary))
+                deduplicationTolerance, inputPoints, inputBoundaryEdges, doUnion: false,
+                out newPoints, out outputBoundary))
         {
             surfaceErrors = SurfaceError.None;
             return true;
@@ -100,11 +101,11 @@ public static class SurfaceCheck
     /// Schritt ab — ein Guard im Snap-Rounding trippt, der Ringexport findet kollineare Randpunkte
     /// oder keine eindeutige Komponente — liefert diese Methode <c>false</c>, ohne einen
     /// Teilzustand zurückzugeben; der Aufrufer verwirft ihn vollständig und fällt auf den
-    /// bestehenden <see cref="Partition"/>-Pfad (<see cref="TryInner"/>) zurück. Nur für den
-    /// Nicht-Union-Fall (<see cref="TryCreatePolygonPatch"/>) gedacht: <see cref="TryMergePolygonEdges"/>
-    /// verlangt für <c>dounion=true</c> eine strengere Eindeutigkeits-Prüfung (keine gemischten
-    /// Winding-Number-Vorzeichen), die <see cref="Triangulation.TryGetBoundaryContour"/> nicht
-    /// nachbildet.
+    /// bestehenden <see cref="Partition"/>-Pfad (<see cref="TryInner"/>) zurück. Für den Union-Fall
+    /// (<see cref="TryMergePolygonEdges"/>) reicht <paramref name="doUnion"/> die dort strengere
+    /// Eindeutigkeits-Prüfung (keine gemischten Winding-Number-Vorzeichen, siehe
+    /// <see cref="Partition.GetPolygonFaces"/> mit <c>doUnion=true</c>) an
+    /// <see cref="Triangulation.TryGetBoundaryContour"/> durch.
     /// </summary>
     private static bool TryFastPath(
         in Precision precision,
@@ -116,17 +117,21 @@ public static class SurfaceCheck
         double deduplicationTolerance,
         ReadOnlySpan<Vector128<double>> inputPoints,
         ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
+        bool doUnion,
         out Vector256<double>[] newPoints,
         out SurfaceContour? outputBoundary)
     {
         newPoints = [];
         outputBoundary = null;
+#if DEBUG
+        var diagnostics = doUnion ? FastPathDiagnostics.Union : FastPathDiagnostics.Patch;
+#endif
 
         if (!Partition.DeduplicateAndSortFirstFace(inputPoints, min, scaleToInteger, deduplicationTolerance,
                 out var uniqueGridPoints, out var mapping))
         {
 #if DEBUG
-            FastPathDiagnostics.DedupFail++;
+            diagnostics.DedupFail++;
 #endif
             return false;
         }
@@ -134,7 +139,7 @@ public static class SurfaceCheck
         if (!Triangulation.TryCreate(uniqueGridPoints, out var triangulation) || triangulation is null)
         {
 #if DEBUG
-            FastPathDiagnostics.CreateFail++;
+            diagnostics.CreateFail++;
 #endif
             return false;
         }
@@ -144,18 +149,18 @@ public static class SurfaceCheck
             if (!triangulation.TryConstrainSegmentSnapped(mapping[edge.Source], mapping[edge.Target]))
             {
 #if DEBUG
-                FastPathDiagnostics.ConstrainFail++;
+                diagnostics.ConstrainFail++;
 #endif
                 return false;
             }
         }
 
-        if (!triangulation.TryGetBoundaryContour(precision, min, scaleToDouble,
+        if (!triangulation.TryGetBoundaryContour(precision, min, scaleToDouble, doUnion,
                 out var usedVertices, out var boundaryEdges, out double area)
             || usedVertices.Count < 3 || boundaryEdges.Length < 3)
         {
 #if DEBUG
-            FastPathDiagnostics.ContourFail++;
+            diagnostics.ContourFail++;
 #endif
             return false;
         }
@@ -165,24 +170,40 @@ public static class SurfaceCheck
 
         outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
 #if DEBUG
-        FastPathDiagnostics.Success++;
+        diagnostics.Success++;
 #endif
         return true;
     }
 
 #if DEBUG
-    /// <summary>Temporäre Batch-Diagnose: an welcher Stelle TryFastPath auf Partition zurückfällt.</summary>
-    public static class FastPathDiagnostics
+    /// <summary>
+    /// Temporäre Batch-Diagnose: an welcher Stelle TryFastPath auf Partition zurückfällt —
+    /// getrennt für den Patch-Fall (<see cref="TryCreatePolygonPatch"/>) und den Union-Fall
+    /// (<see cref="TryMergePolygonEdges"/>).
+    /// </summary>
+    public sealed class FastPathDiagnostics
     {
-        public static int DedupFail;
-        public static int CreateFail;
-        public static int ConstrainFail;
-        public static int ContourFail;
-        public static int Success;
+        public static readonly FastPathDiagnostics Patch = new("SurfaceCheck.TryFastPath (Patch)");
+        public static readonly FastPathDiagnostics Union = new("SurfaceCheck.TryFastPath (Union-Merge)");
+
+        private readonly string _title;
+        private FastPathDiagnostics(string title) => _title = title;
+
+        public int DedupFail;
+        public int CreateFail;
+        public int ConstrainFail;
+        public int ContourFail;
+        public int Success;
 
         public static void PrintSummary()
         {
-            Console.WriteLine("=== SurfaceCheck.TryFastPath Diagnostics ===");
+            Patch.Print();
+            Union.Print();
+        }
+
+        private void Print()
+        {
+            Console.WriteLine($"=== {_title} Diagnostics ===");
             Console.WriteLine($"  Erfolg: {Success}");
             Console.WriteLine($"  Fallback bei Dedup: {DedupFail}");
             Console.WriteLine($"  Fallback bei Triangulation.TryCreate (initialer unconstrained Aufbau): {CreateFail}");
@@ -373,6 +394,16 @@ public static class SurfaceCheck
         foreach (var edge in surfaceContour.Edges)
         {
             edges[idx++] = new OrientedEdge(point3dto2dMapping[edge.Source], point3dto2dMapping[edge.Target]);
+        }
+
+        // Schneller Vorpfad wie in TryCreatePolygonPatch, mit der strengeren Union-Prüfung
+        // (doUnion=true: keine gemischten Winding-Number-Vorzeichen); bei jedem Scheitern bleibt
+        // der bestehende Partition-Pfad (TryInner mit dounion=true) unverändert der Fallback.
+        if (TryFastPath(precision, surfacePlane, inputPoints3d, min, scaleToInteger, scaleToDouble,
+                deduplicationTolerance, points2d, edges, doUnion: true,
+                out newPoints, out outputBoundary))
+        {
+            return true;
         }
 
         if (!TryInner(surfaceId, 5, true, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,

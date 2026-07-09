@@ -201,6 +201,7 @@ internal class Program
                 BuildingPartSolid.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.InsertDiagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.ContourDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.FastPathDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.ExportFastPathDiagnostics.PrintSummary();
 #endif
