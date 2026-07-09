@@ -422,21 +422,48 @@ public sealed partial class BuildingPartSolid
 #endif
 
     /// <summary>
-    /// Löst Vertex-Pinches in den übrig gebliebenen Randkanten <paramref name="edges"/> auf, bevor
-    /// <see cref="RingFinder.TryExtractSafeRings"/> aufgerufen wird: an einem Vertex mit Grad > 2
-    /// berühren sich mehrere sonst getrennte Randschleifen im selben 3D-Punkt (z. B. eine Dachgaube,
-    /// die nur an ihren Eckpunkten die Hauptdachfläche berührt) — <see cref="RingFinder"/> lehnt das
-    /// dort korrekt ab, statt eine der Schleifen zu erraten. Für jede so beteiligte Schleife außer
-    /// einer wird der Pinch-Vertex auf einen neuen, koordinatengleichen Punkt dupliziert (reine
-    /// Index-Duplizierung, keine neue Geometrie); danach hat der ursprüngliche Vertex überall Grad
-    /// ≤ 2, und die nachfolgende, unveränderte Ring-zu-Fläche-Zuordnung (inkl. Loch-Bildung in der
-    /// Trägerfläche, siehe unten) kann jede Schleife eigenständig verarbeiten. Rein additiv/
-    /// opportunistisch: kann eine Schleife nicht eindeutig verfolgt werden (z. B. weil sie durch
-    /// einen weiteren, noch unbehandelten Pinch-Vertex läuft), bleibt der betroffene Vertex
-    /// unangetastet — der bisherige Fehlerpfad (<c>LeftoverEdgesAtEnd</c>) greift dann unverändert,
-    /// kein Korrektheitsrisiko gegenüber dem Verhalten vor diesem Schritt.
+    /// Wiederholt <see cref="TrySeparatePinchLoopsPass"/> bis zu einem Fixpunkt (gleiches Muster wie
+    /// <see cref="SynchronizeCollinearPoints"/>): ein einzelner Durchlauf verwendet einen EINMALIGEN
+    /// Grad-Snapshot der Restkanten für alle darin gefundenen Pinch-Vertices — löst der Durchlauf
+    /// einen Vertex A auf, dessen Nachbar-Vertex B im selben Snapshot noch als blockierend galt,
+    /// bleibt B trotzdem unangetastet (der Snapshot ist eingefroren). Bei mehreren benachbarten/
+    /// verketteten Pinch-Punkten (z. B. mehrere Dachgauben nahe beieinander) löst ein erneuter
+    /// Durchlauf mit frischem Snapshot solche vormals blockierten Vertices dann auf. Terminiert
+    /// garantiert: jeder Durchlauf, der Fortschritt meldet, hat mindestens einen Vertex endgültig
+    /// aufgelöst (monoton sinkende Zahl verbleibender Pinch-Vertices); <c>guard</c> ist reine
+    /// Sicherheitsobergrenze.
     /// </summary>
     private void TrySeparatePinchLoops(Dictionary<OrientedEdge, int> edges)
+    {
+        int guard = edges.Count + 4;
+        while (TrySeparatePinchLoopsPass(edges) && guard-- > 0)
+        {
+            // Nächster Durchlauf: TrySeparatePinchLoopsPass baut degree/outBySource aus dem jetzt
+            // bereits mutierten edges-Stand neu auf — vormals blockierte Vertices (deren
+            // blockierender Nachbar inzwischen aufgelöst wurde) können jetzt gelingen.
+        }
+    }
+
+    /// <summary>
+    /// Ein einzelner Durchlauf: löst Vertex-Pinches in den übrig gebliebenen Randkanten
+    /// <paramref name="edges"/> auf, bevor <see cref="RingFinder.TryExtractSafeRings"/> aufgerufen
+    /// wird: an einem Vertex mit Grad > 2 berühren sich mehrere sonst getrennte Randschleifen im
+    /// selben 3D-Punkt (z. B. eine Dachgaube, die nur an ihren Eckpunkten die Hauptdachfläche
+    /// berührt) — <see cref="RingFinder"/> lehnt das dort korrekt ab, statt eine der Schleifen zu
+    /// erraten. Für jede so beteiligte Schleife außer einer wird der Pinch-Vertex auf einen neuen,
+    /// koordinatengleichen Punkt dupliziert (reine Index-Duplizierung, keine neue Geometrie); danach
+    /// hat der ursprüngliche Vertex überall Grad ≤ 2, und die nachfolgende, unveränderte
+    /// Ring-zu-Fläche-Zuordnung (inkl. Loch-Bildung in der Trägerfläche, siehe unten) kann jede
+    /// Schleife eigenständig verarbeiten. Rein additiv/opportunistisch: kann eine Schleife nicht
+    /// eindeutig verfolgt werden (z. B. weil sie durch einen weiteren, noch unbehandelten
+    /// Pinch-Vertex läuft), bleibt der betroffene Vertex in DIESEM Durchlauf unangetastet — ein
+    /// Folgedurchlauf (<see cref="TrySeparatePinchLoops"/>) kann ihn lösen, sobald der blockierende
+    /// Nachbar aufgelöst ist; bleibt er auch dann blockiert, greift der bisherige Fehlerpfad
+    /// (<c>LeftoverEdgesAtEnd</c>) unverändert, kein Korrektheitsrisiko gegenüber dem Verhalten vor
+    /// diesem Schritt. Liefert <c>true</c>, wenn in diesem Durchlauf mindestens ein Vertex aufgelöst
+    /// wurde (Signal für <see cref="TrySeparatePinchLoops"/>, einen weiteren Durchlauf zu versuchen).
+    /// </summary>
+    private bool TrySeparatePinchLoopsPass(Dictionary<OrientedEdge, int> edges)
     {
         var degree = new Dictionary<int, int>();
         var outBySource = new Dictionary<int, List<OrientedEdge>>();
@@ -455,6 +482,7 @@ public sealed partial class BuildingPartSolid
             list.Add(edge);
         }
 
+        bool anyResolved = false;
         foreach (var (vertex, vertexDegree) in degree)
         {
             if (vertexDegree <= 2)
@@ -489,6 +517,7 @@ public sealed partial class BuildingPartSolid
 #if DEBUG
             Diagnostics.VertexPinchResolved++;
 #endif
+            anyResolved = true;
             foreach (var loopEdges in traces)
             {
                 int newIndex = Points.Count;
@@ -512,6 +541,8 @@ public sealed partial class BuildingPartSolid
                 edges[new OrientedEdge(lastOld.Source, newIndex)] = ownerLast;
             }
         }
+
+        return anyResolved;
     }
 
     /// <summary>
