@@ -188,6 +188,74 @@ public sealed class SurfaceContour
     public bool TryRemovePoint(int pointIndex) => TryRemovePointCore(pointIndex);
 
     /// <summary>
+    /// Teilt die Kante zwischen den Punkten <paramref name="a"/> und <paramref name="b"/> (in
+    /// welcher Richtung auch immer diese Kontur sie führt) am neuen Punkt <paramref name="newIndex"/>
+    /// auf — für den „durchlaufenden" Owner (typischerweise die Wand) in <c>TryResolveLongPinchEdges</c>
+    /// (<c>BuildingPartSolid.Orientation.cs</c>), der BEIDE Teilstrecken behält: <c>a</c> und <c>b</c>
+    /// bleiben eigene Punkte, <paramref name="newIndex"/> (der 3-Ebenen-Schnittpunkt) wird als
+    /// Zwischenpunkt eingefügt. Liefert <c>false</c>, wenn diese Kontur weder <c>(a,b)</c> noch
+    /// <c>(b,a)</c> als Kante führt — dann bleibt sie unangetastet.
+    /// </summary>
+    public bool TrySplitEdgeAt(int a, int b, int newIndex)
+    {
+        bool forward;
+        if (Edges.Contains(new OrientedEdge(a, b)))
+        {
+            forward = true;
+        }
+        else if (Edges.Contains(new OrientedEdge(b, a)))
+        {
+            forward = false;
+        }
+        else
+        {
+            return false;
+        }
+
+        Edges.Remove(forward ? new OrientedEdge(a, b) : new OrientedEdge(b, a));
+        if (forward)
+        {
+            Edges.Add(new OrientedEdge(a, newIndex));
+            Edges.Add(new OrientedEdge(newIndex, b));
+        }
+        else
+        {
+            Edges.Add(new OrientedEdge(b, newIndex));
+            Edges.Add(new OrientedEdge(newIndex, a));
+        }
+        PointIndices.Add(newIndex);
+        return true;
+    }
+
+    /// <summary>
+    /// Ersetzt JEDES Vorkommen von <paramref name="oldIndex"/> in dieser Kontur (alle anliegenden
+    /// Kanten, <see cref="PointIndices"/>) durch <paramref name="newIndex"/> — für den „a-seitigen"
+    /// bzw. „b-seitigen" Owner in <c>TryResolveLongPinchEdges</c>: anders als beim durchlaufenden
+    /// Owner (<see cref="TrySplitEdgeAt"/>) reicht hier ein reiner Kanten-Split NICHT aus, da die
+    /// jeweils andere, an <paramref name="oldIndex"/> anschließende Kante sonst an der alten
+    /// Vertex-ID hängen bliebe (hängender/inkonsistenter Rand) — die vollständige Umbenennung
+    /// verschiebt auch diese Nachbarkante korrekt auf den neuen Punkt. Liefert <c>false</c>, wenn
+    /// <paramref name="oldIndex"/> in dieser Kontur nicht vorkommt.
+    /// </summary>
+    public bool TryRenamePoint(int oldIndex, int newIndex)
+    {
+        if (!PointIndices.Contains(oldIndex))
+            return false;
+
+        var updatedEdges = new HashSet<OrientedEdge>(Edges.Count);
+        foreach (var edge in Edges)
+        {
+            int src = edge.Source == oldIndex ? newIndex : edge.Source;
+            int tgt = edge.Target == oldIndex ? newIndex : edge.Target;
+            updatedEdges.Add(new OrientedEdge(src, tgt));
+        }
+        Edges = updatedEdges;
+        PointIndices.Remove(oldIndex);
+        PointIndices.Add(newIndex);
+        return true;
+    }
+
+    /// <summary>
     /// Prüft ohne Mutation, ob <see cref="TryRemovePoint"/> für diesen Punkt gelingen würde (genau
     /// ein eingehender und ein ausgehender Kantenpartner). Für Aufrufer, die erst bei ALLEN
     /// beteiligten Konturen die Machbarkeit sicherstellen müssen, bevor irgendeine Mutation

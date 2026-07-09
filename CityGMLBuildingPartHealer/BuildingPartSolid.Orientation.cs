@@ -93,6 +93,11 @@ public sealed partial class BuildingPartSolid
         // Rein additiv/opportunistisch, gleiches Sicherheitsnetz-Prinzip wie oben.
         TryCollapseShortPinchEdges(participants);
 
+        // Lange Non-Manifold-Kanten (First/Grat zweier Dachflächen trifft eine Wand-Traufe über
+        // einen ganzen Kanten-Lauf statt nur in einem Punkt) per 3-Ebenen-Schnittpunkt auflösen.
+        // Rein additiv/opportunistisch, gleiches Sicherheitsnetz-Prinzip wie oben.
+        TryResolveLongPinchEdges(participants);
+
         if (!TryBuildAdjacency(participants, out var adjacency, out int conflictA, out int conflictB))
         {
 #if DEBUG
@@ -311,6 +316,7 @@ public sealed partial class BuildingPartSolid
         public static int NonManifoldVertexPinch;
         public static int VertexPinchResolved;
         public static int VertexPinchUnresolved;
+        public static int LongPinchResolved;
 
         public static void PrintSummary()
         {
@@ -325,6 +331,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Non-Manifold-Klassifikation: Kante-Merge-Kandidat={NonManifoldEdgeMergeCandidate}, Kante-Pinch={NonManifoldEdgePinch}, Vertex-Pinch={NonManifoldVertexPinch}");
             Console.WriteLine($"  Kante-Pinch Längenverteilung: <5cm={EdgePinchLenBucket0}, 5-10cm={EdgePinchLenBucket1}, 10-20cm={EdgePinchLenBucket2}, 20-50cm={EdgePinchLenBucket3}, 50cm-1m={EdgePinchLenBucket4}, >1m={EdgePinchLenBucket5}");
             Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
+            Console.WriteLine($"  Lange Kanten-Pinches per Ebenenschnitt aufgelöst (D6): {LongPinchResolved}");
         }
     }
 
@@ -785,6 +792,170 @@ public sealed partial class BuildingPartSolid
                 SurfaceContours[s].TryRemovePoint(b);
             }
         }
+    }
+
+    /// <summary>
+    /// Löst lange Non-Manifold-Kanten (>2 Owner, kein koplanares Paar, Länge ≥
+    /// <see cref="Precision.PinchEdgeThreshold"/> — die von <see cref="TryCollapseShortPinchEdges"/>
+    /// nicht erfasste Restklasse) per echtem Ebenenschnitt auf: First/Grat zweier Dachflächen trifft
+    /// eine Wand-Traufe scheinbar über den ganzen Kanten-Lauf, tatsächlich aber nur in einem Punkt —
+    /// dem 3-Ebenen-Schnittpunkt von Wand + beiden Dachflächen (<see cref="IPlane.IntersectThreePlanes"/>,
+    /// dieselbe Mathematik wie <see cref="TryRecalculateVertex"/> für gewöhnliche Mehrflächen-Vertices,
+    /// hier nur vorgelagert angewendet, um die Kante an der richtigen Stelle zu teilen). Beschränkt
+    /// sich bewusst auf die Kombination „eine Vertikalebene (Wand) + zwei generische/Dachebenen":
+    /// bei drei Vertikalebenen (mehrere Gebäudeflügel treffen an einer vertikalen Ecke zusammen) hat
+    /// <see cref="IPlane.IntersectThreePlanes"/> keinen eindeutigen Schnittpunkt (Rückgabe <c>false</c>)
+    /// — dieser Fall bleibt bewusst unangetastet, braucht eine echte Volumenteilung statt eines
+    /// Ebenenschnitts. Sicherheitsnetz durchgehend: jede Plausibilitätsprüfung kann sauber abbrechen,
+    /// dann bleibt die Kante unverändert und der bestehende <see cref="TryBuildAdjacency"/>-Fehlerpfad
+    /// greift wie bisher.
+    /// </summary>
+    private void TryResolveLongPinchEdges(BitSet participants)
+    {
+        var edgeOwners = new Dictionary<(int, int), List<int>>();
+        foreach (int s in participants)
+        {
+            foreach (var edge in SurfaceContours[s].Edges)
+            {
+                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                if (!edgeOwners.TryGetValue(key, out var owners))
+                {
+                    owners = new List<int>(2);
+                    edgeOwners[key] = owners;
+                }
+                if (!owners.Contains(s))
+                    owners.Add(s);
+            }
+        }
+
+        foreach (var ((a, b), owners) in edgeOwners)
+        {
+            if (owners.Count != 3)
+                continue;
+
+            // Neu erfassen statt vor der Schleife: ein vorheriger Schleifendurchlauf kann per
+            // Points.Add(...) das Backing-Array reallozieren, ein vorher erfasster Span wäre dann
+            // veraltet (führte zu IndexOutOfRangeException bei mehreren langen Pinches im selben Part).
+            var pointSpan = CollectionsMarshal.AsSpan(Points);
+
+            bool coplanarPairFound = false;
+            for (int i = 0; i < 3 && !coplanarPairFound; i++)
+            {
+                for (int j = i + 1; j < 3; j++)
+                {
+                    if (SurfacePlanes[owners[i]].DiHedralAngleCosTo(SurfacePlanes[owners[j]]) >= 0.7071)
+                    {
+                        coplanarPairFound = true;
+                        break;
+                    }
+                }
+            }
+            if (coplanarPairFound)
+                continue;
+
+            var pa = pointSpan[a];
+            var pb = pointSpan[b];
+            var dir = pb - pa;
+            double lenSq = dir.GetElement(0) * dir.GetElement(0) + dir.GetElement(1) * dir.GetElement(1) + dir.GetElement(2) * dir.GetElement(2);
+            if (lenSq < Precision.PinchEdgeThreshold * Precision.PinchEdgeThreshold)
+                continue; // TryCollapseShortPinchEdges ist für die kurze Klasse zuständig.
+
+            // Genau eine Vertikalebene (Wand) als "durchlaufenden" Owner identifizieren; die übrigen
+            // zwei Kombinationen (0 oder ≥2 Vertikalebenen) sind entweder kein bekanntes Muster oder
+            // die singuläre Mehr-Wand-Ecke (Muster A) — bewusst unangetastet lassen.
+            int throughPos = -1;
+            int verticalCount = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                if (SurfacePlanes[owners[i]] is VerticalPlane)
+                {
+                    verticalCount++;
+                    throughPos = i;
+                }
+            }
+            if (verticalCount != 1)
+                continue;
+
+            int wallOwner = owners[throughPos];
+            int roofA = owners[(throughPos + 1) % 3];
+            int roofB = owners[(throughPos + 2) % 3];
+
+            var mid = (pa + pb) * Vector256.Create(0.5, 0.5, 0.5, 0.5);
+            if (!IPlane.IntersectThreePlanes(SurfacePlanes[wallOwner], SurfacePlanes[roofA], SurfacePlanes[roofB],
+                    mid, out var p, out _))
+                continue; // Singulär (Muster A) oder sonst nicht auflösbar.
+
+            // Plausibilität: P muss nahe der Geraden a-b liegen und darf nicht weit über das Segment
+            // hinausragen (großzügige Marge, da reale Digitalisierung leicht über die Endpunkte
+            // hinausragen kann).
+            var ap = p - pa;
+            double t = (ap.GetElement(0) * dir.GetElement(0) + ap.GetElement(1) * dir.GetElement(1) + ap.GetElement(2) * dir.GetElement(2)) / lenSq;
+            if (t < -0.5 || t > 1.5)
+                continue;
+            var onLine = pa + dir * Vector256.Create(t, t, t, t);
+            var perp = p - onLine;
+            double perpDistSq = perp.GetElement(0) * perp.GetElement(0) + perp.GetElement(1) * perp.GetElement(1) + perp.GetElement(2) * perp.GetElement(2);
+            if (perpDistSq > 9 * Precision.PointThresholdSquared)
+                continue;
+
+            // roofA/roofB nach a-Seite/b-Seite zuordnen: Durchschnittsposition ihrer ÜBRIGEN Punkte
+            // (außer a,b) entlang der a→b-Richtung projizieren — die Fläche, deren übrige Punkte im
+            // Mittel näher an a liegen, ist a-seitig.
+            if (!TryGetAverageProjection(roofA, a, b, pa, dir, lenSq, pointSpan, out double avgTA))
+                continue;
+            if (!TryGetAverageProjection(roofB, a, b, pa, dir, lenSq, pointSpan, out double avgTB))
+                continue;
+            if (Math.Abs(avgTA - avgTB) < 0.05)
+                continue; // Zuordnung nicht eindeutig genug.
+
+            int aSideOwner = avgTA < avgTB ? roofA : roofB;
+            int bSideOwner = avgTA < avgTB ? roofB : roofA;
+
+            int newIndex = Points.Count;
+            Points.Add(p);
+            PointSurfaces.Add(new BitSet());
+
+            SurfaceContours[wallOwner].TrySplitEdgeAt(a, b, newIndex);
+            SurfaceContours[aSideOwner].TryRenamePoint(b, newIndex);
+            SurfaceContours[bSideOwner].TryRenamePoint(a, newIndex);
+#if DEBUG
+            Diagnostics.LongPinchResolved++;
+#endif
+        }
+    }
+
+    /// <summary>
+    /// Projiziert alle Punkte der Kontur <paramref name="surfaceIndex"/> außer <paramref name="a"/>/
+    /// <paramref name="b"/> selbst auf die Gerade durch <paramref name="a"/> in Richtung
+    /// <paramref name="dir"/> (Parameter <c>t</c>, 0 = <paramref name="a"/>, 1 = <paramref name="b"/>)
+    /// und liefert den Mittelwert. Für <see cref="TryResolveLongPinchEdges"/>: bestimmt, ob eine
+    /// Dachfläche eher a-seitig (kleineres t) oder b-seitig (größeres t) liegt. Liefert <c>false</c>,
+    /// wenn die Kontur außer <paramref name="a"/>/<paramref name="b"/> keine weiteren Punkte hat.
+    /// </summary>
+    private bool TryGetAverageProjection(
+        int surfaceIndex, int a, int b,
+        Vector256<double> origin, Vector256<double> dir, double lenSq,
+        ReadOnlySpan<Vector256<double>> pointSpan,
+        out double averageT)
+    {
+        double sum = 0;
+        int count = 0;
+        foreach (int pi in SurfaceContours[surfaceIndex].PointIndices)
+        {
+            if (pi == a || pi == b)
+                continue;
+            var v = pointSpan[pi] - origin;
+            double t = (v.GetElement(0) * dir.GetElement(0) + v.GetElement(1) * dir.GetElement(1) + v.GetElement(2) * dir.GetElement(2)) / lenSq;
+            sum += t;
+            count++;
+        }
+        if (count == 0)
+        {
+            averageT = 0;
+            return false;
+        }
+        averageT = sum / count;
+        return true;
     }
 
     /// <summary>
