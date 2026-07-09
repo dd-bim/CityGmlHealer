@@ -38,6 +38,23 @@ public sealed partial class Triangulation
         var p = _points[v];
         int startTri = Locate(p);
 
+        // Vorpfad: liegt v exakt auf einer Kante des per Locate gefundenen Dreiecks (statt echt im
+        // Inneren), wäre ein Fächer-Dreieck gegen diese Kante entartet (Fläche 0) -- der bestehende
+        // Kavitäts-Flood unten würde das über seinen Entartungs-Check weiter unten erst nach vollem
+        // Kavitäts-Wachstum erkennen und ergebnislos abbrechen. Stattdessen direkt die Kante splitten
+        // (Array-Äquivalent zu Partition.InsertPoints Fallunterscheidung SplitTriangle vs.
+        // SplitHalfedge). Nur für den Fall, dass beide Nachbardreiecke der Kante real sind -- liegt v
+        // exakt auf der aktuellen Hüllkante (Nachbarseite ist ein Ghost-Dreieck), bleibt das bewusst
+        // dem bestehenden Kavitäts-Pfad überlassen (Hüllerweiterungs-Sonderfall, hier nicht gelöst).
+        if (!IsGhostTriangle(startTri) && TryFindExactEdgeMatch(startTri, p, out int onEdge))
+        {
+#if DEBUG
+            InsertDiagnostics.EdgeSplitPrePathTaken++;
+#endif
+            SplitEdgeAtVertex(onEdge, v);
+            return true;
+        }
+
         _cavitySet.Clear();
         _cavityQueue.Clear();
         _cavityList.Clear();
@@ -120,7 +137,19 @@ public sealed partial class Triangulation
         {
             int a = ringA[i], b = ringB[i];
             if (IsGhost(a) || IsGhost(b)) continue;
-            if (DeterminantSign(_points[a], _points[b], p) <= 0) return false;
+            int cavityDetSign = DeterminantSign(_points[a], _points[b], p);
+            if (cavityDetSign <= 0)
+            {
+#if DEBUG
+                if (cavityDetSign == 0)
+                {
+                    InsertDiagnostics.CavityDegenerateCollinear++;
+                    if (IsGhostTriangle(TriangleOf(ringOuterTwin[i]))) InsertDiagnostics.CavityDegenerateCollinearHull++;
+                }
+                else InsertDiagnostics.CavityDegenerateWrongSide++;
+#endif
+                return false;
+            }
         }
 
         Span<int> newTriIds = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
@@ -180,6 +209,41 @@ public sealed partial class Triangulation
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Prüft, ob <paramref name="p"/> exakt auf einer der drei Kanten des (nicht-Ghost-)Dreiecks
+    /// <paramref name="t"/> liegt. Da <paramref name="t"/> per <see cref="Locate"/> gefunden wurde,
+    /// sind für alle drei Kanten von <paramref name="t"/> die <see cref="DeterminantSign"/>-Werte
+    /// bereits <c>&gt;= 0</c>; ist einer davon exakt <c>0</c>, liegt <paramref name="p"/> kollinear
+    /// zu dieser Kante -- und, weil die beiden jeweils anderen Kanten von <paramref name="t"/> das
+    /// Gegenteil garantieren, auch echt zwischen deren Endpunkten (Standard-Dreiecks-Fakt, kein
+    /// zusätzlicher Bounding-Box-Test nötig). Liefert nur <c>true</c>, wenn zusätzlich die
+    /// Nachbarseite dieser Kante kein Ghost-Dreieck ist (siehe Aufrufer).
+    /// </summary>
+    private bool TryFindExactEdgeMatch(int t, Vector128<long> p, out int edge)
+    {
+        int baseE = t * 3;
+        int a = _triVerts[baseE], b = _triVerts[baseE + 1], c = _triVerts[baseE + 2];
+
+        if (DeterminantSign(_points[a], _points[b], p) == 0 && !IsGhostTriangle(TriangleOf(Twin(baseE))))
+        {
+            edge = baseE;
+            return true;
+        }
+        if (DeterminantSign(_points[b], _points[c], p) == 0 && !IsGhostTriangle(TriangleOf(Twin(baseE + 1))))
+        {
+            edge = baseE + 1;
+            return true;
+        }
+        if (DeterminantSign(_points[c], _points[a], p) == 0 && !IsGhostTriangle(TriangleOf(Twin(baseE + 2))))
+        {
+            edge = baseE + 2;
+            return true;
+        }
+
+        edge = -1;
+        return false;
     }
 
     /// <summary>
@@ -272,4 +336,24 @@ public sealed partial class Triangulation
             ? DeterminantSign(_points[c], _points[b], p) < 0
             : IsGhost(b) ? DeterminantSign(_points[a], _points[c], p) < 0 : p.MustFlipDelaunay(_points[a], _points[b], _points[c]);
     }
+
+#if DEBUG
+    /// <summary>Temporäre Batch-Diagnose: wie oft der neue Kanten-Split-Vorpfad in InsertPoint greift.</summary>
+    public static class InsertDiagnostics
+    {
+        public static int EdgeSplitPrePathTaken;
+        public static int CavityDegenerateCollinear;
+        public static int CavityDegenerateCollinearHull;
+        public static int CavityDegenerateWrongSide;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation.InsertPoint Diagnostics ===");
+            Console.WriteLine($"  Kanten-Split-Vorpfad genutzt: {EdgeSplitPrePathTaken}");
+            Console.WriteLine($"  Kavitäts-Entartung: kollinear (vom Vorpfad NICHT abgedeckt): {CavityDegenerateCollinear}");
+            Console.WriteLine($"  davon an Hüllkante (Ghost-Nachbar): {CavityDegenerateCollinearHull}");
+            Console.WriteLine($"  Kavitäts-Entartung: falsche Seite (nie fixbar): {CavityDegenerateWrongSide}");
+        }
+    }
+#endif
 }
