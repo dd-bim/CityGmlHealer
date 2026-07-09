@@ -20,11 +20,24 @@ public sealed class SurfaceContour
 
     public double Area { get; private set; }
 
+    /// <summary>
+    /// Für jeden per <see cref="AddCollinearPoints"/> nachträglich (aus einer anderen Fläche)
+    /// eingefügten Punkt: die ursprüngliche, nicht-synthetische Kante (normalisiert, kleinerer Index
+    /// zuerst) dieser Kontur, auf der er liegt — bei Ketten mehrerer Einfügungen auf derselben Kante
+    /// wird transitiv die jeweils älteste (nicht-synthetische) Ursprungskante weitergereicht, nicht
+    /// die zuletzt gesplittete Zwischenkante. Ermöglicht <c>TryResolveRedundantSyntheticEdge</c>
+    /// (<c>BuildingPartSolid.Orientation.cs</c>) zu erkennen, ob eine Non-Manifold-Kante bei einem
+    /// Owner nur durch überschüssige Kollinearpunkt-Propagation entstanden ist (dessen Ursprungskante
+    /// weicht dann von der der übrigen, echten Owner ab).
+    /// </summary>
+    public Dictionary<int, (int A, int B)> SyntheticPointOrigins { get; private set; }
+
     public SurfaceContour()
     {
         PointIndices = new BitSet();
         Edges = [];
         Area = 0;
+        SyntheticPointOrigins = [];
     }
 
     public SurfaceContour(BitSet pointIndices, HashSet<OrientedEdge> edges, double area)
@@ -32,6 +45,7 @@ public sealed class SurfaceContour
         PointIndices = pointIndices;
         Edges = edges ?? throw new ArgumentNullException(nameof(edges));
         Area = area;
+        SyntheticPointOrigins = [];
     }
 
     public SurfaceContour(HashSet<OrientedEdge> edges, double area)
@@ -43,6 +57,7 @@ public sealed class SurfaceContour
         }
         Edges = edges;
         Area = area;
+        SyntheticPointOrigins = [];
     }
 
     public bool IsInValid => PointIndices.Count < 3 || Edges.Count < 3;
@@ -80,7 +95,11 @@ public sealed class SurfaceContour
             invertedEdges.Add(edge.Flipped);
         }
         var invertedPointIndices = PointIndices;
-        return new SurfaceContour(invertedPointIndices, invertedEdges, Area);
+        return new SurfaceContour(invertedPointIndices, invertedEdges, Area)
+        {
+            // Kantenrichtung dreht sich, die Ursprungs-Zuordnung je Punkt bleibt unverändert gültig.
+            SyntheticPointOrigins = SyntheticPointOrigins
+        };
     }
 
     public bool AddCollinearPoints(
@@ -100,6 +119,17 @@ public sealed class SurfaceContour
                 var tgt = points3d[edge.Target];
                 if (p.IsCollinearBetween(precision, src, tgt))
                 {
+                    // Ursprungskante für pi festhalten: liegt bereits einer der beiden Endpunkte der
+                    // gerade gesplitteten Kante selbst auf einer fremden Ursprungskante (Kette
+                    // mehrerer Einfügungen), diese weiterreichen statt der Zwischenkante — sonst ist
+                    // die gerade gesplittete Kante selbst die (nicht-synthetische) Ursprungskante.
+                    if (!SyntheticPointOrigins.TryGetValue(edge.Source, out var origin)
+                        && !SyntheticPointOrigins.TryGetValue(edge.Target, out origin))
+                    {
+                        origin = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                    }
+                    SyntheticPointOrigins[pi] = origin;
+
                     PointIndices.Add(pi);
                     SplitEdge(edge, pi);
                     added = true;
@@ -122,6 +152,46 @@ public sealed class SurfaceContour
         var newEdge1 = new OrientedEdge { Source = oldEdge.Source, Target = splitPointIdx };
         var newEdge2 = new OrientedEdge { Source = splitPointIdx, Target = oldEdge.Target };
         return Edges.Add(newEdge1) && Edges.Add(newEdge2);
+    }
+
+    /// <summary>
+    /// Macht das Einfügen eines per <see cref="AddCollinearPoints"/> nachträglich übernommenen Punktes
+    /// wieder rückgängig: verschmilzt seine beiden aktuell anliegenden Kanten wieder zu einer und
+    /// entfernt ihn aus <see cref="PointIndices"/>/<see cref="SyntheticPointOrigins"/>. Für
+    /// <c>TryResolveRedundantSyntheticEdge</c> (<c>BuildingPartSolid.Orientation.cs</c>): löst eine
+    /// Non-Manifold-Kante auf, die nur entstand, weil dieser Punkt hier überschüssig propagiert wurde.
+    /// Liefert <c>false</c>, wenn der Punkt nicht (mehr) synthetisch ist oder nicht genau einen
+    /// eingehenden und einen ausgehenden Kantenpartner hat (z. B. weil er zwischenzeitlich anderweitig
+    /// verändert wurde) — dann bleibt die Kontur unangetastet.
+    /// </summary>
+    public bool TryRevertSyntheticPoint(int pointIndex)
+    {
+        if (!SyntheticPointOrigins.ContainsKey(pointIndex))
+            return false;
+
+        OrientedEdge? incoming = null, outgoing = null;
+        foreach (var edge in Edges)
+        {
+            if (edge.Target == pointIndex)
+            {
+                if (incoming.HasValue) return false;
+                incoming = edge;
+            }
+            if (edge.Source == pointIndex)
+            {
+                if (outgoing.HasValue) return false;
+                outgoing = edge;
+            }
+        }
+        if (!incoming.HasValue || !outgoing.HasValue)
+            return false;
+
+        Edges.Remove(incoming.Value);
+        Edges.Remove(outgoing.Value);
+        Edges.Add(new OrientedEdge(incoming.Value.Source, outgoing.Value.Target));
+        PointIndices.Remove(pointIndex);
+        SyntheticPointOrigins.Remove(pointIndex);
+        return true;
     }
 
     public SurfaceContour Merge(in Precision precision, ReadOnlySpan<Vector256<double>> points, SurfaceContour other)

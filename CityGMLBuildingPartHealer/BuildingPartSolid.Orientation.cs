@@ -80,10 +80,18 @@ public sealed partial class BuildingPartSolid
 
         SynchronizeCollinearPoints(participants, pointSpan);
 
+        // Non-Manifold-Kanten, die nur durch überschüssige Kollinearpunkt-Propagation entstanden
+        // sind (SynchronizeCollinearPoints trägt einen Punkt auch dort nach, wo er zufällig
+        // innerhalb der Punkttoleranz auf einer fremden, eigentlich unbeteiligten Kante liegt),
+        // auflösen, BEVOR TryBuildAdjacency prüft. Rein additiv/opportunistisch: bleibt eine Kante
+        // dennoch bei >2 Ownern, greift unten exakt der bisherige Fehlerpfad.
+        TryResolveRedundantSyntheticEdges(participants);
+
         if (!TryBuildAdjacency(participants, out var adjacency, out int conflictA, out int conflictB))
         {
 #if DEBUG
             Diagnostics.AdjacencyConflict++;
+            ClassifyNonManifoldEdges(participants);
 #endif
             SurfaceErrors[conflictA] |= SurfaceError.InvalidTopology;
             SurfaceErrors[conflictB] |= SurfaceError.InvalidTopology;
@@ -137,6 +145,17 @@ public sealed partial class BuildingPartSolid
             // All edges are connected, so the mesh is closed
             return true;
         }
+
+        // Vertex-Pinches (Grad > 2: mehrere sonst getrennte Randschleifen berühren sich im selben
+        // Punkt, z. B. eine Dachgaube, die nur an ihren Eckpunkten die Hauptdachfläche berührt)
+        // auflösen, BEVOR RingFinder sie mangels eindeutiger Fortsetzung unangetastet lässt. Rein
+        // additiv/opportunistisch: bleibt danach dennoch ein Grad->2-Knoten übrig, greift unten
+        // exakt der bisherige Fehlerpfad.
+        TrySeparatePinchLoops(edges);
+        // TrySeparatePinchLoops kann Points.Add(...) auslösen (Pinch-Vertex-Duplizierung); die davor
+        // erfasste pointSpan kann dadurch auf ein reallozierte, veraltetes Backing-Array zeigen —
+        // vor jeder weiteren Verwendung neu erfassen.
+        pointSpan = CollectionsMarshal.AsSpan(Points);
 
         // Schließe Ringe
         if (!RingFinder.TryExtractSafeRings(edges, out var rings))
@@ -252,7 +271,10 @@ public sealed partial class BuildingPartSolid
 
 #if DEBUG
         if (edges.Count != 0)
+        {
             Diagnostics.LeftoverEdgesAtEnd++;
+            ClassifyNonManifoldVertices(edges);
+        }
         else
             Diagnostics.SuccessViaRings++;
 #endif
@@ -272,6 +294,11 @@ public sealed partial class BuildingPartSolid
         public static int SuccessViaRings;
         public static int NonManifoldConflicts;
         public static int PairFlipConflicts;
+        public static int NonManifoldEdgeMergeCandidate;
+        public static int NonManifoldEdgePinch;
+        public static int NonManifoldVertexPinch;
+        public static int VertexPinchResolved;
+        public static int VertexPinchUnresolved;
 
         public static void PrintSummary()
         {
@@ -283,9 +310,218 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Plane-Erstellung für neue Dachfläche fehlgeschlagen: {PlaneFail}");
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
             Console.WriteLine($"  Erfolgreich über Ring-Verarbeitung: {SuccessViaRings}");
+            Console.WriteLine($"  Non-Manifold-Klassifikation: Kante-Merge-Kandidat={NonManifoldEdgeMergeCandidate}, Kante-Pinch={NonManifoldEdgePinch}, Vertex-Pinch={NonManifoldVertexPinch}");
+            Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
+        }
+    }
+
+    /// <summary>
+    /// Klassifiziert, bei einer Kante mit mehr als zwei Ownern (echter Non-Manifold-Fund, von
+    /// <see cref="TryBuildAdjacency"/> nur bis zum dritten Owner verfolgt), ob unter den Ownern ein
+    /// koplanares Paar existiert (Diederwinkel-Cosinus ≥ 0.7071, dieselbe Schwelle wie
+    /// <see cref="MergeSurfaces"/>) — dann wäre die Kante durch Verschmelzen der beiden Flächen
+    /// interior zu machen (Merge-Kandidat) — oder ob alle Owner-Paare echt verschieden orientiert
+    /// sind (echter Pinch, nur durch Splitten in mehrere Solids auflösbar). Rein additive
+    /// Diagnose-Zählung, baut die Owner-Multimap unabhängig von <see cref="TryBuildAdjacency"/> neu
+    /// auf, um (anders als dort) alle Owner pro Kante zu sehen, nicht nur die ersten zwei.
+    /// </summary>
+    private void ClassifyNonManifoldEdges(BitSet participants)
+    {
+        var edgeOwners = new Dictionary<(int, int), List<int>>();
+        foreach (int s in participants)
+        {
+            foreach (var edge in SurfaceContours[s].Edges)
+            {
+                bool dir = edge.Source < edge.Target;
+                var key = dir ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                if (!edgeOwners.TryGetValue(key, out var owners))
+                {
+                    owners = new List<int>(2);
+                    edgeOwners[key] = owners;
+                }
+                if (!owners.Contains(s))
+                    owners.Add(s);
+            }
+        }
+
+        foreach (var owners in edgeOwners.Values)
+        {
+            if (owners.Count <= 2)
+                continue;
+
+            bool coplanarPairFound = false;
+            for (int i = 0; i < owners.Count && !coplanarPairFound; i++)
+            {
+                var planeA = SurfacePlanes[owners[i]];
+                for (int j = i + 1; j < owners.Count; j++)
+                {
+                    if (planeA.DiHedralAngleCosTo(SurfacePlanes[owners[j]]) >= 0.7071)
+                    {
+                        coplanarPairFound = true;
+                        break;
+                    }
+                }
+            }
+
+            if (coplanarPairFound)
+                Diagnostics.NonManifoldEdgeMergeCandidate++;
+            else
+                Diagnostics.NonManifoldEdgePinch++;
+        }
+    }
+
+    /// <summary>
+    /// Klassifiziert übrig gebliebene, von <see cref="RingFinder.TryExtractSafeRings"/> bewusst nicht
+    /// extrahierte Randkanten (<paramref name="leftoverEdges"/>): ein Vertex, an dem mehr als zwei
+    /// dieser Kanten enden bzw. beginnen, ist ein Berührpunkt zweier sonst getrennter Randschleifen
+    /// (Vertex-Pinch) — <see cref="RingFinder"/> lehnt das korrekt ab, statt eine der beiden
+    /// Schleifen zu erraten. Rein additive Diagnose-Zählung, kein Zustand wird verändert.
+    /// </summary>
+    private void ClassifyNonManifoldVertices(Dictionary<OrientedEdge, int> leftoverEdges)
+    {
+        var incidence = new Dictionary<int, int>();
+        foreach (var edge in leftoverEdges.Keys)
+        {
+            incidence.TryGetValue(edge.Source, out int sourceCount);
+            incidence[edge.Source] = sourceCount + 1;
+            incidence.TryGetValue(edge.Target, out int targetCount);
+            incidence[edge.Target] = targetCount + 1;
+        }
+
+        foreach (int count in incidence.Values)
+        {
+            if (count > 2)
+                Diagnostics.NonManifoldVertexPinch++;
         }
     }
 #endif
+
+    /// <summary>
+    /// Löst Vertex-Pinches in den übrig gebliebenen Randkanten <paramref name="edges"/> auf, bevor
+    /// <see cref="RingFinder.TryExtractSafeRings"/> aufgerufen wird: an einem Vertex mit Grad > 2
+    /// berühren sich mehrere sonst getrennte Randschleifen im selben 3D-Punkt (z. B. eine Dachgaube,
+    /// die nur an ihren Eckpunkten die Hauptdachfläche berührt) — <see cref="RingFinder"/> lehnt das
+    /// dort korrekt ab, statt eine der Schleifen zu erraten. Für jede so beteiligte Schleife außer
+    /// einer wird der Pinch-Vertex auf einen neuen, koordinatengleichen Punkt dupliziert (reine
+    /// Index-Duplizierung, keine neue Geometrie); danach hat der ursprüngliche Vertex überall Grad
+    /// ≤ 2, und die nachfolgende, unveränderte Ring-zu-Fläche-Zuordnung (inkl. Loch-Bildung in der
+    /// Trägerfläche, siehe unten) kann jede Schleife eigenständig verarbeiten. Rein additiv/
+    /// opportunistisch: kann eine Schleife nicht eindeutig verfolgt werden (z. B. weil sie durch
+    /// einen weiteren, noch unbehandelten Pinch-Vertex läuft), bleibt der betroffene Vertex
+    /// unangetastet — der bisherige Fehlerpfad (<c>LeftoverEdgesAtEnd</c>) greift dann unverändert,
+    /// kein Korrektheitsrisiko gegenüber dem Verhalten vor diesem Schritt.
+    /// </summary>
+    private void TrySeparatePinchLoops(Dictionary<OrientedEdge, int> edges)
+    {
+        var degree = new Dictionary<int, int>();
+        var outBySource = new Dictionary<int, List<OrientedEdge>>();
+        foreach (var edge in edges.Keys)
+        {
+            degree.TryGetValue(edge.Source, out int s);
+            degree[edge.Source] = s + 1;
+            degree.TryGetValue(edge.Target, out int t);
+            degree[edge.Target] = t + 1;
+
+            if (!outBySource.TryGetValue(edge.Source, out var list))
+            {
+                list = new List<OrientedEdge>(2);
+                outBySource[edge.Source] = list;
+            }
+            list.Add(edge);
+        }
+
+        foreach (var (vertex, vertexDegree) in degree)
+        {
+            if (vertexDegree <= 2)
+                continue;
+            if (!outBySource.TryGetValue(vertex, out var outgoing) || outgoing.Count < 2)
+                continue;
+
+            // Für alle bis auf eine der ausgehenden Kanten die zugehörige Schleife bis zurück zum
+            // Vertex verfolgen. Erst wenn ALLE Schleifen sauber (ohne fremden, noch unbehandelten
+            // Pinch-Vertex) verfolgt werden konnten, werden die Duplizierungen tatsächlich angewendet
+            // — sonst bleibt dieser Vertex unangetastet (siehe Zusammenfassung oben).
+            var traces = new List<List<OrientedEdge>>(outgoing.Count - 1);
+            bool safe = true;
+            for (int k = 1; k < outgoing.Count; k++)
+            {
+                if (!TryTraceLoop(outgoing[k], vertex, degree, outBySource, out var loopEdges))
+                {
+                    safe = false;
+                    break;
+                }
+                traces.Add(loopEdges);
+            }
+
+            if (!safe)
+            {
+#if DEBUG
+                Diagnostics.VertexPinchUnresolved++;
+#endif
+                continue;
+            }
+
+#if DEBUG
+            Diagnostics.VertexPinchResolved++;
+#endif
+            foreach (var loopEdges in traces)
+            {
+                int newIndex = Points.Count;
+                Points.Add(Points[vertex]);
+                PointSurfaces.Add(new BitSet());
+
+                var firstOld = loopEdges[0];
+                edges.Remove(firstOld, out int ownerFirst);
+                var lastOld = loopEdges[^1];
+
+                if (lastOld == firstOld)
+                {
+                    // Einzelne Kante bildet die gesamte Schleife (Vertex -> Vertex direkt, ein
+                    // theoretischer Grenzfall): beide Enden auf den neuen Punkt umschreiben.
+                    edges[new OrientedEdge(newIndex, newIndex)] = ownerFirst;
+                    continue;
+                }
+
+                edges[new OrientedEdge(newIndex, firstOld.Target)] = ownerFirst;
+                edges.Remove(lastOld, out int ownerLast);
+                edges[new OrientedEdge(lastOld.Source, newIndex)] = ownerLast;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Verfolgt eine einzelne, am Pinch-Vertex <paramref name="pinchVertex"/> beginnende Schleife
+    /// (<paramref name="startEdge"/>) durch den Restkanten-Graphen (<paramref name="outBySource"/>,
+    /// aus dem ORIGINAL-Kantensatz vor jeder Mutation aufgebaut), bis sie zu <paramref name="pinchVertex"/>
+    /// zurückkehrt. Bricht sicher ab (liefert <c>false</c>), wenn der Pfad einen ANDEREN Vertex mit
+    /// Grad > 2 durchläuft (dort wäre die Fortsetzung mehrdeutig) oder keine eindeutige Fortsetzung
+    /// findet — der Aufrufer lässt den betroffenen Vertex dann unangetastet.
+    /// </summary>
+    private static bool TryTraceLoop(
+        OrientedEdge startEdge,
+        int pinchVertex,
+        Dictionary<int, int> degree,
+        Dictionary<int, List<OrientedEdge>> outBySource,
+        out List<OrientedEdge> loopEdges)
+    {
+        loopEdges = [startEdge];
+        int current = startEdge.Target;
+        // Schutz gegen (hier eigentlich unerwartete) Endlosschleifen bei inkonsistenten Graphen.
+        int guard = outBySource.Count + 4;
+        while (current != pinchVertex)
+        {
+            if (guard-- <= 0)
+                return false;
+            if (degree.GetValueOrDefault(current) > 2)
+                return false;
+            if (!outBySource.TryGetValue(current, out var candidates) || candidates.Count != 1)
+                return false;
+            var next = candidates[0];
+            loopEdges.Add(next);
+            current = next.Target;
+        }
+        return true;
+    }
 
     /// <summary>
     /// Gleicht kollineare Randpunkte zwischen ALLEN teilnehmenden Flächen ab (nicht nur paarweise
@@ -319,6 +555,99 @@ public sealed partial class BuildingPartSolid
                 }
             }
         } while (changed && guard-- > 0);
+    }
+
+    /// <summary>
+    /// Löst Non-Manifold-Kanten (>2 Owner) auf, die nicht auf einer echten 3-Flächen-Konfiguration
+    /// beruhen, sondern rein daraus entstehen, dass <see cref="SynchronizeCollinearPoints"/> einen
+    /// kollinearen Punkt auch bei einem eigentlich unbeteiligten Owner einträgt (er liegt dort
+    /// zufällig, innerhalb der Punkttoleranz, ebenfalls kollinear auf dessen eigener Kante). Kriterium:
+    /// Für jeden Owner wird die Ursprungskante bestimmt (<see cref="SurfaceContour.SyntheticPointOrigins"/>
+    /// eines der beiden Endpunkte, sonst die Kante selbst, falls für diesen Owner nicht-synthetisch).
+    /// Stimmt die Ursprungskante bei ALLEN Ownern bis auf genau einen überein, ist dieser eine Owner
+    /// der überschüssige — seine Beteiligung wird per <see cref="SurfaceContour.TryRevertSyntheticPoint"/>
+    /// zurückgenommen (Kante existiert danach dort nicht mehr). Andernfalls (keine eindeutige Mehrheit,
+    /// z. B. echte 3-Flächen-Pinches) bleibt die Kante unangetastet — der bestehende
+    /// <see cref="TryBuildAdjacency"/>-Fehlerpfad greift dann unverändert, kein Korrektheitsrisiko.
+    /// </summary>
+    private void TryResolveRedundantSyntheticEdges(BitSet participants)
+    {
+        var edgeOwners = new Dictionary<(int, int), List<int>>();
+        foreach (int s in participants)
+        {
+            foreach (var edge in SurfaceContours[s].Edges)
+            {
+                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                if (!edgeOwners.TryGetValue(key, out var owners))
+                {
+                    owners = new List<int>(2);
+                    edgeOwners[key] = owners;
+                }
+                if (!owners.Contains(s))
+                    owners.Add(s);
+            }
+        }
+
+        foreach (var ((a, b), owners) in edgeOwners)
+        {
+            if (owners.Count <= 2)
+                continue;
+
+            var origins = new (int A, int B)[owners.Count];
+            for (int i = 0; i < owners.Count; i++)
+            {
+                var contour = SurfaceContours[owners[i]];
+                if (!contour.SyntheticPointOrigins.TryGetValue(a, out var origin)
+                    && !contour.SyntheticPointOrigins.TryGetValue(b, out origin))
+                {
+                    origin = (a, b);
+                }
+                origins[i] = origin;
+            }
+
+            // Nach Ursprungskante gruppieren: löst nur auf, wenn genau EIN Owner eine abweichende
+            // Ursprungskante hat und ALLE übrigen (>= 2) untereinander übereinstimmen — sonst
+            // (z. B. echte 3-Flächen-Pinches ohne gemeinsame Ursprungskante) unangetastet lassen.
+            var groups = new Dictionary<(int, int), List<int>>();
+            for (int i = 0; i < owners.Count; i++)
+            {
+                if (!groups.TryGetValue(origins[i], out var members))
+                {
+                    members = new List<int>(2);
+                    groups[origins[i]] = members;
+                }
+                members.Add(i);
+            }
+
+            if (groups.Count != 2)
+                continue;
+
+            int minorityIndex = -1;
+            foreach (var members in groups.Values)
+            {
+                if (members.Count == 1)
+                {
+                    minorityIndex = members[0];
+                }
+                else if (members.Count != owners.Count - 1)
+                {
+                    minorityIndex = -1;
+                    break;
+                }
+            }
+
+            if (minorityIndex < 0)
+                continue;
+
+            var minorityContour = SurfaceContours[owners[minorityIndex]];
+            int syntheticEndpoint = minorityContour.SyntheticPointOrigins.ContainsKey(a) ? a
+                : minorityContour.SyntheticPointOrigins.ContainsKey(b) ? b
+                : -1;
+            if (syntheticEndpoint < 0)
+                continue;
+
+            minorityContour.TryRevertSyntheticPoint(syntheticEndpoint);
+        }
     }
 
     /// <summary>
