@@ -379,9 +379,8 @@ public sealed partial class Triangulation
     /// Snap-Rounding-Variante von <see cref="TryConstrainSegment"/>: löst — anders als diese — auch
     /// den Fall, dass die einzufügende Kante eine bereits fixierte Kante wirklich kreuzt (echter
     /// Kantenschnitt), indem der Schnittpunkt aufs Integer-Gitter gerundet und als echter neuer
-    /// Vertex eingefügt wird (<see cref="TrySnapInsertOnEdge"/>), statt wie
-    /// <c>Partition.InsertConstraintSegment</c> exakte <see cref="Fraction"/>-Zwischenpunkte
-    /// zu halten. Läuft iterativ von <paramref name="source"/> Richtung <paramref name="target"/>,
+    /// Vertex eingefügt wird (<see cref="TrySnapInsertOnEdge"/>). 
+    /// Läuft iterativ von <paramref name="source"/> Richtung <paramref name="target"/>,
     /// materialisiert bei jedem Blocker einen neuen Punkt und macht von dort weiter — jeder
     /// Fortschrittsschritt läuft wieder durch <see cref="TryConstrainSegmentCore"/>, sodass ein durch
     /// Rundung entstandenes Folgeproblem automatisch von der nächsten Iteration mit erkannt wird,
@@ -464,9 +463,7 @@ public sealed partial class Triangulation
     /// <summary>
     /// Berechnet den exakten Schnittpunkt von <paramref name="source"/>→<paramref name="target"/>
     /// mit der blockierenden fixierten Kante <paramref name="blockingEdge"/>
-    /// (<see cref="VectorExtensions.Intersect"/>, exakte rationale Position), rundet ihn aufs
-    /// Integer-Gitter (<see cref="Fraction.PointAt"/> liefert den exakten interpolierten Punkt
-    /// direkt im Gitterraum, keine Rückrechnung über <c>min</c>/<c>scaleToInteger</c> nötig) und
+    /// (<see cref="VectorExtensions.TryGetRoundedIntersection"/>) und
     /// fügt ihn — nach bestandenen Guards — per <see cref="SplitFixedEdgeAt"/> als echten Vertex
     /// ein. Guard 1 (Kollision mit einem vorhandenen Endpunkt) behebt gezielt dieselbe Bug-Klasse
     /// wie der dokumentierte, unbehobene Bug in <c>Partition.InsertConstraintSegment</c>
@@ -483,11 +480,8 @@ public sealed partial class Triangulation
         var edgeSrc = _points[edgeOriginV];
         var edgeTgt = _points[edgeDestV];
 
-        if (!Intersect(src, tgt, edgeSrc, edgeTgt, out _, out Fraction posOnEdge))
+        if (!TryGetRoundedIntersection(src, tgt, edgeSrc, edgeTgt, out Vector128<long> snapped))
             return false;
-
-        Vector128<double> exactPoint = posOnEdge.PointAt(edgeSrc, edgeTgt);
-        Vector128<long> snapped = Vector128.ConvertToInt64(Vector128.Round(exactPoint));
 
         // Guard 1: Kollision mit einem der beiden Endpunkte der blockierenden Kante -> auf den
         // vorhandenen Vertex einrasten statt einen (geometrisch identischen) neuen anzulegen.

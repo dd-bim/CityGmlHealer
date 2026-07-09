@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
@@ -217,17 +218,16 @@ public static class VectorExtensions
     }
 
     /// <summary>
-    /// Berechnet den Schnittpunkt zweier Strecken [aSrc,aTgt] und [bSrc,bTgt] exakt als rationale Position
-    /// (<see cref="Fraction"/>) entlang beider Strecken. Liefert <c>false</c>, wenn die Strecken parallel sind
-    /// oder der Schnittpunkt außerhalb einer der beiden Strecken liegt.
-    /// Der Trick <c>signMask = (det &gt;&gt; 63) | 1</c> erzeugt aus dem Vorzeichenbit von <c>det</c> die Werte
-    /// -1 bzw. +1 und normalisiert damit Zähler und Nenner so, dass der Nenner stets positiv ist.
+    /// Berechnet den Schnittpunkt zweier Strecken [aSrc,aTgt] und [bSrc,bTgt] und liefert ihn direkt
+    /// als auf das Integer-Gitter gerundeten <see cref="Vector128{T}"/>-Punkt entlang [bSrc,bTgt].
+    /// Liefert <c>false</c>, wenn die Strecken parallel sind oder der Schnittpunkt außerhalb einer der
+    /// beiden Strecken liegt. Die Rundung erfolgt exakt im <see cref="Int128"/>-Bereich mit Banker's Rounding.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool Intersect(
+    public static bool TryGetRoundedIntersection(
         Vector128<long> aSrc, Vector128<long> aTgt,
         Vector128<long> bSrc, Vector128<long> bTgt,
-        out Fraction posA, out Fraction posB)
+        out Vector128<long> roundedPoint)
     {
         Vector128<long> dA = aTgt - aSrc;
         Vector128<long> dB = bTgt - bSrc;
@@ -246,8 +246,7 @@ public static class VectorExtensions
 
         if (det == 0)
         {
-            posA = default;
-            posB = default;
+            roundedPoint = default;
             return false;
         }
 
@@ -257,10 +256,60 @@ public static class VectorExtensions
         numA *= signMask;
         numB *= signMask;
 
-        bool validA = Fraction.Create(numA, det, out posA);
-        bool validB = Fraction.Create(numB, det, out posB);
+        // Beide Parameter müssen im geschlossenen Intervall [0, det] liegen.
+        if ((ulong)numA > (ulong)det || (ulong)numB > (ulong)det)
+        {
+            roundedPoint = default;
+            return false;
+        }
 
-        return validA && validB;
+        Int128 den128 = det;
+        long bSrcX = bSrc.GetElement(0);
+        long bSrcY = bSrc.GetElement(1);
+        long dxB = dB.GetElement(0);
+        long dyB = dB.GetElement(1);
+
+        long roundedX = RoundInt128ToLong(((Int128)bSrcX * den128) + ((Int128)dxB * (Int128)numB), det);
+        long roundedY = RoundInt128ToLong(((Int128)bSrcY * den128) + ((Int128)dyB * (Int128)numB), det);
+
+        roundedPoint = Vector128.Create(roundedX, roundedY);
+        return true;
+    }
+
+    /// <summary>Rundet <paramref name="numerator"/> / <paramref name="denominator"/> exakt mit Banker's Rounding (ToEven, .5 → gerade).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
+    private static long RoundInt128ToLong(Int128 numerator, long denominator)
+    {
+        Debug.Assert(denominator > 0);
+
+        bool negative = numerator < 0;
+        UInt128 absNum = negative ? (UInt128)(-numerator) : (UInt128)numerator;
+        UInt128 den = (UInt128)denominator;
+
+        UInt128 quotient = absNum / den;
+        UInt128 remainder = absNum % den;
+
+        UInt128 halfDen = den >> 1;
+        bool roundUp;
+        if (remainder < halfDen)
+        {
+            roundUp = false;
+        }
+        else if (remainder > halfDen)
+        {
+            roundUp = true;
+        }
+        else
+        {
+            // Exakt halb: auf gerade runden.
+            roundUp = (quotient & 1) != 0;
+        }
+
+        if (roundUp)
+            quotient += 1;
+
+        long result = (long)quotient;
+        return negative ? -result : result;
     }
 
     /// <summary>
@@ -302,53 +351,6 @@ public static class VectorExtensions
         var pos = (lenA * minorA) + (lenC * minorC);
         var neg = lenB * minorB;
         return pos > neg;
-    }
-
-    /// <summary>
-    /// Bestimmt die exakte relative Position (als <see cref="Fraction"/> zwischen 0 und 1) von p auf der
-    /// Strecke [src, tgt]. Projiziert dazu auf die Achse mit der größeren Ausdehnung, um Divisionen durch
-    /// sehr kleine Werte zu vermeiden. Liefert <c>false</c>, falls p nicht exakt auf der Strecke liegt.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool PositionOf(this Vector128<long> p, Vector128<long> src, Vector128<long> tgt, out Fraction position)
-    {
-        if (p == src)
-        {
-            position = Fraction.Zero;
-            return true;
-        }
-        if (p == tgt)
-        {
-            position = Fraction.One;
-            return true;
-        }
-
-        Vector128<long> dEdge = tgt - src;
-        Vector128<long> dPt = p - src;
-
-        Vector128<long> absEdge = Vector128.Abs(dEdge);
-        long absDx = absEdge.GetElement(0);
-        long absDy = absEdge.GetElement(1);
-
-        long num, den;
-
-        if (absDx >= absDy)
-        {
-            num = dPt.GetElement(0);
-            den = dEdge.GetElement(0);
-        }
-        else
-        {
-            num = dPt.GetElement(1);
-            den = dEdge.GetElement(1);
-        }
-
-        // Nenner auf positives Vorzeichen normalisieren (siehe Intersect).
-        long signMask = (den >> 63) | 1;
-        num *= signMask;
-        den *= signMask;
-
-        return Fraction.Create(num, den, out position);
     }
 
     /// <summary>
