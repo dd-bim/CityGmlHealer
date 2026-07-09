@@ -329,19 +329,29 @@ public static class SurfaceCheck
     /// <see cref="TryCreatePolygonPatch"/> wird hier keine neue Contour rekonstruiert, sondern nur
     /// das bereits feststehende Randpolygon vermascht.
     /// </summary>
+    /// <param name="degenerateContour">
+    /// <c>true</c>, wenn die Kontur im Toleranzmodell flächenlos ist (ihre Kanten heben sich nach
+    /// der Grid-Rasterung vollständig paarweise auf, siehe
+    /// <see cref="Triangulation.TryGetInteriorTriangles"/>) — der Aufrufer kann die Surface dann
+    /// leer exportieren statt die Heilung des gesamten BuildingParts abzubrechen.
+    /// </param>
     internal static bool GetTriangles(
         string surfaceId,
         in Precision precision,
         IPlane surfacePlane,
         SurfaceContour surfaceContour,
         ReadOnlySpan<Vector256<double>> inputPoints3d,
-        out int[] triangles)
+        out int[] triangles,
+        out bool degenerateContour)
     {
+        triangles = [];
+        degenerateContour = false;
+
         if (inputPoints3d.Length < surfaceContour.PointIndices.Count
             || surfaceContour.PointIndices.Count < 3
             || surfaceContour.Edges.Count < 3)
         {
-            goto Failure;
+            return false;
         }
 
         var min = Vector128.Create(double.MaxValue);
@@ -360,17 +370,10 @@ public static class SurfaceCheck
             max = Vector128.Max(max, p);
         }
 
-        if (Triangulation.TryDetermineGridScale(min, max, precision.PointThreshold,
+        return Triangulation.TryDetermineGridScale(min, max, precision.PointThreshold,
                 out var scaleToInteger, out _, out double deduplicationTolerance)
             && TryFastTriangles(min, scaleToInteger, deduplicationTolerance, points2d,
-                surfaceContour, point3dto2dMapping, point2dto3dMapping, out triangles))
-        {
-            return true;
-        }
-
-    Failure:
-        triangles = [];
-        return false;
+                surfaceContour, point3dto2dMapping, point2dto3dMapping, out triangles, out degenerateContour);
     }
 
     /// <summary>
@@ -391,9 +394,11 @@ public static class SurfaceCheck
         SurfaceContour surfaceContour,
         ReadOnlySpan<int> point3dto2dMapping,
         ReadOnlySpan<int> point2dto3dMapping,
-        out int[] triangles)
+        out int[] triangles,
+        out bool degenerateContour)
     {
         triangles = [];
+        degenerateContour = false;
 
         if (!Triangulation.DeduplicateAndSortFirstFace(points2d, min, scaleToInteger, deduplicationTolerance,
                 out var uniqueGridPoints, out var mapping))
@@ -433,10 +438,11 @@ public static class SurfaceCheck
             return false;
         }
 
-        if (!triangulation.TryGetInteriorTriangles(out triangles))
+        if (!triangulation.TryGetInteriorTriangles(out triangles, out degenerateContour))
         {
 #if DEBUG
             ExportFastPathDiagnostics.InteriorFail++;
+            if (degenerateContour) ExportFastPathDiagnostics.DegenerateContour++;
 #endif
             return false;
         }
@@ -461,7 +467,7 @@ public static class SurfaceCheck
     }
 
 #if DEBUG
-    /// <summary>Temporäre Batch-Diagnose: an welcher Stelle TryFastTriangles auf Partition zurückfällt.</summary>
+    /// <summary>Temporäre Batch-Diagnose: an welchem Schritt TryFastTriangles scheitert.</summary>
     public static class ExportFastPathDiagnostics
     {
         public static int Success;
@@ -470,6 +476,7 @@ public static class SurfaceCheck
         public static int ConstrainFail;
         public static int NewVertexFail;
         public static int InteriorFail;
+        public static int DegenerateContour;
 
         public static void PrintSummary()
         {
@@ -480,6 +487,7 @@ public static class SurfaceCheck
             Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped: {ConstrainFail}");
             Console.WriteLine($"  Fehlschlag wegen neuer Snap-Rounding-Vertices: {NewVertexFail}");
             Console.WriteLine($"  Fehlschlag bei TryGetInteriorTriangles: {InteriorFail}");
+            Console.WriteLine($"  davon degenerierte Kontur (leer exportiert statt Part-Abbruch): {DegenerateContour}");
         }
     }
 #endif
