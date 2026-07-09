@@ -114,25 +114,44 @@ public sealed partial class BuildingPartSolid
             }
         }
 #endif
-        if (!TryBuildAdjacency(participants, out var adjacency, out int conflictA, out int conflictB))
+        // D7: PropagationConflict ist derselbe Fehler wie D2 (überschüssige Kollinearpunkt-
+        // Propagation), nur eine Stufe später sichtbar — hier bleibt die Kante ein unauffälliges
+        // 2-Owner-Paar (falsche statt fehlender Zuordnung), von TryBuildAdjacency nicht erkennbar.
+        // Fixpunkt-Retry: bei einem PropagationConflict den synthetischen Endpunkt der konkret
+        // geteilten Kante zurücknehmen (TryResolvePropagationConflict) und die Adjazenz komplett
+        // neu aufbauen, bis entweder Erfolg eintritt oder kein synthetischer Endpunkt mehr gefunden
+        // wird (Sicherheitsnetz — dann greift der bisherige Fehlerpfad unverändert).
+        int propagationGuard = participants.Count + 4;
+        Dictionary<int, List<(int Neighbor, bool Flip)>> adjacency;
+        int conflictA, conflictB;
+        while (true)
         {
+            if (!TryBuildAdjacency(participants, out adjacency, out conflictA, out conflictB))
+            {
 #if DEBUG
-            Diagnostics.AdjacencyConflict++;
-            ClassifyNonManifoldEdges(participants);
+                Diagnostics.AdjacencyConflict++;
+                ClassifyNonManifoldEdges(participants);
 #endif
-            SurfaceErrors[conflictA] |= SurfaceError.InvalidTopology;
-            SurfaceErrors[conflictB] |= SurfaceError.InvalidTopology;
-            return false;
-        }
+                SurfaceErrors[conflictA] |= SurfaceError.InvalidTopology;
+                SurfaceErrors[conflictB] |= SurfaceError.InvalidTopology;
+                return false;
+            }
 
-        if (!TryPropagateOrientation(participants, grounds, adjacency, out conflictA, out conflictB))
-        {
+            if (TryPropagateOrientation(participants, grounds, adjacency, out conflictA, out conflictB))
+                break;
+
+            if (propagationGuard-- <= 0 || !TryResolvePropagationConflict(conflictA, conflictB))
+            {
 #if DEBUG
-            Diagnostics.PropagationConflict++;
+                Diagnostics.PropagationConflict++;
 #endif
-            SurfaceErrors[conflictA] |= SurfaceError.InvalidTopology;
-            SurfaceErrors[conflictB] |= SurfaceError.InvalidTopology;
-            return false;
+                SurfaceErrors[conflictA] |= SurfaceError.InvalidTopology;
+                SurfaceErrors[conflictB] |= SurfaceError.InvalidTopology;
+                return false;
+            }
+#if DEBUG
+            Diagnostics.PropagationConflictResolved++;
+#endif
         }
 
         // Offene Randkantenmenge einmalig aus dem finalen, konsistent orientierten Zustand
@@ -315,6 +334,7 @@ public sealed partial class BuildingPartSolid
         public static int PreCheck;
         public static int AdjacencyConflict;
         public static int PropagationConflict;
+        public static int PropagationConflictResolved;
         public static int RingFinderFail;
         public static int PlaneFail;
         public static int LeftoverEdgesAtEnd;
@@ -340,6 +360,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  PreCheck (grounds/walls/roofs Mindestanzahl): {PreCheck}");
             Console.WriteLine($"  Adjacency-Konflikt (davon Non-Manifold={NonManifoldConflicts}, PairFlip={PairFlipConflicts}): {AdjacencyConflict}");
             Console.WriteLine($"  Propagation-Konflikt (BFS-Rückkante inkonsistent): {PropagationConflict}");
+            Console.WriteLine($"  Propagation-Konflikt per Synthetic-Point-Revert aufgelöst (D7): {PropagationConflictResolved}");
             Console.WriteLine($"  RingFinder fehlgeschlagen: {RingFinderFail}");
             Console.WriteLine($"  Plane-Erstellung für neue Dachfläche fehlgeschlagen: {PlaneFail}");
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
@@ -1141,6 +1162,53 @@ public sealed partial class BuildingPartSolid
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Löst einen von <see cref="TryPropagateOrientation"/> gemeldeten Konflikt zwischen zwei direkt
+    /// benachbarten Flächen (D7): dieselbe Ursache wie <see cref="TryResolveRedundantSyntheticEdges"/>
+    /// (D2) — <see cref="SynchronizeCollinearPoints"/> hat einen Punkt fälschlich in eine der beiden
+    /// Konturen propagiert —, hier aber bleibt die geteilte Kante ein unauffälliges 2-Owner-Paar mit
+    /// falscher statt fehlender Zuordnung, für <see cref="TryBuildAdjacency"/> unsichtbar. Findet die
+    /// konkrete, zwischen <paramref name="conflictA"/> und <paramref name="conflictB"/> geteilte Kante
+    /// und nimmt jeden synthetischen Endpunkt (<see cref="SurfaceContour.SyntheticPointOrigins"/>) in
+    /// beiden Konturen über <see cref="SurfaceContour.TryRevertSyntheticPoint"/> zurück (bereits
+    /// produktiv genutzte D2-Operation, hier nur durch ein anderes Signal ausgelöst). Liefert
+    /// <c>true</c>, wenn mindestens ein Revert gelang (Signal für den Aufrufer, Adjazenz und
+    /// Orientierung neu zu versuchen); <c>false</c>, wenn kein Endpunkt synthetisch war oder kein
+    /// Revert gelang — der bestehende <c>PropagationConflict</c>-Fehlerpfad greift dann unverändert.
+    /// </summary>
+    private bool TryResolvePropagationConflict(int conflictA, int conflictB)
+    {
+        var contourA = SurfaceContours[conflictA];
+        var contourB = SurfaceContours[conflictB];
+
+        OrientedEdge? sharedEdge = null;
+        foreach (var edge in contourA.Edges)
+        {
+            if (contourB.Edges.Contains(edge) || contourB.Edges.Contains(edge.Flipped))
+            {
+                sharedEdge = edge;
+                break;
+            }
+        }
+        if (sharedEdge is null)
+            return false;
+
+        int a = sharedEdge.Value.Source;
+        int b = sharedEdge.Value.Target;
+
+        bool resolved = false;
+        if (contourA.SyntheticPointOrigins.ContainsKey(a) && contourA.TryRevertSyntheticPoint(a))
+            resolved = true;
+        if (contourA.SyntheticPointOrigins.ContainsKey(b) && contourA.TryRevertSyntheticPoint(b))
+            resolved = true;
+        if (contourB.SyntheticPointOrigins.ContainsKey(a) && contourB.TryRevertSyntheticPoint(a))
+            resolved = true;
+        if (contourB.SyntheticPointOrigins.ContainsKey(b) && contourB.TryRevertSyntheticPoint(b))
+            resolved = true;
+
+        return resolved;
     }
 
     #endregion
