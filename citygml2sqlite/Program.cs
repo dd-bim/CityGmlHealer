@@ -200,6 +200,7 @@ internal class Program
 #if DEBUG
                 BuildingPartSolid.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Diagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.InsertDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.FastPathDiagnostics.PrintSummary();
 #endif
             }

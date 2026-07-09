@@ -101,14 +101,21 @@ public sealed partial class Triangulation
 
                 int currentVertexId = Origin(currentEdge);
 
+                // Kollinearer Zwischenpunkt: der bisher letzte Ringpunkt war redundant (der Rand
+                // verläuft dort gerade durch) -- ersetzen statt einen neuen Punkt anzuhängen, analog
+                // Partition.GetComponentRings Stufe 2. ringCount bleibt dabei unverändert, deckt so
+                // auch Ketten mehrerer aufeinanderfolgender kollinearer Punkte korrekt ab, weil der
+                // nächste Vergleich wieder gegen die (jetzt aktualisierten) letzten zwei Einträge läuft.
                 if (ringCount >= 2 && IsGeometricallyCollinear(
                         ringBuf[ringCount - 2], ringBuf[ringCount - 1], currentVertexId,
                         maxDistance, min, scaleToDouble))
                 {
-                    return false;
+                    ringBuf[ringCount - 1] = currentVertexId;
                 }
-
-                ringBuf[ringCount++] = currentVertexId;
+                else
+                {
+                    ringBuf[ringCount++] = currentVertexId;
+                }
 
                 if (Dest(currentEdge) == firstVertex)
                 {
@@ -134,11 +141,33 @@ public sealed partial class Triangulation
             if (ringCount < 3 || currentEdge != startEdge)
                 return false;
 
-            if (IsGeometricallyCollinear(ringBuf[ringCount - 2], ringBuf[ringCount - 1], ringBuf[0], maxDistance, min, scaleToDouble)
-                || IsGeometricallyCollinear(ringBuf[ringCount - 1], ringBuf[0], ringBuf[1], maxDistance, min, scaleToDouble))
+            // Ringschluss-Naht bereinigen (Verschmelzungsnähte können exakt auf dem Start-/Endpunkt
+            // liegen, siehe Stufe 3 in Partition.GetComponentRings): abwechselnd prüfen, ob der
+            // letzte Ringpunkt kollinear zum Übergang auf den ersten ist (dann entfällt er) bzw. ob
+            // der erste Ringpunkt kollinear zum Übergang auf den zweiten ist (dann rückt der Ring um
+            // eins nach links), bis sich nichts mehr ändert.
+            bool ringChanged;
+            do
             {
+                ringChanged = false;
+                if (ringCount < 3) break;
+
+                if (IsGeometricallyCollinear(ringBuf[ringCount - 2], ringBuf[ringCount - 1], ringBuf[0], maxDistance, min, scaleToDouble))
+                {
+                    ringCount--;
+                    ringChanged = true;
+                }
+
+                if (ringCount >= 3 && IsGeometricallyCollinear(ringBuf[ringCount - 1], ringBuf[0], ringBuf[1], maxDistance, min, scaleToDouble))
+                {
+                    ringBuf[1..ringCount].CopyTo(ringBuf[..]);
+                    ringCount--;
+                    ringChanged = true;
+                }
+            } while (ringChanged);
+
+            if (ringCount < 3)
                 return false;
-            }
 
             int startVertexId = ringBuf[0];
             usedVertices.Add(startVertexId);

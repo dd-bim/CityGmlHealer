@@ -506,18 +506,33 @@ public sealed partial class Triangulation
     }
 
     /// <summary>
-    /// Spaltet die fixierte Kante <paramref name="edge"/> (a→b, mit Nachbardreiecken (a,b,c) und
-    /// (b,a,d)) am neuen Vertex <paramref name="v"/> in a→v/v→b auf — Array-Äquivalent zu
-    /// <see cref="Partition.SplitHalfedge"/>. Vereinfacht gegenüber diesem: der Aufrufer
-    /// (<see cref="TryConstrainSegmentSnapped"/> über <see cref="GetTransversalsAndConstrainCollinear"/>)
-    /// garantiert bereits, dass beide Nachbardreiecke echte (Nicht-Ghost-)Dreiecke sind (der Walk
-    /// bricht vor Erreichen einer Hüllkante ab) — der Sonderfall „Nachbarseite ist die
-    /// Exterior-Face" aus dem DCEL-Original entfällt deshalb. Twin- und Fixed-Bit-Übernahme der
-    /// vier äußeren Randkanten folgt demselben Muster wie <see cref="FlipSide"/>.
+    /// Normalisiert auf die tatsächlich fixierte Richtung von <paramref name="edge"/> (nur eine der
+    /// beiden Richtungen trägt per Konvention das Fixed-Bit, siehe <see cref="MarkFixed"/>) und
+    /// delegiert an den gemeinsamen Split-Kern <see cref="SplitEdgeAtVertex"/>. Für Aufrufer, die die
+    /// Richtung schon kennen (z. B. <see cref="InsertPoint"/> beim noch unconstrained Aufbau, wo
+    /// ohnehin keine Kante fixiert ist), ist die Normalisierung unnötig — die rufen
+    /// <see cref="SplitEdgeAtVertex"/> direkt auf.
     /// </summary>
     private void SplitFixedEdgeAt(int edge, int v)
     {
         int e = IsFixedEdge(edge) ? edge : Twin(edge);
+        SplitEdgeAtVertex(e, v);
+    }
+
+    /// <summary>
+    /// Spaltet die Kante <paramref name="e"/> (a→b, mit Nachbardreiecken (a,b,c) und (b,a,d)) am
+    /// neuen Vertex <paramref name="v"/> in a→v/v→b auf — Array-Äquivalent zu
+    /// <see cref="Partition.SplitHalfedge"/>. Vereinfacht gegenüber diesem: beide Aufrufer
+    /// (<see cref="SplitFixedEdgeAt"/> über <see cref="GetTransversalsAndConstrainCollinear"/>,
+    /// <see cref="InsertPoint"/> über <see cref="Locate"/>) garantieren bereits, dass beide
+    /// Nachbardreiecke echte (Nicht-Ghost-)Dreiecke sind — der Sonderfall „Nachbarseite ist die
+    /// Exterior-Face" aus dem DCEL-Original entfällt deshalb. Twin- und Fixed-Bit-Übernahme der vier
+    /// äußeren Randkanten folgt demselben Muster wie <see cref="FlipSide"/>; während des noch
+    /// unconstrained Aufbaus (aufgerufen von <see cref="InsertPoint"/>) ist <c>_fixedEdges</c> leer,
+    /// die Fixed-Bit-Übernahme liest dort also durchgehend <c>false</c>, was korrekt ist.
+    /// </summary>
+    private void SplitEdgeAtVertex(int e, int v)
+    {
         int twinE = Twin(e);
 
         int t1 = TriangleOf(e);
