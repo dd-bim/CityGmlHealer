@@ -15,13 +15,13 @@ public sealed partial class Triangulation
     private readonly HashSet<int> _delaunayQueued = new(16);
 
     /// <summary>
-    /// Array-Portierung von <c>Partition.TryConstraintSegment</c> (dort
-    /// <c>Partition.Triangulation.cs:397-440</c>): versucht, eine direkte Kante zwischen
-    /// <paramref name="source"/> und <paramref name="target"/> per reinem Kantenflippen begehbar zu
-    /// machen, ohne neue Vertices einzufügen. Schlägt das fehl (z. B. weil eine kreuzende Kante
-    /// nicht flippbar ist, etwa weil sie selbst fixiert ist), muss der Aufrufer stattdessen auf den
-    /// DCEL-Fallback (<c>Partition.InsertConstraintSegment</c>) zurückfallen — oder, für den
-    /// häufigeren Fall eines echten Kantenschnitts, <see cref="TryConstrainSegmentSnapped"/> nutzen.
+    /// Historisch eine Array-Portierung von <c>Partition.TryConstraintSegment</c> (DCEL-Original,
+    /// inzwischen vollständig entfernt): versucht, eine direkte Kante zwischen <paramref name="source"/>
+    /// und <paramref name="target"/> per reinem Kantenflippen begehbar zu machen, ohne neue Vertices
+    /// einzufügen. Schlägt das fehl (z. B. weil eine kreuzende Kante nicht flippbar ist, etwa weil sie
+    /// selbst fixiert ist), nutzt der Aufrufer für den häufigeren Fall eines echten Kantenschnitts
+    /// stattdessen <see cref="TryConstrainSegmentSnapped"/> (Snap-Rounding); bleibt auch das erfolglos,
+    /// ist das ein Fehlschlag der aufrufenden Surface-Verarbeitung.
     /// </summary>
     public bool TryConstrainSegment(int source, int target) => TryConstrainSegmentCore(source, target, out _);
 
@@ -387,8 +387,7 @@ public sealed partial class Triangulation
     /// ohne eine eigene Simplizitäts-/Monotonie-Prüfung am Ende. Schlägt irgendein Guard fehl
     /// (Schnittpunkt liegt nach Rundung nicht mehr auf der blockierenden Kante, oder der
     /// Fortschritts-Guard läuft ab), liefert diese Methode <c>false</c> — der Aufrufer
-    /// (<see cref="SurfaceCheck"/>) fällt dann wie gehabt für die gesamte Surface auf den
-    /// bestehenden <c>Partition</c>-Pfad zurück.
+    /// (<see cref="SurfaceCheck"/>) behandelt das dann als Fehlschlag der gesamten Surface.
     /// </summary>
     public bool TryConstrainSegmentSnapped(int source, int target)
     {

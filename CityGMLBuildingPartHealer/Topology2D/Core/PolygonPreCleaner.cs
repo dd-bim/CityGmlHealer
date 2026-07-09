@@ -7,8 +7,8 @@ using System.Runtime.Intrinsics;
 namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
-/// Bereinigt einen 2D-Polygonrand lokal, bevor er in die Halbkanten-Topologie
-/// (<see cref="SurfaceCheck"/>/<c>Partition</c>) übergeben wird: fasst aufeinanderfolgende
+/// Bereinigt einen 2D-Polygonrand lokal, bevor er an <see cref="SurfaceCheck"/> übergeben wird:
+/// fasst aufeinanderfolgende
 /// Punkte, die innerhalb der Punkttoleranz auf derselben Linie liegen (Duplikate ebenso wie
 /// nahezu kollineare Zwischenpunkte), zu einzelnen Liniensegmenten zusammen und bildet die
 /// verbleibenden Eckpunkte über Geraden-Schnittpunkte benachbarter Segmente.

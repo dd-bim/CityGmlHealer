@@ -9,18 +9,17 @@ using static CityGmlGeometry.VectorExtensions;
 namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 
 /// <summary>
-/// Schlanke, array-basierte Delaunay-Triangulation als schnelle Vorstufe zur DCEL-basierten
-/// <c>Partition</c>: Dreiecke liegen als flache <c>int</c>-Arrays vor
-/// (<see cref="_triVerts"/>/<see cref="_triOpp"/>, 3 Einträge pro Dreieck), gerichtete Halbkanten
-/// werden nicht als eigene Objekte gehalten, sondern rein positionell als
-/// <c>edgeId = dreieck*3+ecke</c> adressiert. Der unbeschränkte Rand wird über "Ghost-Dreiecke"
-/// modelliert (ein virtueller Vertex <see cref="GhostVertex"/> "im Unendlichen", ein Ghost-Dreieck
-/// pro Hüllkante) — das macht Punktlokalisierung, Kavitäts-Wachstum und Neuvermaschung in
-/// <c>Triangulation.Insert.cs</c> vollständig uniform (kein Sonderfall für Hüllerweiterung nötig).
-/// Deckt nur den Aufbau + schnittfreie Constraint-Einfügung (<c>Triangulation.Constrain.cs</c>) +
-/// Face-Klassifizierung/Ringexport (<c>Triangulation.Faces.cs</c>) ab; bei echtem Kantenschnitt oder
-/// kollinearen Randpunkten fällt der Aufrufer (<see cref="SurfaceCheck"/>) auf die bestehende,
-/// unveränderte <c>Partition</c> zurück.
+/// Schlanke, array-basierte Delaunay-Triangulation (historisch als schnelle Vorstufe zur inzwischen
+/// vollständig entfernten DCEL-basierten <c>Partition</c>-Klasse entstanden, heute der einzige Pfad):
+/// Dreiecke liegen als flache <c>int</c>-Arrays vor (<see cref="_triVerts"/>/<see cref="_triOpp"/>,
+/// 3 Einträge pro Dreieck), gerichtete Halbkanten werden nicht als eigene Objekte gehalten, sondern
+/// rein positionell als <c>edgeId = dreieck*3+ecke</c> adressiert. Der unbeschränkte Rand wird über
+/// "Ghost-Dreiecke" modelliert (ein virtueller Vertex <see cref="GhostVertex"/> "im Unendlichen", ein
+/// Ghost-Dreieck pro Hüllkante) — das macht Punktlokalisierung, Kavitäts-Wachstum und Neuvermaschung
+/// in <c>Triangulation.Insert.cs</c> vollständig uniform (kein Sonderfall für Hüllerweiterung nötig).
+/// Deckt Aufbau, echte Kantenschnitte per Snap-Rounding (<c>Triangulation.Constrain.cs</c>) und
+/// Face-Klassifizierung/Ringexport (<c>Triangulation.Faces.cs</c>) vollständig ab; es gibt keinen
+/// Fallback-Pfad mehr.
 /// </summary>
 public sealed partial class Triangulation
 {
@@ -100,9 +99,8 @@ public sealed partial class Triangulation
     /// Kavitäts-Randkette liegt (<see cref="InsertPoint"/>) — ein entartetes Dreieck (Fläche 0) wäre
     /// die Folge. Die beiden in der Praxis dominanten Auslöser (Punkt exakt auf einer inneren Kante
     /// bzw. exakt auf einer Hüllkante) behandelt <see cref="InsertPoint"/> inzwischen selbst per
-    /// Kanten-Split bzw. Ghost-Aufnahme; übrig bleiben exotische Restfälle. Der Aufrufer
-    /// (<see cref="SurfaceCheck"/>) fällt dann auf den bestehenden <c>Partition</c>-Pfad
-    /// zurück.
+    /// Kanten-Split bzw. Ghost-Aufnahme; übrig bleiben exotische Restfälle, die der Aufrufer
+    /// (<see cref="SurfaceCheck"/>) als Fehlschlag (<c>SurfaceError.InvalidTopology</c>) behandelt.
     /// </returns>
     public static bool TryCreate(ReadOnlySpan<Vector128<long>> uniqueGridPoints, out Triangulation? triangulation)
     {

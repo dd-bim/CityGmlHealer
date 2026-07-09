@@ -26,12 +26,11 @@ public sealed partial class Triangulation
     /// <summary>
     /// Versucht, aus der aktuellen (bereits vollständig, schnittfrei constrained) Triangulation die
     /// bereinigte Randkontur zu lesen: Winding-Number-Klassifizierung (<see cref="ClassifyFaces"/>,
-    /// Array-Portierung von <c>Partition.ClassifyFaces</c>), gefolgt vom Ringexport der
-    /// ausgewählten Komponente (Array-Portierung von <c>Partition.GetComponentRings</c>,
-    /// ohne dessen Kollinear-Bereinigung/Rebuild-Schleife). Liefert <c>false</c>, sobald irgendeine
-    /// Bedingung nicht dem einfachen Normalfall entspricht — der Aufrufer fällt dann auf den
-    /// bestehenden <c>Partition</c>-Pfad zurück, statt hier eine eigene Bereinigungslogik zu
-    /// duplizieren:
+    /// historisch eine Array-Portierung von <c>Partition.ClassifyFaces</c>, DCEL-Original,
+    /// inzwischen vollständig entfernt), gefolgt vom Ringexport der ausgewählten Komponente
+    /// (ursprünglich Array-Portierung von <c>Partition.GetComponentRings</c>, ohne dessen
+    /// Kollinear-Bereinigung/Rebuild-Schleife). Liefert <c>false</c>, sobald irgendeine Bedingung
+    /// nicht dem einfachen Normalfall entspricht — der Aufrufer behandelt das dann als Fehlschlag:
     /// <list type="bullet">
     /// <item>keine oder mehr als eine zusammenhängende Komponente mit Winding-Number ≠ 0,</item>
     /// <item>bei <paramref name="requireUniformWinding"/> (Union-Fall, siehe

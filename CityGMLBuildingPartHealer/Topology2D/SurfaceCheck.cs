@@ -79,9 +79,9 @@ public static class SurfaceCheck
     /// Randkontur direkt aus den Arrays (<see cref="Triangulation.TryGetBoundaryContour"/>).
     /// Bricht irgendein Schritt ab — ein Guard im Snap-Rounding trippt, der Ringexport findet
     /// keine eindeutige Komponente — liefert diese Methode <c>false</c>, ohne einen Teilzustand
-    /// zurückzugeben; der Aufrufer verwirft die Surface dann als nicht heilbar. (Bis zur
-    /// Entfernung der DCEL-<c>Partition</c>-Klasse war das nur der schnelle Vorpfad und
-    /// <c>TryInner</c> der exakte Fraction-basierte Fallback.) Für den Union-Fall
+    /// zurückzugeben; der Aufrufer verwirft die Surface dann als nicht heilbar (dies ist seit der
+    /// Entfernung der DCEL-<c>Partition</c>-Klasse der einzige Pfad, kein Fallback mehr vorhanden).
+    /// Für den Union-Fall
     /// (<see cref="TryMergePolygonEdges"/>) reicht <paramref name="doUnion"/> die dort strengere
     /// Eindeutigkeits-Prüfung (keine gemischten Winding-Number-Vorzeichen) an
     /// <see cref="Triangulation.TryGetBoundaryContour"/> durch.

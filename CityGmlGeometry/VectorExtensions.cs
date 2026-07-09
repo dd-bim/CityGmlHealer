@@ -7,7 +7,7 @@ namespace CityGmlGeometry;
 /// <summary>
 /// SIMD-gestützte Hilfsmethoden für <see cref="Vector128{T}"/>- und <see cref="Vector256{T}"/>-Punkte.
 /// Zwei Koordinatenwelten werden bedient: ganzzahlige 2D-Rasterpunkte (<see cref="Vector128{Int64}"/>),
-/// wie sie die Halbkanten-Topologie in <c>Partition</c> für exakte Schnitt-/Orientierungstests verwendet,
+/// wie sie die Index-Triangulation (<c>Triangulation</c>) für exakte Schnitt-/Orientierungstests verwendet,
 /// sowie 3D-Gleitkommapunkte (<see cref="Vector256{Double}"/>) aus der Flächenverarbeitung in
 /// <c>BuildingPartSolid</c>.
 /// </summary>
@@ -49,8 +49,8 @@ public static class VectorExtensions
     /// Wandelt einen globalen Gleitkomma-Punkt in einen ganzzahligen Rasterpunkt um:
     /// <c>round((globalPoint - min) * scaleToInteger)</c>.
     /// Solange <paramref name="min"/> und <paramref name="scaleToInteger"/> aus
-    /// <c>Partition.TryDetermineGridScale</c> stammen, liegen die Ergebniskomponenten garantiert im
-    /// Bereich <c>[0, Partition.MaxCoordinate]</c> (= <c>int.MaxValue - 1</c>). Diese Bereichsgarantie
+    /// <c>Triangulation.TryDetermineGridScale</c> stammen, liegen die Ergebniskomponenten garantiert im
+    /// Bereich <c>[0, Triangulation.MaxCoordinate]</c> (= <c>int.MaxValue - 1</c>). Diese Bereichsgarantie
     /// ist Voraussetzung für die Überlaufsicherheit der <c>long</c>-Prädikate weiter unten
     /// (<see cref="IsCCW"/>, <see cref="DeterminantSign"/>, <see cref="OtherCrossesLine"/> usw.).
     /// </summary>
@@ -80,9 +80,9 @@ public static class VectorExtensions
     /// <summary>
     /// Prüft, ob die Punkte a, b, c gegen den Uhrzeigersinn (CCW) orientiert sind, d. h. ob die
     /// 2D-Orientierungsdeterminante von (b-a) und (c-a) positiv ist.
-    /// Überlaufsicher bei Rasterkoordinaten im garantierten Bereich <c>[0, Partition.MaxCoordinate]</c>:
+    /// Überlaufsicher bei Rasterkoordinaten im garantierten Bereich <c>[0, Triangulation.MaxCoordinate]</c>:
     /// Das Zwischenergebnis von Multiplikation und Subtraktion bleibt dann mit einer Marge von ca.
-    /// 1,7×10^10 knapp unterhalb von <see cref="long.MaxValue"/>. <c>Partition.MaxCoordinate</c> ist
+    /// 1,7×10^10 knapp unterhalb von <see cref="long.MaxValue"/>. <c>Triangulation.MaxCoordinate</c> ist
     /// exakt darauf abgestimmt und darf nicht ohne erneute Prüfung dieser Rechnung vergrößert werden.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -316,7 +316,7 @@ public static class VectorExtensions
     /// Delaunay-InCircle-Test: prüft, ob p innerhalb des Umkreises des Dreiecks a-b-c liegt und die
     /// gemeinsame Kante der beiden angrenzenden Dreiecke deshalb geflippt werden muss.
     /// Rechnet vollständig in <see cref="Int128"/>, um bei Koordinaten im maximal möglichen Rasterbereich
-    /// (<c>[0, Partition.MaxCoordinate]</c>) keinen Überlauf zu riskieren: Die Kantenlängenquadrate
+    /// (<c>[0, Triangulation.MaxCoordinate]</c>) keinen Überlauf zu riskieren: Die Kantenlängenquadrate
     /// (lenA/B/C) passen noch knapp in <c>long</c> (daher erfolgt der Cast erst nach <c>Vector128.Dot</c>),
     /// die anschließenden Produkte lenX*minorX benötigen dagegen tatsächlich die vollen 128 Bit.
     /// Die Umformung <c>pos = lenA*minorA + lenC*minorC</c>, <c>neg = lenB*minorB</c>, <c>pos &gt; neg</c>
