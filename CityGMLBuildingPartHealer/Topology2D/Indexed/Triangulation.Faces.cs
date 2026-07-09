@@ -20,6 +20,8 @@ public sealed partial class Triangulation
     private readonly BitSet _nextLevelTriangles = new();
     private readonly BitSet _componentTriangles = new();
     private readonly BitSet _boundaryEdgeSet = new();
+    private List<int> _dominantComponentList = new(16);
+    private List<int> _currentComponentList = new(16);
 
     /// <summary>
     /// Versucht, aus der aktuellen (bereits vollständig, schnittfrei constrained) Triangulation die
@@ -231,6 +233,9 @@ public sealed partial class Triangulation
         public static int MixedSignFail;
         public static int EmptyFail;
         public static int MultiComponentFail;
+        public static int DominantComponentRecovered;
+        public static int DominantComponentRejected;
+        public static int InteriorEmptyFail;
 
         public static void PrintSummary()
         {
@@ -238,19 +243,32 @@ public sealed partial class Triangulation
             Console.WriteLine($"  Gemischte Winding-Vorzeichen (nur Union-Fall geprüft): {MixedSignFail}");
             Console.WriteLine($"  Keine Interior-Dreiecke: {EmptyFail}");
             Console.WriteLine($"  Mehrere Komponenten: {MultiComponentFail}");
+            Console.WriteLine("=== Triangulation.TryGetInteriorTriangles Diagnostics ===");
+            Console.WriteLine($"  Mehrkomponenten per dominanter Komponente (>= 90 % Fläche) aufgelöst: {DominantComponentRecovered}");
+            Console.WriteLine($"  Mehrkomponenten abgelehnt (keine dominante Komponente): {DominantComponentRejected}");
+            Console.WriteLine($"  Keine Interior-Dreiecke (Winding überall 0): {InteriorEmptyFail}");
         }
     }
 #endif
 
     /// <summary>
-    /// Array-Äquivalent zu <c>Partition.GetPolygonFaces</c> für den einfachen Normalfall
-    /// (finale Export-Triangulierung, siehe <see cref="SurfaceCheck.GetTriangles"/>): klassifiziert
+    /// Schwellwert für <see cref="TryGetInteriorTriangles"/> (übernommen vom DCEL-Original
+    /// <c>Partition.AreaRatioTolerance</c>): bei mehreren zusammenhängenden Interior-Komponenten
+    /// muss die größte mindestens diesen Anteil der Gesamtfläche halten, um die übrigen als
+    /// vernachlässigbare Splitter (statt als echte, nicht automatisch reparierbare
+    /// Fragmentierung) zu verwerfen.
+    /// </summary>
+    public const double AreaRatioTolerance = 0.9;
+
+    /// <summary>
+    /// Array-Äquivalent zu <c>Partition.GetPolygonFaces</c> im Nicht-Union-Fall (finale
+    /// Export-Triangulierung, siehe <see cref="SurfaceCheck.GetTriangles"/>): klassifiziert
     /// die Dreiecke per Winding-Number (<see cref="ClassifyFaces"/>) und liefert die Vertex-Tripel
-    /// (CCW, Triangulation-Vertexindizes) aller Dreiecke mit Winding-Number ≠ 0. Liefert
-    /// <c>false</c>, wenn keine solchen Dreiecke existieren oder sie mehr als eine zusammenhängende
-    /// Komponente bilden — die Nebenkomponenten-Toleranzlogik des DCEL-Originals
-    /// (<c>Partition.AreaRatioTolerance</c>) wird bewusst nicht nachgebildet; solche Fälle
-    /// übernimmt der <c>Partition</c>-Fallback des Aufrufers.
+    /// (CCW, Triangulation-Vertexindizes) aller Dreiecke mit Winding-Number ≠ 0. Bilden diese
+    /// mehr als eine zusammenhängende Komponente, wird wie im DCEL-Original die größte gewählt,
+    /// sofern sie mindestens <see cref="AreaRatioTolerance"/> der Gesamtfläche hält
+    /// (<see cref="TryReduceToDominantComponent"/>) — sonst, und wenn gar keine
+    /// Interior-Dreiecke existieren, <c>false</c>.
     /// </summary>
     public bool TryGetInteriorTriangles(out int[] triangles)
     {
@@ -265,7 +283,15 @@ public sealed partial class Triangulation
             if (winding[t] != 0) _componentTriangles.Add(t);
         }
 
-        if (_componentTriangles.IsEmpty || !IsSingleComponent(_componentTriangles))
+        if (_componentTriangles.IsEmpty)
+        {
+#if DEBUG
+            ContourDiagnostics.InteriorEmptyFail++;
+#endif
+            return false;
+        }
+
+        if (!IsSingleComponent(_componentTriangles) && !TryReduceToDominantComponent(winding))
             return false;
 
         triangles = new int[_componentTriangles.Count * 3];
@@ -278,6 +304,90 @@ public sealed partial class Triangulation
             triangles[writeIdx++] = _triVerts[baseE + 2];
         }
         return true;
+    }
+
+    /// <summary>
+    /// Mehrkomponenten-Auflösung für <see cref="TryGetInteriorTriangles"/>, Nachbildung der
+    /// Nebenkomponenten-Toleranz aus <c>Partition.GetPolygonFaces</c> (Nicht-Union): zerlegt
+    /// <see cref="_componentTriangles"/> per Flood in zusammenhängende Komponenten — wie im
+    /// DCEL-Original (dort getrennte <c>GetComponents</c>-Läufe über negative und positive
+    /// Winding-Numbers) wird dabei nicht über einen Vorzeichenwechsel der Winding-Number
+    /// hinweg geflutet — und reduziert die Menge auf die flächengrößte Komponente, wenn diese
+    /// mindestens <see cref="AreaRatioTolerance"/> der Gesamtfläche hält. Sonst <c>false</c>
+    /// (echte Fragmentierung/Selbstüberschneidung, nicht automatisch reparierbar). Der
+    /// Flächenvergleich läuft in Gittereinheiten (einheitliche Skalierung, für das
+    /// Verhältnis irrelevant); die Kreuzprodukt-Faktoren werden vor der Multiplikation nach
+    /// <c>double</c> konvertiert, weil das Produkt zweier Koordinaten-Differenzen den
+    /// <c>long</c>-Bereich überschreiten kann.
+    /// </summary>
+    private bool TryReduceToDominantComponent(ReadOnlySpan<int> winding)
+    {
+        var remaining = _componentTriangles.Clone();
+        double totalArea = 0;
+        double maxArea = -1;
+
+        _dominantComponentList.Clear();
+        while (remaining.TryGetFirst(out int seed))
+        {
+            _currentComponentList.Clear();
+            _floodQueue.Clear();
+            int seedSign = Math.Sign(winding[seed]);
+            remaining.Remove(seed);
+            _floodQueue.Enqueue(seed);
+            _currentComponentList.Add(seed);
+            double area = TriangleArea2(seed);
+
+            while (_floodQueue.TryDequeue(out int t))
+            {
+                int baseE = t * 3;
+                for (int c = 0; c < 3; c++)
+                {
+                    int nt = TriangleOf(Twin(baseE + c));
+                    if (!remaining.Contains(nt) || Math.Sign(winding[nt]) != seedSign) continue;
+                    remaining.Remove(nt);
+                    _floodQueue.Enqueue(nt);
+                    _currentComponentList.Add(nt);
+                    area += TriangleArea2(nt);
+                }
+            }
+
+            totalArea += area;
+            if (area > maxArea)
+            {
+                maxArea = area;
+                (_dominantComponentList, _currentComponentList) = (_currentComponentList, _dominantComponentList);
+            }
+        }
+
+        if (maxArea < totalArea * AreaRatioTolerance)
+        {
+#if DEBUG
+            ContourDiagnostics.DominantComponentRejected++;
+#endif
+            return false;
+        }
+
+#if DEBUG
+        ContourDiagnostics.DominantComponentRecovered++;
+#endif
+        _componentTriangles.Clear();
+        foreach (int t in _dominantComponentList)
+        {
+            _componentTriangles.Add(t);
+        }
+        return true;
+    }
+
+    /// <summary>Doppelte (vorzeichenlose) Fläche des realen Dreiecks <paramref name="t"/> in Gittereinheiten.</summary>
+    private double TriangleArea2(int t)
+    {
+        int baseE = t * 3;
+        var a = _points[_triVerts[baseE]];
+        var b = _points[_triVerts[baseE + 1]];
+        var c = _points[_triVerts[baseE + 2]];
+        Vector128<long> ab = b - a;
+        Vector128<long> ac = c - a;
+        return Math.Abs(((double)ab.GetElement(0) * ac.GetElement(1)) - ((double)ab.GetElement(1) * ac.GetElement(0)));
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
