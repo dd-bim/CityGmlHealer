@@ -1,5 +1,7 @@
 using CityGmlGeometry;
 
+using System.Buffers;
+
 namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
@@ -137,13 +139,127 @@ public sealed class HalfEdgeMesh
         m._surfaceRingOffset[surfaceCount] = ringStarts.Count;
         m._ringStartHalfEdge = [.. ringStarts];
 
-        // Twin-Zuordnung über das ungerichtete Vertex-Paar jeder Halbkante, mit VOLLSTÄNDIGER
-        // Owner-Liste (anders als TryBuildAdjacency, das beim dritten Eintrag abbricht).
-        var keyToHalfEdges = new Dictionary<(int, int), List<int>>(m._origin.Count);
-        for (int he = 0; he < m._origin.Count; he++)
+        var (boundary, nonManifold) = m.AssignTwinsAndVertexRefs(solid.VertexCount);
+
+        mesh = m;
+        stats = new BuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold);
+        return true;
+    }
+
+    /// <summary>Ergebnis eines einzelnen <see cref="TryBuildFromRawRings"/>-Aufrufs, zur Akkumulation in <see cref="RawMeshDiagnostics"/>.</summary>
+    public readonly record struct RawBuildStats(
+        int TotalHalfEdges, int RingsBuilt,
+        int BoundaryHalfEdges, int NonManifoldEdges, int DegenerateRingsSkipped);
+
+    /// <summary>
+    /// Baut die Halbkantenstruktur direkt aus den ROHRING-Punktfolgen aller Surfaces auf (globale
+    /// Dedup-Indizes aus <see cref="SurfaceBuilder.TryCollectRawSurface"/>, VOR jeder Surface-lokalen
+    /// Reparatur) — Fundament-Schritt für den Design Break: rein additiv/DEBUG, beeinflusst weder
+    /// Reparatur noch Heilungsergebnis. Anders als <see cref="TryBuild"/> (arbeitet auf bereits
+    /// reparierten, garantiert sauberen <see cref="SurfaceContour"/>-Konturen) können Rohringe
+    /// aufeinanderfolgende gleiche Punkte enthalten (Duplikate nach Dedup, vor jeder 2D-Bereinigung)
+    /// — diese werden vor dem Ring-Aufbau kollabiert; bleiben dabei weniger als 3 unterschiedliche
+    /// Punkte übrig, wird der Ring übersprungen (<see cref="RawBuildStats.DegenerateRingsSkipped"/>),
+    /// nicht als Fehler behandelt. Die Twin-Zuordnung ist trotzdem ein exakter Index-Vergleich (keine
+    /// Toleranzsuche nötig, siehe <see cref="Deduplication"/>-Analyse im Plan) — echte T-Junctions
+    /// (ein Punkt einer Fläche liegt auf der KANTE einer anderen, nicht auf einem Vertex) bleiben in
+    /// diesem Fundament-Schritt bewusst als Rand-/Lückenkanten (1 Owner) unaufgelöst.
+    /// </summary>
+    internal static bool TryBuildFromRawRings(
+        IReadOnlyList<SurfaceBuilder.RawSurfaceData?> rawSurfaceData,
+        int vertexCount,
+        out HalfEdgeMesh mesh,
+        out RawBuildStats stats)
+    {
+        var m = new HalfEdgeMesh();
+        int surfaceCount = rawSurfaceData.Count;
+        m._surfaceRingOffset = new int[surfaceCount + 1];
+        var ringStarts = new List<int>();
+        int degenerateRingsSkipped = 0;
+
+        for (int s = 0; s < surfaceCount; s++)
         {
-            int a = m._origin[he];
-            int b = m._origin[m._next[he]];
+            m._surfaceRingOffset[s] = ringStarts.Count;
+            if (rawSurfaceData[s] is not { } data)
+                continue;
+
+            var globalIndices = data.GlobalIndices;
+            var ringOffsets = data.RingOffsets;
+            int ringId = 0;
+
+            // Ein einziger, wiederverwendeter ArrayPool-Puffer für alle Ringe dieser Surface statt
+            // stackalloc in der Schleife (stackalloc würde sich über die Iterationen hinweg
+            // akkumulieren, statt pro Durchlauf freigegeben zu werden — bei vielen Ringen/Surfaces
+            // ein Stack-Risiko).
+            int[] cleanedBuffer = ArrayPool<int>.Shared.Rent(Math.Max(1, data.Vertices3d.Count));
+            try
+            {
+                for (int r = 0; r < ringOffsets.Count - 1; r++)
+                {
+                    int start = ringOffsets[r];
+                    int end = ringOffsets[r + 1];
+
+                    // Aufeinanderfolgende gleiche Punkte (inkl. Ring-Wrap-Naht) kollabieren —
+                    // Rohringe sind, anders als reparierte Konturen, nicht garantiert frei davon.
+                    int cleanedCount = 0;
+                    for (int k = start; k < end; k++)
+                    {
+                        int v = globalIndices[k];
+                        if (cleanedCount == 0 || cleanedBuffer[cleanedCount - 1] != v)
+                            cleanedBuffer[cleanedCount++] = v;
+                    }
+                    if (cleanedCount >= 2 && cleanedBuffer[cleanedCount - 1] == cleanedBuffer[0])
+                        cleanedCount--;
+
+                    if (cleanedCount < 3)
+                    {
+                        degenerateRingsSkipped++;
+                        continue;
+                    }
+
+                    int firstHalfEdge = m._origin.Count;
+                    for (int k = 0; k < cleanedCount; k++)
+                    {
+                        int halfEdge = m._origin.Count;
+                        m._origin.Add(cleanedBuffer[k]);
+                        m._next.Add(k == cleanedCount - 1 ? firstHalfEdge : halfEdge + 1);
+                        m._twin.Add(-1);
+                        m._surface.Add(s);
+                        m._ring.Add(ringId);
+                    }
+                    ringStarts.Add(firstHalfEdge);
+                    ringId++;
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(cleanedBuffer);
+            }
+        }
+        m._surfaceRingOffset[surfaceCount] = ringStarts.Count;
+        m._ringStartHalfEdge = [.. ringStarts];
+
+        var (boundary, nonManifold) = m.AssignTwinsAndVertexRefs(vertexCount);
+
+        mesh = m;
+        stats = new RawBuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold, degenerateRingsSkipped);
+        return true;
+    }
+
+    /// <summary>
+    /// Gemeinsamer Abschluss für <see cref="TryBuild"/> und <see cref="TryBuildFromRawRings"/>,
+    /// nachdem <c>_origin</c>/<c>_next</c>/<c>_surface</c>/<c>_ring</c> vollständig befüllt sind:
+    /// Twin-Zuordnung über das ungerichtete Vertex-Paar jeder Halbkante, mit VOLLSTÄNDIGER
+    /// Owner-Liste (anders als <c>TryBuildAdjacency</c>, das beim dritten Eintrag abbricht), plus
+    /// <see cref="_vertexFirstHalfEdge"/>.
+    /// </summary>
+    private (int Boundary, int NonManifold) AssignTwinsAndVertexRefs(int vertexCount)
+    {
+        var keyToHalfEdges = new Dictionary<(int, int), List<int>>(_origin.Count);
+        for (int he = 0; he < _origin.Count; he++)
+        {
+            int a = _origin[he];
+            int b = _origin[_next[he]];
             var key = a < b ? (a, b) : (b, a);
             if (!keyToHalfEdges.TryGetValue(key, out var list))
             {
@@ -173,22 +289,20 @@ public sealed class HalfEdgeMesh
             // RequiresFlip-Doku — Richtung allein ist kein Fehlersignal).
             int he0 = halfEdges[0];
             int he1 = halfEdges[1];
-            m._twin[he0] = he1;
-            m._twin[he1] = he0;
+            _twin[he0] = he1;
+            _twin[he1] = he0;
         }
 
-        m._vertexFirstHalfEdge = new int[solid.VertexCount];
-        Array.Fill(m._vertexFirstHalfEdge, -1);
-        for (int he = 0; he < m._origin.Count; he++)
+        _vertexFirstHalfEdge = new int[vertexCount];
+        Array.Fill(_vertexFirstHalfEdge, -1);
+        for (int he = 0; he < _origin.Count; he++)
         {
-            int v = m._origin[he];
-            if (m._vertexFirstHalfEdge[v] < 0)
-                m._vertexFirstHalfEdge[v] = he;
+            int v = _origin[he];
+            if (_vertexFirstHalfEdge[v] < 0)
+                _vertexFirstHalfEdge[v] = he;
         }
 
-        mesh = m;
-        stats = new BuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold);
-        return true;
+        return (boundary, nonManifold);
     }
 
     /// <summary>
@@ -287,6 +401,43 @@ public sealed class HalfEdgeMesh
             Console.WriteLine($"  Rand-/Lückenkanten (1 Owner): {BoundaryHalfEdges}");
             Console.WriteLine($"  Non-Manifold-Kanten (>=3 Owner): {NonManifoldEdges}");
             Console.WriteLine($"  Paritätskonflikte (unabhängige BFS-Gegenprobe zu TryPropagateOrientation): {ParityConflicts}");
+        }
+    }
+
+    /// <summary>
+    /// Batch-Diagnose über alle <see cref="TryBuildFromRawRings"/>-Aufrufe eines Laufs — bewusst
+    /// getrennt von <see cref="Diagnostics"/> (arbeitet auf dem reparierten Mesh), um die beiden
+    /// Momentaufnahmen (roh vs. repariert) nicht zu vermischen. Rand-/Lückenkanten liegen hier
+    /// erwartungsgemäß höher als bei <see cref="Diagnostics"/>, da T-Junctions auf Rohebene noch
+    /// nicht aufgelöst sind (siehe Design-Break-Plan).
+    /// </summary>
+    public static class RawMeshDiagnostics
+    {
+        public static int PartsBuilt;
+        public static int TotalHalfEdges;
+        public static int RingsBuilt;
+        public static int BoundaryHalfEdges;
+        public static int NonManifoldEdges;
+        public static int DegenerateRingsSkipped;
+
+        public static void Accumulate(RawBuildStats stats)
+        {
+            PartsBuilt++;
+            TotalHalfEdges += stats.TotalHalfEdges;
+            RingsBuilt += stats.RingsBuilt;
+            BoundaryHalfEdges += stats.BoundaryHalfEdges;
+            NonManifoldEdges += stats.NonManifoldEdges;
+            DegenerateRingsSkipped += stats.DegenerateRingsSkipped;
+        }
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== HalfEdgeMesh.RawMeshDiagnostics (Rohring-Mesh vor Reparatur) ===");
+            Console.WriteLine($"  Parts aufgebaut: {PartsBuilt}");
+            Console.WriteLine($"  Halbkanten gesamt: {TotalHalfEdges}, Ringe gesamt: {RingsBuilt}");
+            Console.WriteLine($"  Rand-/Lückenkanten (1 Owner, erwartungsgemäß > repariertes Mesh — T-Junctions noch unaufgelöst): {BoundaryHalfEdges}");
+            Console.WriteLine($"  Non-Manifold-Kanten (>=3 Owner): {NonManifoldEdges}");
+            Console.WriteLine($"  Übersprungene degenerierte Rohringe (<3 Punkte nach Duplikat-Kollaps): {DegenerateRingsSkipped}");
         }
     }
 #endif

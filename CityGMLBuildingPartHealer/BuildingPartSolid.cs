@@ -184,20 +184,44 @@ public sealed partial class BuildingPartSolid
                 buildingPartSolid.Points.Add(p - globalMin);
 
             // ----------------------------------------------------------------
-            // Phase 4: Surfaces einzeln auswerten.
-            //          TryAddSurface baut vertices3d nicht mehr aus Rohpunkten,
-            //          sondern schlägt die globalMin-relativen Punkte über das
-            //          Mapping nach – ohne erneuten Anchor-Abzug.
+            // Phase 4: Surfaces zweiphasig auswerten (siehe SurfaceBuilder): zuerst für ALLE
+            //          Surfaces die Rohring-Daten sammeln (TryCollectRawSurface, liest nur, hängt
+            //          nichts an Points an), danach für jede erfolgreich gesammelte Surface die
+            //          eigentliche Reparatur (TryRepairSurface). Verhaltensneutral gegenüber der
+            //          früheren Einzelschleife (Phase 1 einer Surface liest nie Punkte, die eine
+            //          ANDERE Surface in ihrer Phase 2 neu angehängt hat) — schafft die Grundlage
+            //          für ein früh, direkt aus den Rohringen gebautes HalfEdgeMesh (unten, rein
+            //          additiv/DEBUG).
             // ----------------------------------------------------------------
+            var rawSurfaceData = new SurfaceBuilder.RawSurfaceData?[surfaces.Length];
+            for (int si = 0; si < surfaces.Length; si++)
+            {
+                if (SurfaceBuilder.TryCollectRawSurface(buildingPartSolid, surfaces[si], mapping, surfacePointOffsets[si], out var data))
+                {
+                    rawSurfaceData[si] = data;
+                }
+            }
+
+#if DEBUG
+            // Fundament-Schritt "Design Break" (siehe Plan): Halbkantenmesh direkt aus den
+            // Rohringen, VOR jeder Surface-lokalen Reparatur — rein additiv, ohne Einfluss auf
+            // Reparatur oder Heilungsergebnis. Dient nur dem Nachweis, dass die Rohtopologie sauber
+            // aufgebaut werden kann, als Grundlage für eine spätere T-Junction-Auflösung.
+            if (HalfEdgeMesh.TryBuildFromRawRings(
+                    rawSurfaceData, buildingPartSolid.Points.Count, out _, out var rawMeshStats))
+            {
+                HalfEdgeMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
+            }
+#endif
+
             int validGroundSurfaces = 0, validRoofSurfaces = 0, validWallSurfaces = 0;
             for (int si = 0; si < surfaces.Length; si++)
             {
+                if (rawSurfaceData[si] is not { } data)
+                    continue;
+
                 var surface = surfaces[si];
-#if false
-                int count = buildingPartSolid.Points.Count;
-                Console.Write("Processing surface {0} of type {1} with {2} polygons and {3} points. ", surface.GmlId, surface.SurfaceType, surface.Polygons.Length, surface.PointCount);
-#endif
-                if (SurfaceBuilder.TryAddSurface(buildingPartSolid, surface, mapping, surfacePointOffsets[si]))
+                if (SurfaceBuilder.TryRepairSurface(buildingPartSolid, surface, data))
                 {
                     switch (surface.SurfaceType)
                     {
@@ -211,16 +235,7 @@ public sealed partial class BuildingPartSolid
                             validWallSurfaces++;
                             break;
                     }
-#if false
-                    Console.WriteLine("Added {0} points.", buildingPartSolid.Points.Count - count);
-#endif
                 }
-#if false
-                else
-                {
-                    Console.WriteLine("failed to add.");
-                }
-#endif
             }
 
             if (validGroundSurfaces + validWallSurfaces + validRoofSurfaces == 0)

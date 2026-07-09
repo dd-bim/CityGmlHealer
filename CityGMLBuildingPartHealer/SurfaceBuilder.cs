@@ -16,11 +16,15 @@ using static CityGmlGeometry.VectorExtensions;
 namespace CityGMLBuildingPartHealer;
 
 /// <summary>
-/// Wandelt einzelne CityGML-<see cref="Surface"/>s in die interne planare Repräsentation um:
-/// Rohpunkte auf die global deduplizierten Punkte abbilden, Best-Fit-Ebene bestimmen, Ringe in
-/// die Ebene projizieren und lokal bereinigen (<see cref="PolygonPure2DCleaner"/>), dann über
-/// <see cref="SurfaceCheck.TryCreatePolygonPatch"/> zu einer topologisch sauberen Contour
-/// zusammensetzen (constrained Delaunay, Winding-Number-Klassifizierung, Kollinear-Bereinigung).
+/// Wandelt einzelne CityGML-<see cref="Surface"/>s in die interne planare Repräsentation um.
+/// Zwei Phasen (bewusst getrennt, siehe <see cref="BuildingPartSolid.TryHeal"/>: Phase 1 läuft für
+/// ALLE Surfaces, bevor Phase 2 für irgendeine beginnt — Grundlage für ein früh, direkt aus den
+/// Rohringen gebautes <see cref="Topology2D.Core.HalfEdgeMesh"/>): <see cref="TryCollectRawSurface"/>
+/// bildet Rohpunkte auf die global deduplizierten Punkte ab und bestimmt die Best-Fit-Ebene;
+/// <see cref="TryRepairSurface"/> projiziert die Ringe in die Ebene, bereinigt sie lokal
+/// (<see cref="PolygonPure2DCleaner"/>) und baut über <see cref="SurfaceCheck.TryCreatePolygonPatch"/>
+/// eine topologisch saubere Contour (constrained Delaunay, Winding-Number-Klassifizierung,
+/// Kollinear-Bereinigung).
 /// </summary>
 public static class SurfaceBuilder
 {
@@ -28,9 +32,26 @@ public static class SurfaceBuilder
     #region Public build entry
 
     /// <summary>
-    /// Verarbeitet eine einzelne CityGML-Surface: sammelt ihre Ring-Punkte über das globale
-    /// Dedup-Mapping, bestimmt die Best-Fit-Ebene, bereinigt jeden Ring lokal (aufeinanderfolgende
-    /// Duplikate/kollineare Punkte) und baut daraus über die 2D-Topologie eine <see cref="SurfaceContour"/> auf.
+    /// Ergebnis von <see cref="TryCollectRawSurface"/>: die Rohring-Punkte einer Surface, bereits in
+    /// globale, deduplizierte Indizes aufgelöst (<see cref="GlobalIndices"/>, parallel zu
+    /// <see cref="Vertices3d"/>), plus die daraus gefittete Best-Fit-Ebene. Dient als Übergabe an
+    /// <see cref="TryRepairSurface"/>; <see cref="GlobalIndices"/> wird zusätzlich für ein früh,
+    /// direkt aus den Rohringen aufgebautes <see cref="Topology2D.Core.HalfEdgeMesh"/> genutzt
+    /// (rein additiv/DEBUG, siehe <see cref="BuildingPartSolid.TryHeal"/>).
+    /// </summary>
+    internal readonly record struct RawSurfaceData(
+        List<Vector256<double>> Vertices3d,
+        List<int> GlobalIndices,
+        List<int> RingOffsets,
+        IPlane Plane);
+
+    /// <summary>
+    /// Phase 1 von <see cref="TryAddSurface"/>s früherem Ablauf (Aufteilung für den Design-Break-
+    /// Schritt: früh gebautes Halbkantenmesh direkt aus den Rohringen, vor jeder Reparatur): sammelt
+    /// die Ring-Punkte einer Surface über das globale Dedup-Mapping und fittet die Best-Fit-Ebene —
+    /// unverändert dieselbe Logik wie zuvor, nur ohne die anschließende 2D-Reparatur. Rein lesend
+    /// gegenüber <see cref="BuildingPartSolid.Points"/> (hängt nichts an), daher unabhängig davon, in
+    /// welcher Reihenfolge andere Surfaces bereits repariert wurden.
     /// </summary>
     /// <param name="buildingPartSolid">Target solid; <see cref="BuildingPartSolid.Points"/> enthält bereits
     /// die global dedupizierten, Anchor-relativen Punkte.</param>
@@ -44,12 +65,14 @@ public static class SurfaceBuilder
     /// <see cref="BuildingPartSolid.TryHeal"/>; zusammen mit <paramref name="mapping"/> ergibt sich
     /// der globale deduplizierte Index jedes Ring-Punktes.
     /// </param>
-    internal static bool TryAddSurface(
+    internal static bool TryCollectRawSurface(
         BuildingPartSolid buildingPartSolid,
         Surface surface,
         ReadOnlySpan<int> mapping,
-        int pointOffset)
+        int pointOffset,
+        out RawSurfaceData data)
     {
+        data = default;
         ArgumentNullException.ThrowIfNull(buildingPartSolid);
         ArgumentNullException.ThrowIfNull(surface);
 
@@ -67,6 +90,10 @@ public static class SurfaceBuilder
         // vertices3d wird direkt mit Anchor-relativen Punkten aus dem globalen Puffer befüllt –
         // kein gesonderter Anchor-Abzug mehr nötig.
         var vertices3d = new List<Vector256<double>>(surface.PointCount);
+        // globalIndices: dieselbe Ring-Punktfolge wie vertices3d, aber als globale Dedup-Indizes —
+        // für die eigentliche Reparatur nicht gebraucht, aber Grundlage für das früh gebaute,
+        // additive Rohring-Halbkantenmesh (HalfEdgeMesh.TryBuildFromRawRings).
+        var globalIndices = new List<int>(surface.PointCount);
         // candidateIndices: globale Dedup-Indizes der Fit-Kandidaten; das BitSet
         // dedupliziert mehrfach referenzierte Punkte (z. B. gemeinsame Ringecken) automatisch
         var candidateIndices = new BitSet(buildingPartSolid.Points.Count);
@@ -106,6 +133,7 @@ public static class SurfaceBuilder
                     // Anchor-relativer, deduplizierter Punkt direkt aus dem globalen Puffer
                     int globalIdx = mapping[pointOffset + rawIdx];
                     vertices3d.Add(globalPoints[globalIdx]);
+                    globalIndices.Add(globalIdx);
                     candidateIndices.Set(globalIdx);
                     rawIdx++;
                 }
@@ -124,7 +152,6 @@ public static class SurfaceBuilder
         }
 
         var planeKind = GetPlaneKind(surface.SurfaceType);
-        var points3d = CollectionsMarshal.AsSpan(vertices3d);
         if (!TryCreatePlane(buildingPartSolid.Precision, planeKind,
                 CollectionsMarshal.AsSpan(buildingPartSolid.Points),
                 candidateIndices,
@@ -132,6 +159,29 @@ public static class SurfaceBuilder
         {
             goto Failed;
         }
+
+        data = new RawSurfaceData(vertices3d, globalIndices, ringOffsets, plane);
+        return true;
+    Failed:
+        buildingPartSolid.InvalidSurfaces.Add(surface with { SurfaceErrors = surfaceErrors, Polygons = [] });
+        return false;
+    }
+
+    /// <summary>
+    /// Phase 2 von <see cref="TryAddSurface"/>s früherem Ablauf: die eigentliche Reparatur (2D-
+    /// Projektion, lokale Bereinigung, <see cref="SurfaceCheck.TryCreatePolygonPatch"/>) auf Basis
+    /// des von <see cref="TryCollectRawSurface"/> gelieferten Datensatzes — unverändert dieselbe
+    /// Logik wie zuvor in <c>TryAddSurface</c>, nur ohne die vorgelagerte Rohring-Sammlung.
+    /// </summary>
+    internal static bool TryRepairSurface(
+        BuildingPartSolid buildingPartSolid,
+        Surface surface,
+        in RawSurfaceData rawData)
+    {
+        var plane = rawData.Plane;
+        var ringOffsets = rawData.RingOffsets;
+        var points3d = CollectionsMarshal.AsSpan(rawData.Vertices3d);
+        SurfaceError surfaceErrors;
 
         var points2d = plane.ProjectToLocal(points3d).AsSpan();
         int writePtr = 0; // Zeigt immer auf die nächste freie Stelle im Ziel-Array
