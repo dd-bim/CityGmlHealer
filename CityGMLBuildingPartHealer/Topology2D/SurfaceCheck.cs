@@ -434,6 +434,18 @@ public static class SurfaceCheck
             max = Vector128.Max(max, p);
         }
 
+        // Schneller Vorpfad (array-basierte Triangulation), gleiches Muster wie TryFastPath in
+        // TryCreatePolygonPatch: deckt den schnittfreien Normalfall ab, fällt bei jeder
+        // Abweichung (Snap-Rounding-Vertex nötig, mehrdeutige Komponenten) auf den bestehenden,
+        // unveränderten Partition-Pfad unten zurück.
+        if (Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
+                out var scaleToInteger, out _, out double fastDeduplicationTolerance)
+            && TryFastTriangles(min, scaleToInteger, fastDeduplicationTolerance, points2d,
+                surfaceContour, point3dto2dMapping, point2dto3dMapping, out triangles))
+        {
+            return true;
+        }
+
         if (!Partition.TryCreate(precision, points2d,min, max,
             out double deduplicationTolerance, out var partition, out var mapping) || partition is null)
         {
@@ -484,6 +496,116 @@ public static class SurfaceCheck
         return false;
     }
 
+    /// <summary>
+    /// Schneller Vorpfad zu <see cref="GetTriangles"/> (gleiches Muster wie <see cref="TryFastPath"/>):
+    /// baut die Kontur array-basiert auf (<see cref="Triangulation.TryCreate"/> +
+    /// <see cref="Triangulation.TryConstrainSegmentSnapped"/>) und liest die inneren Dreiecke direkt
+    /// aus (<see cref="Triangulation.TryGetInteriorTriangles"/>). Liefert <c>false</c> für den
+    /// Fallback auf den <see cref="Partition"/>-Pfad, wenn ein Aufbau-Schritt scheitert, das
+    /// Snap-Rounding neue Vertices erzeugt hat (für die existiert kein globaler 3D-Punktindex, und
+    /// <see cref="GetTriangles"/> darf anders als <see cref="TryCreatePolygonPatch"/> keine neuen
+    /// Punkte anlegen) oder die inneren Dreiecke nicht genau eine Komponente bilden.
+    /// </summary>
+    private static bool TryFastTriangles(
+        Vector128<double> min,
+        Vector128<double> scaleToInteger,
+        double deduplicationTolerance,
+        ReadOnlySpan<Vector128<double>> points2d,
+        SurfaceContour surfaceContour,
+        ReadOnlySpan<int> point3dto2dMapping,
+        ReadOnlySpan<int> point2dto3dMapping,
+        out int[] triangles)
+    {
+        triangles = [];
+
+        if (!Partition.DeduplicateAndSortFirstFace(points2d, min, scaleToInteger, deduplicationTolerance,
+                out var uniqueGridPoints, out var mapping))
+        {
+#if DEBUG
+            ExportFastPathDiagnostics.DedupFail++;
+#endif
+            return false;
+        }
+
+        if (!Triangulation.TryCreate(uniqueGridPoints, out var triangulation) || triangulation is null)
+        {
+#if DEBUG
+            ExportFastPathDiagnostics.CreateFail++;
+#endif
+            return false;
+        }
+
+        foreach (var edge in surfaceContour.Edges)
+        {
+            if (!triangulation.TryConstrainSegmentSnapped(
+                    mapping[point3dto2dMapping[edge.Source]],
+                    mapping[point3dto2dMapping[edge.Target]]))
+            {
+#if DEBUG
+                ExportFastPathDiagnostics.ConstrainFail++;
+#endif
+                return false;
+            }
+        }
+
+        if (triangulation.Points.Length != uniqueGridPoints.Length)
+        {
+#if DEBUG
+            ExportFastPathDiagnostics.NewVertexFail++;
+#endif
+            return false;
+        }
+
+        if (!triangulation.TryGetInteriorTriangles(out triangles))
+        {
+#if DEBUG
+            ExportFastPathDiagnostics.InteriorFail++;
+#endif
+            return false;
+        }
+
+        // Grid-Vertexindex -> globaler 3D-Punktindex; rückwärts befüllt, damit bei im Raster
+        // zusammengefallenen Eingabepunkten der kleinste Eingabeindex gewinnt (wie im
+        // Partition-Pfad von GetTriangles).
+        var vertexMap = new int[uniqueGridPoints.Length];
+        for (int i = mapping.Length - 1; i >= 0; i--)
+        {
+            vertexMap[mapping[i]] = point2dto3dMapping[i];
+        }
+
+        for (int i = 0; i < triangles.Length; i++)
+        {
+            triangles[i] = vertexMap[triangles[i]];
+        }
+#if DEBUG
+        ExportFastPathDiagnostics.Success++;
+#endif
+        return true;
+    }
+
+#if DEBUG
+    /// <summary>Temporäre Batch-Diagnose: an welcher Stelle TryFastTriangles auf Partition zurückfällt.</summary>
+    public static class ExportFastPathDiagnostics
+    {
+        public static int Success;
+        public static int DedupFail;
+        public static int CreateFail;
+        public static int ConstrainFail;
+        public static int NewVertexFail;
+        public static int InteriorFail;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== SurfaceCheck.TryFastTriangles (GetTriangles) Diagnostics ===");
+            Console.WriteLine($"  Erfolg: {Success}");
+            Console.WriteLine($"  Fallback bei Dedup: {DedupFail}");
+            Console.WriteLine($"  Fallback bei Triangulation.TryCreate: {CreateFail}");
+            Console.WriteLine($"  Fallback bei TryConstrainSegmentSnapped: {ConstrainFail}");
+            Console.WriteLine($"  Fallback wegen neuer Snap-Rounding-Vertices: {NewVertexFail}");
+            Console.WriteLine($"  Fallback bei TryGetInteriorTriangles: {InteriorFail}");
+        }
+    }
+#endif
 
     /// <summary>
     /// Kernlogik: baut die Delaunay-Triangulation der Eingabepunkte auf, fügt die Randkanten als
