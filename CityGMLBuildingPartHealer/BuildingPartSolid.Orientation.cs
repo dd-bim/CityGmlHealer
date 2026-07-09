@@ -98,6 +98,22 @@ public sealed partial class BuildingPartSolid
         // Rein additiv/opportunistisch, gleiches Sicherheitsnetz-Prinzip wie oben.
         TryResolveLongPinchEdges(participants);
 
+#if DEBUG
+        // Fundament-Schritt Halbkantenstruktur (siehe Plan "Halbkantenstruktur (Fundament) für
+        // BuildingPartSolid"): rein additiv/beobachtend, beeinflusst adjacency/Rückgabewert nicht.
+        if (HalfEdgeMesh.TryBuild(this, participants, out var heMesh, out var heStats))
+        {
+            HalfEdgeMesh.Diagnostics.Accumulate(heStats);
+            if (heMesh != null)
+            {
+                grounds.TryGetFirst(out int heRoot);
+                if (!heMesh.TryValidateOrientationParity(participants, heRoot, out _, out _))
+                {
+                    HalfEdgeMesh.Diagnostics.ParityConflicts++;
+                }
+            }
+        }
+#endif
         if (!TryBuildAdjacency(participants, out var adjacency, out int conflictA, out int conflictB))
         {
 #if DEBUG
