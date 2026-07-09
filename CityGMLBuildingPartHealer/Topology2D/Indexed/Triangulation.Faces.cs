@@ -32,6 +32,9 @@ public sealed partial class Triangulation
     /// duplizieren:
     /// <list type="bullet">
     /// <item>keine oder mehr als eine zusammenhängende Komponente mit Winding-Number ≠ 0,</item>
+    /// <item>bei <paramref name="requireUniformWinding"/> (Union-Fall, siehe
+    /// <see cref="Partition.GetPolygonFaces"/> mit <c>doUnion=true</c>): gemischte
+    /// Winding-Number-Vorzeichen,</item>
     /// <item>ein geometrisch kollinearer Punkt entlang eines Rings (statt ihn stillschweigend zu
     /// entfernen und neu aufzubauen),</item>
     /// <item>ein topologischer Abriss beim Ringlauf.</item>
@@ -41,6 +44,7 @@ public sealed partial class Triangulation
         in Precision precision,
         Vector128<double> min,
         Vector128<double> scaleToDouble,
+        bool requireUniformWinding,
         out BitSet usedVertices,
         out OrientedEdge[] boundaryEdges,
         out double area)
@@ -52,15 +56,40 @@ public sealed partial class Triangulation
         var winding = ClassifyFaces();
 
         _componentTriangles.Clear();
+        bool hasPositive = false, hasNegative = false;
         int triCount = TriangleCount;
         for (int t = 0; t < triCount; t++)
         {
             if (_deletedTriangles.Contains(t) || IsGhostTriangle(t)) continue;
-            if (winding[t] != 0) _componentTriangles.Add(t);
+            int w = winding[t];
+            if (w == 0) continue;
+            if (w > 0) hasPositive = true;
+            else hasNegative = true;
+            _componentTriangles.Add(t);
         }
 
-        if (_componentTriangles.IsEmpty || !IsSingleComponent(_componentTriangles))
+        if (requireUniformWinding && hasPositive && hasNegative)
+        {
+#if DEBUG
+            ContourDiagnostics.MixedSignFail++;
+#endif
             return false;
+        }
+
+        if (_componentTriangles.IsEmpty)
+        {
+#if DEBUG
+            ContourDiagnostics.EmptyFail++;
+#endif
+            return false;
+        }
+        if (!IsSingleComponent(_componentTriangles))
+        {
+#if DEBUG
+            ContourDiagnostics.MultiComponentFail++;
+#endif
+            return false;
+        }
 
         _boundaryEdgeSet.Clear();
         foreach (int t in _componentTriangles)
@@ -194,6 +223,24 @@ public sealed partial class Triangulation
         boundaryEdges = edgesOut;
         return true;
     }
+
+#if DEBUG
+    /// <summary>Temporäre Batch-Diagnose: warum TryGetBoundaryContour scheitert (Aufschlüsselung des ContourFail-Blocks der Aufrufer).</summary>
+    public static class ContourDiagnostics
+    {
+        public static int MixedSignFail;
+        public static int EmptyFail;
+        public static int MultiComponentFail;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation.TryGetBoundaryContour Diagnostics ===");
+            Console.WriteLine($"  Gemischte Winding-Vorzeichen (nur Union-Fall geprüft): {MixedSignFail}");
+            Console.WriteLine($"  Keine Interior-Dreiecke: {EmptyFail}");
+            Console.WriteLine($"  Mehrere Komponenten: {MultiComponentFail}");
+        }
+    }
+#endif
 
     /// <summary>
     /// Array-Äquivalent zu <see cref="Partition.GetPolygonFaces"/> für den einfachen Normalfall
