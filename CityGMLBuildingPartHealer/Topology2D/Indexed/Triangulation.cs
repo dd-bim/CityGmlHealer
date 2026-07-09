@@ -98,11 +98,11 @@ public sealed partial class Triangulation
     /// <returns>
     /// <c>false</c>, wenn ein einzufügender Punkt exakt kollinear mit einer bestehenden Kante der
     /// Kavitäts-Randkette liegt (<see cref="InsertPoint"/>) — ein entartetes Dreieck (Fläche 0) wäre
-    /// die Folge. Bei ≤ 280 Punkten auf einem gerundeten Ganzzahl-Raster ist das kein theoretischer
-    /// Sonderfall, sondern in der Praxis beobachtet (z. B. mehrere Punkte auf einem dichten Kreisbogen).
-    /// Der Aufrufer (<see cref="SurfaceCheck"/>) fällt in diesem Fall auf den bestehenden
-    /// <see cref="Partition"/>-Pfad zurück, der Punkte exakt auf einer Kante über
-    /// <see cref="Partition.SplitHalfedge"/> korrekt behandelt.
+    /// die Folge. Die beiden in der Praxis dominanten Auslöser (Punkt exakt auf einer inneren Kante
+    /// bzw. exakt auf einer Hüllkante) behandelt <see cref="InsertPoint"/> inzwischen selbst per
+    /// Kanten-Split bzw. Ghost-Aufnahme; übrig bleiben exotische Restfälle. Der Aufrufer
+    /// (<see cref="SurfaceCheck"/>) fällt dann auf den bestehenden <see cref="Partition"/>-Pfad
+    /// zurück.
     /// </returns>
     public static bool TryCreate(ReadOnlySpan<Vector128<long>> uniqueGridPoints, out Triangulation? triangulation)
     {
