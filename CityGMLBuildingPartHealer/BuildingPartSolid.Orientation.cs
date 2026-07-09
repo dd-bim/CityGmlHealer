@@ -292,7 +292,7 @@ public sealed partial class BuildingPartSolid
     /// nach Typ wie zuvor — auch Ground↔Roof, das früher übersprungen wurde), bis zu einem Fixpunkt:
     /// jede Fläche erhält Punkte nachgetragen, die eine andere Fläche als echte Ecke braucht, die
     /// diese Fläche selbst beim Heilen aber als lokal redundant (kollinear) entfernt hatte
-    /// (<see cref="Partition.GetComponentRings"/> im DCEL-Pfad bzw. der äquivalente Reject-und-
+    /// (<c>Partition.GetComponentRings</c> im DCEL-Pfad bzw. der äquivalente Reject-und-
     /// Fallback im Array-Fastpath). Vorbedingung für <see cref="TryBuildAdjacency"/>: erst danach
     /// zerfällt ein gemeinsamer physischer Rand auf beiden Seiten garantiert in dieselben
     /// Teilkanten, sodass ein exakter Vertex-Paar-Vergleich sie als zusammengehörig erkennt.

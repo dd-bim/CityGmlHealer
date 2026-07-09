@@ -1,4 +1,4 @@
-﻿using CityGMLBuildingPartHealer.Topology2D.Core;
+using CityGMLBuildingPartHealer.Topology2D.Core;
 using CityGMLBuildingPartHealer.Topology2D.Indexed;
 
 using CityGmlElements.Errors;
@@ -6,18 +6,15 @@ using CityGmlElements.Errors;
 using CityGmlGeometry;
 using CityGmlGeometry.Plane;
 
-using System.Buffers;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace CityGMLBuildingPartHealer.Topology2D;
 
 
 /// <summary>
-/// Bindeglied zwischen den 2D-projizierten Rohpunkten einer Surface und der
-/// Halbkanten-Topologie in <see cref="Partition"/>: baut die constrained Delaunay-Triangulation
-/// auf, klassifiziert Faces per Winding-Number (löst so auch Löcher/Selbstüberschneidungen der
+/// Bindeglied zwischen den 2D-projizierten Rohpunkten einer Surface und der Index-basierten
+/// constrained Delaunay-Triangulation (<see cref="Triangulation"/>): baut die Triangulation auf,
+/// klassifiziert Faces per Winding-Number (löst so auch Löcher/Selbstüberschneidungen der
 /// Eingabepolygone auf) und liefert die bereinigte Randkontur bzw. die finale Triangulierung zurück.
 /// </summary>
 public static class SurfaceCheck
@@ -25,7 +22,7 @@ public static class SurfaceCheck
     /// <summary>
     /// Baut aus den Eingabe-Randkanten eine bereinigte Polygon-Contour auf (Triangulation +
     /// Constraint-Einfügung + Winding-Number-Klassifizierung + Kollinear-Bereinigung, siehe
-    /// <see cref="TryInner"/>).
+    /// <see cref="TryFastPath"/>).
     /// Die Ausgabe-Contour referenziert die globalen Punktindizes aus
     /// <paramref name="allPoints3d"/>; nur Punkte, die dort (noch) nicht existieren
     /// (z. B. Schnittpunkte), werden über <paramref name="newPoints"/> zurückgegeben
@@ -50,7 +47,7 @@ public static class SurfaceCheck
             goto Failure;
         }
 
-        if (!Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
+        if (!Triangulation.TryDetermineGridScale(min, max, precision.PointThreshold,
             out var scaleToInteger, out var scaleToDouble,
             out double deduplicationTolerance))
         {
@@ -58,10 +55,6 @@ public static class SurfaceCheck
             goto Failure;
         }
 
-        // Schneller Vorpfad (array-basierte Triangulation, siehe Indexed/Triangulation*.cs): deckt
-        // den schnittfreien Normalfall ab. Scheitert er irgendwo (echter Kantenschnitt nötig,
-        // kollineare Randpunkte, mehrdeutige Komponenten), bleibt der bestehende, unveränderte
-        // Partition-Pfad unten der alleinige Fallback — kein Versuch, einen Teilzustand zu retten.
         if (TryFastPath(precision, surfacePlane, allPoints3d, min, scaleToInteger, scaleToDouble,
                 deduplicationTolerance, inputPoints, inputBoundaryEdges, doUnion: false,
                 out newPoints, out outputBoundary))
@@ -70,20 +63,7 @@ public static class SurfaceCheck
             return true;
         }
 
-        if (!TryInner(surfaceId, 5, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
-         min, max, inputPoints, inputBoundaryEdges, out var subVertices,
-         out OrientedEdge[] boundaryEdges, out var usedSubVertices, out surfaceErrors, out double area))
-        {
-            goto Failure;
-        }
-
-        MapSubVerticesToGlobal(precision, surfacePlane, allPoints3d,
-            subVertices, usedSubVertices, boundaryEdges,
-            out newPoints, out var contourPointIndices, out var contourEdges);
-
-        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
-
-        return true;
+        surfaceErrors = SurfaceError.InvalidTopology;
     Failure:
         newPoints = [];
         outputBoundary = null;
@@ -91,20 +71,19 @@ public static class SurfaceCheck
     }
 
     /// <summary>
-    /// Schneller Vorpfad zu <see cref="TryInner"/>: baut die unconstrained Delaunay-Triangulation
+    /// Kernpfad der Contour-Rekonstruktion: baut die unconstrained Delaunay-Triangulation
     /// der Eingabepunkte array-basiert auf (<see cref="Triangulation.TryCreate"/>), fügt alle
     /// Randkanten ein (<see cref="Triangulation.TryConstrainSegmentSnapped"/> — primär flip-basiert,
     /// bei einem echten Kantenschnitt mit bereits fixierten Kanten per Snap-Rounding: Schnittpunkt
-    /// aufs Integer-Gitter runden und als echten Vertex einfügen, statt wie der DCEL-Fallback
-    /// exakte <see cref="Fraction"/>-Zwischenpunkte zu halten) und liest bei Erfolg die Randkontur
-    /// direkt aus den Arrays (<see cref="Triangulation.TryGetBoundaryContour"/>). Bricht irgendein
-    /// Schritt ab — ein Guard im Snap-Rounding trippt, der Ringexport findet kollineare Randpunkte
-    /// oder keine eindeutige Komponente — liefert diese Methode <c>false</c>, ohne einen
-    /// Teilzustand zurückzugeben; der Aufrufer verwirft ihn vollständig und fällt auf den
-    /// bestehenden <see cref="Partition"/>-Pfad (<see cref="TryInner"/>) zurück. Für den Union-Fall
+    /// aufs Integer-Gitter runden und als echten Vertex einfügen) und liest bei Erfolg die
+    /// Randkontur direkt aus den Arrays (<see cref="Triangulation.TryGetBoundaryContour"/>).
+    /// Bricht irgendein Schritt ab — ein Guard im Snap-Rounding trippt, der Ringexport findet
+    /// keine eindeutige Komponente — liefert diese Methode <c>false</c>, ohne einen Teilzustand
+    /// zurückzugeben; der Aufrufer verwirft die Surface dann als nicht heilbar. (Bis zur
+    /// Entfernung der DCEL-<c>Partition</c>-Klasse war das nur der schnelle Vorpfad und
+    /// <c>TryInner</c> der exakte Fraction-basierte Fallback.) Für den Union-Fall
     /// (<see cref="TryMergePolygonEdges"/>) reicht <paramref name="doUnion"/> die dort strengere
-    /// Eindeutigkeits-Prüfung (keine gemischten Winding-Number-Vorzeichen, siehe
-    /// <see cref="Partition.GetPolygonFaces"/> mit <c>doUnion=true</c>) an
+    /// Eindeutigkeits-Prüfung (keine gemischten Winding-Number-Vorzeichen) an
     /// <see cref="Triangulation.TryGetBoundaryContour"/> durch.
     /// </summary>
     private static bool TryFastPath(
@@ -127,7 +106,7 @@ public static class SurfaceCheck
         var diagnostics = doUnion ? FastPathDiagnostics.Union : FastPathDiagnostics.Patch;
 #endif
 
-        if (!Partition.DeduplicateAndSortFirstFace(inputPoints, min, scaleToInteger, deduplicationTolerance,
+        if (!Triangulation.DeduplicateAndSortFirstFace(inputPoints, min, scaleToInteger, deduplicationTolerance,
                 out var uniqueGridPoints, out var mapping))
         {
 #if DEBUG
@@ -177,8 +156,8 @@ public static class SurfaceCheck
 
 #if DEBUG
     /// <summary>
-    /// Temporäre Batch-Diagnose: an welcher Stelle TryFastPath auf Partition zurückfällt —
-    /// getrennt für den Patch-Fall (<see cref="TryCreatePolygonPatch"/>) und den Union-Fall
+    /// Temporäre Batch-Diagnose: an welchem Schritt TryFastPath scheitert — getrennt für den
+    /// Patch-Fall (<see cref="TryCreatePolygonPatch"/>) und den Union-Fall
     /// (<see cref="TryMergePolygonEdges"/>).
     /// </summary>
     public sealed class FastPathDiagnostics
@@ -205,17 +184,17 @@ public static class SurfaceCheck
         {
             Console.WriteLine($"=== {_title} Diagnostics ===");
             Console.WriteLine($"  Erfolg: {Success}");
-            Console.WriteLine($"  Fallback bei Dedup: {DedupFail}");
-            Console.WriteLine($"  Fallback bei Triangulation.TryCreate (initialer unconstrained Aufbau): {CreateFail}");
-            Console.WriteLine($"  Fallback bei TryConstrainSegmentSnapped: {ConstrainFail}");
-            Console.WriteLine($"  Fallback bei TryGetBoundaryContour: {ContourFail}");
+            Console.WriteLine($"  Fehlschlag bei Dedup: {DedupFail}");
+            Console.WriteLine($"  Fehlschlag bei Triangulation.TryCreate (initialer unconstrained Aufbau): {CreateFail}");
+            Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped: {ConstrainFail}");
+            Console.WriteLine($"  Fehlschlag bei TryGetBoundaryContour: {ContourFail}");
         }
     }
 #endif
 
     /// <summary>
-    /// Array-Variante von <see cref="MapSubVerticesToGlobal"/>: bildet Vertexindizes der
-    /// Index-<see cref="Triangulation"/> (statt <see cref="SubVertex"/>) auf globale Punktindizes
+    /// Bildet Vertexindizes der
+    /// Index-<see cref="Triangulation"/> (statt <c>SubVertex</c>) auf globale Punktindizes
     /// ab, mit derselben "nächster Punkt in Toleranz sonst neu"-Logik.
     /// </summary>
     private static void MapVertexIndicesToGlobal(
@@ -279,76 +258,8 @@ public static class SurfaceCheck
     }
 
     /// <summary>
-    /// Bildet die verwendeten SubVertices der 2D-Partition auf globale Punktindizes ab.
-    /// Ziel: die Originalkoordinaten weitestgehend behalten — jeder SubVertex rastet
-    /// auf den nächstliegenden vorhandenen Punkt innerhalb der Punkttoleranz ein;
-    /// nur wirklich neue Positionen (z. B. Schnittpunkte) werden als neue Punkte
-    /// (Indizes ab <c>allPoints3d.Length</c>) zurückgegeben.
-    /// </summary>
-    private static void MapSubVerticesToGlobal(
-        in Precision precision,
-        IPlane surfacePlane,
-        ReadOnlySpan<Vector256<double>> allPoints3d,
-        ReadOnlySpan<SubVertex> subVertices,
-        BitSet usedSubVertices,
-        ReadOnlySpan<OrientedEdge> boundaryEdges,
-        out Vector256<double>[] newPoints,
-        out BitSet contourPointIndices,
-        out HashSet<OrientedEdge> contourEdges)
-    {
-        var vertexMap = new int[subVertices.Length];
-        var newPointsList = new List<Vector256<double>>();
-        contourPointIndices = new BitSet();
-        // Bereits vergebene globale Indizes: verhindert, dass zwei SubVertices auf
-        // denselben Punkt einrasten und dabei Kanten degenerieren würden
-        var claimed = new BitSet(allPoints3d.Length);
-        int offset = allPoints3d.Length;
-        double thresholdSq = precision.PointThresholdSquared;
-
-        foreach (int svi in usedSubVertices)
-        {
-            var point3d = surfacePlane.ProjectToGlobal(subVertices[svi].Point);
-
-            // Nächstliegenden vorhandenen Punkt innerhalb der Toleranz suchen
-            int pointIndex = -1;
-            double bestSq = thresholdSq;
-            for (int idx = 0; idx < allPoints3d.Length; idx++)
-            {
-                var diff = point3d - allPoints3d[idx];
-                double distSq = Vector256.Dot(diff, diff);
-                if (distSq <= bestSq && !claimed.Contains(idx))
-                {
-                    bestSq = distSq;
-                    pointIndex = idx;
-                }
-            }
-
-            if (pointIndex < 0)
-            {
-                pointIndex = offset + newPointsList.Count;
-                newPointsList.Add(point3d);
-            }
-            else
-            {
-                claimed.Set(pointIndex);
-            }
-
-            vertexMap[svi] = pointIndex;
-            contourPointIndices.Add(pointIndex);
-        }
-
-        contourEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-        foreach (var edge in boundaryEdges)
-        {
-            contourEdges.Add(new OrientedEdge(vertexMap[edge.Source], vertexMap[edge.Target]));
-        }
-
-        newPoints = [.. newPointsList];
-    }
-
-    /// <summary>
     /// Baut die vereinigte Contour zweier bereits gemergter (koplanarer) Surfaces neu über die
-    /// Topologie-Pipeline auf (<see cref="TryInner"/> mit <c>dounion=true</c>), damit die
+    /// Topologie-Pipeline auf (<see cref="TryFastPath"/> mit <c>doUnion=true</c>), damit die
     /// gemeinsame Randkontur wieder eine saubere, einfache Randkurve ist statt einer Vereinigung
     /// zweier sich berührender Polygone.
     /// </summary>
@@ -382,7 +293,7 @@ public static class SurfaceCheck
             max = Vector128.Max(max, p);
         }
 
-        if (!Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
+        if (!Triangulation.TryDetermineGridScale(min, max, precision.PointThreshold,
             out var scaleToInteger, out var scaleToDouble,
             out double deduplicationTolerance))
         {
@@ -396,9 +307,8 @@ public static class SurfaceCheck
             edges[idx++] = new OrientedEdge(point3dto2dMapping[edge.Source], point3dto2dMapping[edge.Target]);
         }
 
-        // Schneller Vorpfad wie in TryCreatePolygonPatch, mit der strengeren Union-Prüfung
-        // (doUnion=true: keine gemischten Winding-Number-Vorzeichen); bei jedem Scheitern bleibt
-        // der bestehende Partition-Pfad (TryInner mit dounion=true) unverändert der Fallback.
+        // Wie TryCreatePolygonPatch, nur mit der strengeren Union-Prüfung (doUnion=true: keine
+        // gemischten Winding-Number-Vorzeichen); scheitert der Aufbau, unterbleibt der Merge.
         if (TryFastPath(precision, surfacePlane, inputPoints3d, min, scaleToInteger, scaleToDouble,
                 deduplicationTolerance, points2d, edges, doUnion: true,
                 out newPoints, out outputBoundary))
@@ -406,21 +316,6 @@ public static class SurfaceCheck
             return true;
         }
 
-        if (!TryInner(surfaceId, 5, true, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
-             min, max, points2d, edges, out var subVertices,
-             out OrientedEdge[] boundaryEdges, out var usedSubVertices,
-             out _, out double area))
-        {
-            goto Failure;
-        }
-
-        MapSubVerticesToGlobal(precision, surfacePlane, inputPoints3d,
-            subVertices, usedSubVertices, boundaryEdges,
-            out newPoints, out var contourPointIndices, out var contourEdges);
-
-        outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
-
-        return true;
     Failure:
         newPoints = [];
         outputBoundary = null;
@@ -465,77 +360,28 @@ public static class SurfaceCheck
             max = Vector128.Max(max, p);
         }
 
-        // Schneller Vorpfad (array-basierte Triangulation), gleiches Muster wie TryFastPath in
-        // TryCreatePolygonPatch: deckt den schnittfreien Normalfall ab, fällt bei jeder
-        // Abweichung (Snap-Rounding-Vertex nötig, mehrdeutige Komponenten) auf den bestehenden,
-        // unveränderten Partition-Pfad unten zurück.
-        if (Partition.TryDetermineGridScale(min, max, precision.PointThreshold,
-                out var scaleToInteger, out _, out double fastDeduplicationTolerance)
-            && TryFastTriangles(min, scaleToInteger, fastDeduplicationTolerance, points2d,
+        if (Triangulation.TryDetermineGridScale(min, max, precision.PointThreshold,
+                out var scaleToInteger, out _, out double deduplicationTolerance)
+            && TryFastTriangles(min, scaleToInteger, deduplicationTolerance, points2d,
                 surfaceContour, point3dto2dMapping, point2dto3dMapping, out triangles))
         {
             return true;
         }
 
-        if (!Partition.TryCreate(precision, points2d,min, max,
-            out double deduplicationTolerance, out var partition, out var mapping) || partition is null)
-        {
-            goto Failure;
-        }
-
-        var inputSubVertices = new SubVertex[points2d.Length];
-        var vertexMap = new int[partition.Vertices.Count];
-        //var partition = new Partition(inputPoints.Length, min, max);
-        for (int i = mapping.Length - 1; i >= 0; i--)
-        {
-            vertexMap[mapping[i]] = point2dto3dMapping[i];
-        }
-
-        foreach (var edge in surfaceContour.Edges)
-        {
-            if (!partition.TryConstraintSegment(
-                partition.Vertices[mapping[point3dto2dMapping[edge.Source]]],
-                partition.Vertices[mapping[point3dto2dMapping[edge.Target]]]))
-            {
-#if false
-                partition.WriteSvg("debug_constraint.svg", []);
-#endif
-                goto Failure;
-            }
-        }
-
-        if (partition.GetPolygonFaces(out var polygonFacesList) != SurfaceError.None || polygonFacesList.Count == 0)
-        {
-            goto Failure;
-        }
-
-        triangles = new int[polygonFacesList.Count * 3];
-
-        for(int i = 0; i < polygonFacesList.Count; i++)
-        {
-            int j = i * 3;
-            var she = polygonFacesList[i].Anchor;
-            triangles[j + 0] = vertexMap[she.Origin.Id];
-            triangles[j + 1] = vertexMap[she.Next.Origin.Id];
-            triangles[j + 2] = vertexMap[she.Prev.Origin.Id];
-        }
-
-
-        return true;
     Failure:
         triangles = [];
         return false;
     }
 
     /// <summary>
-    /// Schneller Vorpfad zu <see cref="GetTriangles"/> (gleiches Muster wie <see cref="TryFastPath"/>):
+    /// Kern von <see cref="GetTriangles"/> (gleiches Muster wie <see cref="TryFastPath"/>):
     /// baut die Kontur array-basiert auf (<see cref="Triangulation.TryCreate"/> +
     /// <see cref="Triangulation.TryConstrainSegmentSnapped"/>) und liest die inneren Dreiecke direkt
-    /// aus (<see cref="Triangulation.TryGetInteriorTriangles"/>). Liefert <c>false</c> für den
-    /// Fallback auf den <see cref="Partition"/>-Pfad, wenn ein Aufbau-Schritt scheitert, das
-    /// Snap-Rounding neue Vertices erzeugt hat (für die existiert kein globaler 3D-Punktindex, und
-    /// <see cref="GetTriangles"/> darf anders als <see cref="TryCreatePolygonPatch"/> keine neuen
-    /// Punkte anlegen) oder die inneren Dreiecke nicht genau eine Komponente bilden.
+    /// aus (<see cref="Triangulation.TryGetInteriorTriangles"/>). Liefert <c>false</c>, wenn ein
+    /// Aufbau-Schritt scheitert, das Snap-Rounding neue Vertices erzeugt hat (für die existiert
+    /// kein globaler 3D-Punktindex, und <see cref="GetTriangles"/> darf anders als
+    /// <see cref="TryCreatePolygonPatch"/> keine neuen Punkte anlegen) oder die inneren Dreiecke
+    /// nicht genau eine Komponente bilden.
     /// </summary>
     private static bool TryFastTriangles(
         Vector128<double> min,
@@ -549,7 +395,7 @@ public static class SurfaceCheck
     {
         triangles = [];
 
-        if (!Partition.DeduplicateAndSortFirstFace(points2d, min, scaleToInteger, deduplicationTolerance,
+        if (!Triangulation.DeduplicateAndSortFirstFace(points2d, min, scaleToInteger, deduplicationTolerance,
                 out var uniqueGridPoints, out var mapping))
         {
 #if DEBUG
@@ -629,142 +475,13 @@ public static class SurfaceCheck
         {
             Console.WriteLine("=== SurfaceCheck.TryFastTriangles (GetTriangles) Diagnostics ===");
             Console.WriteLine($"  Erfolg: {Success}");
-            Console.WriteLine($"  Fallback bei Dedup: {DedupFail}");
-            Console.WriteLine($"  Fallback bei Triangulation.TryCreate: {CreateFail}");
-            Console.WriteLine($"  Fallback bei TryConstrainSegmentSnapped: {ConstrainFail}");
-            Console.WriteLine($"  Fallback wegen neuer Snap-Rounding-Vertices: {NewVertexFail}");
-            Console.WriteLine($"  Fallback bei TryGetInteriorTriangles: {InteriorFail}");
+            Console.WriteLine($"  Fehlschlag bei Dedup: {DedupFail}");
+            Console.WriteLine($"  Fehlschlag bei Triangulation.TryCreate: {CreateFail}");
+            Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped: {ConstrainFail}");
+            Console.WriteLine($"  Fehlschlag wegen neuer Snap-Rounding-Vertices: {NewVertexFail}");
+            Console.WriteLine($"  Fehlschlag bei TryGetInteriorTriangles: {InteriorFail}");
         }
     }
 #endif
-
-    /// <summary>
-    /// Kernlogik: baut die Delaunay-Triangulation der Eingabepunkte auf, fügt die Randkanten als
-    /// Constraints ein, klassifiziert die Faces per Winding-Number und liest daraus die finale
-    /// Randkontur aus (<see cref="Partition.GetComponentRings"/>). Entfernt
-    /// <see cref="Partition.GetComponentRings"/> dabei kollineare Punkte oder entstehen neue
-    /// Vertices (Constraint-Schnittpunkte), ändern sich Adjazenzen/Indizes grundlegend — in diesem
-    /// Fall wird die komplette Triangulation mit den bereinigten Punkten neu aufgebaut
-    /// (rekursiver Aufruf mit <paramref name="count"/>-1, max. 5 Versuche über den äußeren
-    /// Aufrufer), bis ein stabiler Zustand erreicht ist oder das Kontingent aufgebraucht ist.
-    /// </summary>
-    private static bool TryInner(
-        string surfaceId,
-         int count, bool dounion,
-         in Precision precision,
-         Vector128<double> scaleToInteger,
-         Vector128<double> scaleToDouble,
-         double deduplicationTolerance,
-         Vector128<double> min,
-         Vector128<double> max,
-         ReadOnlySpan<Vector128<double>> inputPoints,
-         ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
-         out SubVertex[] subVertices,
-         out OrientedEdge[] boundaryEdges,
-         out BitSet usedSubVertices,
-         out SurfaceError surfaceErrors,
-         out double area)
-    {
-        if (count == 0)
-        {
-            surfaceErrors = SurfaceError.InvalidTopology;
-            goto Failure;
-        }
-        if (inputPoints.Length < 3 || inputBoundaryEdges.Length < 3)
-        {
-            surfaceErrors = SurfaceError.NoValidPolygons;
-            goto Failure;
-        }
-        surfaceErrors = SurfaceError.None;
-
-        if(!Partition.TryCreate(inputPoints, min, max, scaleToInteger, scaleToDouble, deduplicationTolerance,
-            out var partition, out var mapping) || partition is null)
-        {
-            surfaceErrors = SurfaceError.InvalidTopology;
-            goto Failure;
-        }
-
-        var constraintEdges = new List<OrientedEdge>();
-        foreach (var edge in inputBoundaryEdges)
-        {
-            if (!partition.TryConstraintSegment(
-                partition.Vertices[mapping[edge.Source]],
-                partition.Vertices[mapping[edge.Target]]))
-            {
-                constraintEdges.Add(edge);
-            }
-#if false
-            partition.WriteSvg($"segment.svg", []);
-#endif
-        }
-
-        foreach (var edge in constraintEdges)
-        {
-            if (!partition.InsertConstraintSegment(
-                partition.Vertices[mapping[edge.Source]],
-                partition.Vertices[mapping[edge.Target]]))
-            {
-                surfaceErrors = SurfaceError.InvalidTopology;
-                goto Failure;
-            }
-        }
-
-        surfaceErrors = partition.GetPolygonFaces(out var polygonFacesList, dounion);
-        if (surfaceErrors != SurfaceError.None)
-        {
-            goto Failure;
-        }
-        if (polygonFacesList.Count == 0)
-        {
-            surfaceErrors = SurfaceError.NoValidPolygons;
-            goto Failure;
-        }
-        var polygonFaces = CollectionsMarshal.AsSpan(polygonFacesList);
-        partition.GetFaceComponentBoundary(polygonFaces, out var boundarySubHalfEdges);
-        if (!partition.GetComponentRings(precision, boundarySubHalfEdges, 
-            out usedSubVertices, out boundaryEdges, 
-            out bool removedCollinear, out bool hasNewVertices,
-            out area)
-            || usedSubVertices.Count < 3 || boundaryEdges.Length < 3)
-        {
-            surfaceErrors = SurfaceError.InvalidTopology;
-#if false
-            partition.WriteSvg("invalidTopology", []);
-#endif
-            goto Failure;
-        }
-
-        if (!partition.IsTriangulation || removedCollinear || hasNewVertices)
-        {
-            var newMapping = new int[partition.SubVertices.Count];
-            var newInputPoints = new Vector128<double>[usedSubVertices.Count];
-            int idx = 0;
-            foreach (int svi in usedSubVertices)
-            {
-                newMapping[svi] = idx;
-                newInputPoints[idx++] = partition.SubVertices[svi].Point;
-            }
-            for (int i = 0; i < boundaryEdges.Length; i++)
-            {
-                var edge = boundaryEdges[i];
-                boundaryEdges[i] = new OrientedEdge(newMapping[edge.Source], newMapping[edge.Target]);
-            }
-            return TryInner(surfaceId, --count, false, precision, scaleToInteger, scaleToDouble, deduplicationTolerance,
-                min, max, newInputPoints, boundaryEdges, out subVertices, out boundaryEdges,
-                out usedSubVertices, out surfaceErrors, out area);
-        }
-#if false
-        var wn = partition.ClassifyFaces();
-        partition.WriteSvg($"{surfaceId}_final", wn);
-#endif
-        subVertices = [.. partition.SubVertices];
-        return true;
-    Failure:
-        subVertices = [];
-        usedSubVertices = new BitSet();
-        boundaryEdges = [];
-        area = 0;
-        return false;
-    }
 
 } // class
