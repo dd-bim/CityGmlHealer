@@ -195,6 +195,44 @@ public sealed partial class Triangulation
         return true;
     }
 
+    /// <summary>
+    /// Array-Äquivalent zu <see cref="Partition.GetPolygonFaces"/> für den einfachen Normalfall
+    /// (finale Export-Triangulierung, siehe <see cref="SurfaceCheck.GetTriangles"/>): klassifiziert
+    /// die Dreiecke per Winding-Number (<see cref="ClassifyFaces"/>) und liefert die Vertex-Tripel
+    /// (CCW, Triangulation-Vertexindizes) aller Dreiecke mit Winding-Number ≠ 0. Liefert
+    /// <c>false</c>, wenn keine solchen Dreiecke existieren oder sie mehr als eine zusammenhängende
+    /// Komponente bilden — die Nebenkomponenten-Toleranzlogik des DCEL-Originals
+    /// (<see cref="Partition.AreaRatioTolerance"/>) wird bewusst nicht nachgebildet; solche Fälle
+    /// übernimmt der <see cref="Partition"/>-Fallback des Aufrufers.
+    /// </summary>
+    public bool TryGetInteriorTriangles(out int[] triangles)
+    {
+        triangles = [];
+        var winding = ClassifyFaces();
+
+        _componentTriangles.Clear();
+        int triCount = TriangleCount;
+        for (int t = 0; t < triCount; t++)
+        {
+            if (_deletedTriangles.Contains(t) || IsGhostTriangle(t)) continue;
+            if (winding[t] != 0) _componentTriangles.Add(t);
+        }
+
+        if (_componentTriangles.IsEmpty || !IsSingleComponent(_componentTriangles))
+            return false;
+
+        triangles = new int[_componentTriangles.Count * 3];
+        int writeIdx = 0;
+        foreach (int t in _componentTriangles)
+        {
+            int baseE = t * 3;
+            triangles[writeIdx++] = _triVerts[baseE];
+            triangles[writeIdx++] = _triVerts[baseE + 1];
+            triangles[writeIdx++] = _triVerts[baseE + 2];
+        }
+        return true;
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private bool IsGeometricallyCollinear(int v1, int v2, int v3, double threshold, Vector128<double> min, Vector128<double> scaleToDouble)
     {
