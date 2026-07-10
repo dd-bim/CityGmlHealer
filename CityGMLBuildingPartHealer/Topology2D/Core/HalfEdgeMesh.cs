@@ -1,6 +1,7 @@
 using CityGmlGeometry;
 
 using System.Buffers;
+using System.Runtime.Intrinsics;
 
 namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
@@ -183,7 +184,8 @@ public sealed class HalfEdgeMesh
     /// <summary>Ergebnis eines einzelnen <see cref="TryBuildFromRawRings"/>-Aufrufs, zur Akkumulation in <see cref="RawMeshDiagnostics"/>.</summary>
     public readonly record struct RawBuildStats(
         int TotalHalfEdges, int RingsBuilt,
-        int BoundaryHalfEdges, int NonManifoldEdges, int DegenerateRingsSkipped);
+        int BoundaryHalfEdges, int NonManifoldEdges, int DegenerateRingsSkipped,
+        int TJunctionSplits);
 
     /// <summary>
     /// Baut die Halbkantenstruktur direkt aus den ROHRING-Punktfolgen aller Surfaces auf (globale
@@ -199,14 +201,18 @@ public sealed class HalfEdgeMesh
     /// Twin-Zuordnung ist ein exakter Index-Vergleich (keine Toleranzsuche nötig — die globale,
     /// transitive Deduplizierung matcht koinzidente Eckpunkte bereits über Surface-Grenzen hinweg);
     /// echte T-Junctions (ein Punkt einer Fläche liegt auf der KANTE einer anderen, nicht auf einem
-    /// Vertex) bleiben vorerst als Rand-/Lückenkanten (1 Owner) unaufgelöst.
+    /// Vertex) werden nach der ersten Twin-Zuordnung per <see cref="ResolveTJunctions"/> aufgelöst
+    /// (Splits ausschließlich auf UNVERPAARTEN Kanten — verpaarte Topologie ist unantastbar,
+    /// wodurch die D2/D7-Fehlerklasse konstruktionsbedingt ausgeschlossen ist).
     /// </summary>
     internal static bool TryBuildFromRawRings(
         IReadOnlyList<SurfaceBuilder.RawSurfaceData?> rawSurfaceData,
-        int vertexCount,
+        ReadOnlySpan<Vector256<double>> points,
+        in Precision precision,
         out HalfEdgeMesh mesh,
         out RawBuildStats stats)
     {
+        int vertexCount = points.Length;
         var m = new HalfEdgeMesh();
         int surfaceCount = rawSurfaceData.Count;
         m._surfaceRingOffset = new int[surfaceCount + 1];
@@ -277,9 +283,131 @@ public sealed class HalfEdgeMesh
 
         var (boundary, nonManifold) = m.AssignTwinsAndVertexRefs(vertexCount);
 
+        // T-Junction-Auflösung (M2): unverpaarte Kanten an kollinear auf ihnen liegenden
+        // Endpunkten ANDERER unverpaarter Kanten splitten (nur existierende globale Punkte, keine
+        // neuen), danach Twins komplett neu zuordnen. Verpaarte Kanten werden nie angefasst.
+        int tJunctionSplits = m.ResolveTJunctions(points, precision);
+        if (tJunctionSplits > 0)
+        {
+            for (int he = 0; he < m._twin.Count; he++)
+                m._twin[he] = -1;
+            (boundary, nonManifold) = m.AssignTwinsAndVertexRefs(vertexCount);
+        }
+
         mesh = m;
-        stats = new RawBuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold, degenerateRingsSkipped);
+        stats = new RawBuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold, degenerateRingsSkipped, tJunctionSplits);
         return true;
+    }
+
+    /// <summary>
+    /// Löst T-Junctions auf: eine unverpaarte Halbkante (Segment A→B), auf der Endpunkte ANDERER
+    /// unverpaarter Halbkanten (fremde Surface) innerhalb <see cref="Precision.PointThreshold"/>
+    /// kollinear liegen, wird an diesen (bereits existierenden, global deduplizierten) Punkten
+    /// gesplittet — der strukturelle Ersatz für den Kern von <c>SynchronizeCollinearPoints</c>,
+    /// aber ausschließlich auf unverpaarten Kanten: verpaarte Topologie ist unantastbar, die
+    /// D2/D7-Fehlerklasse (Punkt wandert in eine unbeteiligte Fläche) ist damit
+    /// konstruktionsbedingt ausgeschlossen. Kandidaten-Endpunkte werden VOR allen Splits als
+    /// Snapshot eingesammelt (Splits verändern nur die gerade bearbeitete Kante und hängen neue
+    /// Halbkanten an — nie fremde). O(u²) über die unverpaarten Kanten eines Parts ist
+    /// unkritisch (DDn: ~1.700 im gesamten Datensatz). Liefert die Anzahl eingefügter Splits.
+    /// </summary>
+    private int ResolveTJunctions(ReadOnlySpan<Vector256<double>> points, in Precision precision)
+    {
+        var unpaired = new List<int>();
+        for (int he = 0; he < _twin.Count; he++)
+        {
+            if (_twin[he] < 0)
+                unpaired.Add(he);
+        }
+        if (unpaired.Count < 2)
+            return 0;
+
+        // Kandidaten-Snapshot: Endpunkte aller unverpaarten Halbkanten mit ihrer Surface.
+        var candidates = new List<(int Vertex, int Surface)>(unpaired.Count * 2);
+        var seen = new HashSet<(int, int)>(unpaired.Count * 2);
+        foreach (int he in unpaired)
+        {
+            int s = _surface[he];
+            int a = _origin[he];
+            int b = _origin[_next[he]];
+            if (seen.Add((a, s))) candidates.Add((a, s));
+            if (seen.Add((b, s))) candidates.Add((b, s));
+        }
+
+        double thresholdSq = precision.PointThresholdSquared;
+        int splits = 0;
+        var splitPoints = new List<(double T, int Vertex)>(4);
+
+        foreach (int he in unpaired)
+        {
+            int surface = _surface[he];
+            int a = _origin[he];
+            int b = _origin[_next[he]];
+            var pa = points[a];
+            var pb = points[b];
+            var ab = pb - pa;
+            double abSq = Vector256.Dot(ab, ab);
+            if (abSq < 1e-20)
+                continue;
+
+            splitPoints.Clear();
+            foreach (var (v, candSurface) in candidates)
+            {
+                if (candSurface == surface || v == a || v == b)
+                    continue;
+
+                var ap = points[v] - pa;
+                var cross = ap.CrossProduct(ab);
+                if (Vector256.Dot(cross, cross) > thresholdSq * abSq)
+                    continue; // nicht kollinear genug
+
+                double dot = Vector256.Dot(ap, ab);
+                if (dot <= 0d || dot >= abSq)
+                    continue; // außerhalb des Segments
+
+                // Endpunkt-Margen: zu nah an A oder B würde einen degenerierten Sliver erzeugen.
+                if (Vector256.Dot(ap, ap) <= thresholdSq)
+                    continue;
+                var bp = points[v] - pb;
+                if (Vector256.Dot(bp, bp) <= thresholdSq)
+                    continue;
+
+                double t = dot / abSq;
+                bool duplicate = false;
+                foreach (var (_, existing) in splitPoints)
+                {
+                    if (existing == v) { duplicate = true; break; }
+                }
+                if (!duplicate)
+                    splitPoints.Add((t, v));
+            }
+
+            if (splitPoints.Count == 0)
+                continue;
+
+            splitPoints.Sort((x, y) => x.T.CompareTo(y.T));
+
+            // he behält den Ursprung A und wird zum ersten Teilstück; für jeden weiteren
+            // Splitpunkt wird eine neue Halbkante angehängt und in die _next-Kette eingehängt.
+            int tail = _next[he];
+            int ring = _ring[he];
+            int prev = he;
+            foreach (var (_, v) in splitPoints)
+            {
+                int newHe = _origin.Count;
+                _origin.Add(v);
+                _next.Add(-1);
+                _twin.Add(-1);
+                _surface.Add(surface);
+                _ring.Add(ring);
+                _next[prev] = newHe;
+                prev = newHe;
+                splits++;
+            }
+            _next[prev] = tail;
+        }
+
+        return splits;
     }
 
     /// <summary>
@@ -455,6 +583,7 @@ public sealed class HalfEdgeMesh
         public static int BoundaryHalfEdges;
         public static int NonManifoldEdges;
         public static int DegenerateRingsSkipped;
+        public static int TJunctionSplits;
 
         public static void Accumulate(RawBuildStats stats)
         {
@@ -464,6 +593,7 @@ public sealed class HalfEdgeMesh
             BoundaryHalfEdges += stats.BoundaryHalfEdges;
             NonManifoldEdges += stats.NonManifoldEdges;
             DegenerateRingsSkipped += stats.DegenerateRingsSkipped;
+            TJunctionSplits += stats.TJunctionSplits;
         }
 
         public static void PrintSummary()
@@ -471,9 +601,10 @@ public sealed class HalfEdgeMesh
             Console.WriteLine("=== HalfEdgeMesh.RawMeshDiagnostics (Rohring-Mesh vor Reparatur) ===");
             Console.WriteLine($"  Parts aufgebaut: {PartsBuilt}");
             Console.WriteLine($"  Halbkanten gesamt: {TotalHalfEdges}, Ringe gesamt: {RingsBuilt}");
-            Console.WriteLine($"  Rand-/Lückenkanten (1 Owner, erwartungsgemäß > repariertes Mesh — T-Junctions noch unaufgelöst): {BoundaryHalfEdges}");
+            Console.WriteLine($"  Rand-/Lückenkanten (1 Owner, nach T-Junction-Auflösung): {BoundaryHalfEdges}");
             Console.WriteLine($"  Non-Manifold-Kanten (>=3 Owner): {NonManifoldEdges}");
             Console.WriteLine($"  Übersprungene degenerierte Rohringe (<3 Punkte nach Duplikat-Kollaps): {DegenerateRingsSkipped}");
+            Console.WriteLine($"  T-Junction-Splits (M2): {TJunctionSplits}");
         }
     }
 #endif

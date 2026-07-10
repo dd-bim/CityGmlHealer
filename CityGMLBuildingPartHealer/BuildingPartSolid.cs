@@ -204,7 +204,8 @@ public sealed partial class BuildingPartSolid
             }
 
             if (!HalfEdgeMesh.TryBuildFromRawRings(
-                    rawSurfaceData, buildingPartSolid.Points.Count, out var rawMesh, out var rawMeshStats))
+                    rawSurfaceData, CollectionsMarshal.AsSpan(buildingPartSolid.Points),
+                    buildingPartSolid.Precision, out var rawMesh, out var rawMeshStats))
             {
                 buildingPartSolid.Errors |= BuildingPartError.HealingFailed;
                 goto Failed;
