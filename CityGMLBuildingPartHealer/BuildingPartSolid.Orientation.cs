@@ -347,6 +347,7 @@ public sealed partial class BuildingPartSolid
         public static int VertexPinchResolved;
         public static int VertexPinchUnresolved;
         public static int LongPinchResolved;
+        public static int LongPinchMeshBuildFailed;
 
         public static void PrintSummary()
         {
@@ -365,7 +366,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Non-Manifold-Klassifikation: Kante-Merge-Kandidat={NonManifoldEdgeMergeCandidate}, Kante-Pinch={NonManifoldEdgePinch}, Vertex-Pinch={NonManifoldVertexPinch}");
             Console.WriteLine($"  Kante-Pinch Längenverteilung: <5cm={EdgePinchLenBucket0}, 5-10cm={EdgePinchLenBucket1}, 10-20cm={EdgePinchLenBucket2}, 20-50cm={EdgePinchLenBucket3}, 50cm-1m={EdgePinchLenBucket4}, >1m={EdgePinchLenBucket5}");
             Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
-            Console.WriteLine($"  Lange Kanten-Pinches per Ebenenschnitt aufgelöst (D6): {LongPinchResolved}");
+            Console.WriteLine($"  Lange Kanten-Pinches per Ebenenschnitt aufgelöst (D6): {LongPinchResolved}, Mesh-Aufbau fehlgeschlagen: {LongPinchMeshBuildFailed}");
         }
     }
 #endif
@@ -1059,10 +1060,30 @@ public sealed partial class BuildingPartSolid
     /// Ebenenschnitts. Sicherheitsnetz durchgehend: jede Plausibilitätsprüfung kann sauber abbrechen,
     /// dann bleibt die Kante unverändert und der bestehende
     /// <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad greift wie bisher.
+    /// <para>
+    /// Design Break „Vollständige Halbkantenumstellung" Schritt N5: baut ein eigenes, frühes
+    /// <see cref="HalfEdgeMesh"/> und mutiert über <see cref="HalfEdgeMesh.TrySplitEdgeAt"/>/
+    /// <see cref="HalfEdgeMesh.TryRenameVertex"/> statt direkt auf
+    /// <c>SurfaceContours[s].Edges</c>; am Ende wird die neue Ringtopologie je betroffener Surface
+    /// über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben. Kandidatenerkennung UND
+    /// Bearbeitungsreihenfolge bleiben bewusst bei <see cref="BuildEdgeOwnerMap"/> statt
+    /// <see cref="HalfEdgeMesh.NonManifoldGroups"/> — Schritt N4 (D2) zeigte, dass diese Codebasis
+    /// order-sensitive Sicherheitsnetze enthalten kann; ohne konkreten Bedarf wird deshalb die
+    /// historisch bewährte Reihenfolge beibehalten, nur das Mutations-Backend wechselt.
+    /// </para>
     /// </summary>
     private void TryResolveLongPinchEdges(BitSet participants)
     {
+        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        {
+#if DEBUG
+            Diagnostics.LongPinchMeshBuildFailed++;
+#endif
+            return;
+        }
+
         var edgeOwners = BuildEdgeOwnerMap(participants);
+        var touchedSurfaces = new BitSet();
 
         foreach (var ((a, b), owners) in edgeOwners)
         {
@@ -1151,24 +1172,37 @@ public sealed partial class BuildingPartSolid
             Points.Add(p);
             PointSurfaces.Add(new BitSet());
 
+            mesh.TrySplitEdgeAt(wallOwner, a, b, newIndex);
+            mesh.TryRenameVertex(aSideOwner, b, newIndex);
+            mesh.TryRenameVertex(bSideOwner, a, newIndex);
+            touchedSurfaces.Add(wallOwner);
+            touchedSurfaces.Add(aSideOwner);
+            touchedSurfaces.Add(bSideOwner);
 #if DEBUG
-            var crossCheckMeshD6a = BeginCrossCheck(wallOwner, m => m.TrySplitEdgeAt(wallOwner, a, b, newIndex));
-#endif
-            SurfaceContours[wallOwner].TrySplitEdgeAt(a, b, newIndex);
-#if DEBUG
-            EndCrossCheck("D6-SplitEdge", crossCheckMeshD6a, wallOwner);
-            var crossCheckMeshD6b = BeginCrossCheck(aSideOwner, m => m.TryRenameVertex(aSideOwner, b, newIndex));
-#endif
-            SurfaceContours[aSideOwner].TryRenamePoint(b, newIndex);
-#if DEBUG
-            EndCrossCheck("D6-RenameVertex", crossCheckMeshD6b, aSideOwner);
-            var crossCheckMeshD6c = BeginCrossCheck(bSideOwner, m => m.TryRenameVertex(bSideOwner, a, newIndex));
-#endif
-            SurfaceContours[bSideOwner].TryRenamePoint(a, newIndex);
-#if DEBUG
-            EndCrossCheck("D6-RenameVertex", crossCheckMeshD6c, bSideOwner);
             Diagnostics.LongPinchResolved++;
 #endif
+        }
+
+        foreach (int s in touchedSurfaces)
+        {
+            if (!mesh.TryGetSurfaceRings(s, out var globalIndices, out var ringOffsets))
+                continue;
+
+            var edges = new HashSet<OrientedEdge>(globalIndices.Count);
+            var points = new BitSet();
+            for (int r = 0; r < ringOffsets.Count - 1; r++)
+            {
+                int start = ringOffsets[r];
+                int end = ringOffsets[r + 1];
+                for (int i = start; i < end; i++)
+                {
+                    int src = globalIndices[i];
+                    int tgt = globalIndices[i + 1 == end ? start : i + 1];
+                    edges.Add(new OrientedEdge(src, tgt));
+                    points.Add(src);
+                }
+            }
+            SurfaceContours[s].ReplaceTopology(points, edges);
         }
     }
 
