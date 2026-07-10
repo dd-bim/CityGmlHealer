@@ -6,6 +6,7 @@ using CityGmlElements.Errors;
 using CityGmlGeometry;
 using CityGmlGeometry.Plane;
 
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace CityGMLBuildingPartHealer.Topology2D;
@@ -536,6 +537,194 @@ public static class SurfaceCheck
             Console.WriteLine($"  Fehlschlag wegen neuer Snap-Rounding-Vertices: {NewVertexFail}");
             Console.WriteLine($"  Fehlschlag bei TryGetInteriorTriangles: {InteriorFail}");
             Console.WriteLine($"  davon degenerierte Kontur (leer exportiert statt Part-Abbruch): {DegenerateContour}");
+        }
+    }
+#endif
+
+    /// <summary>
+    /// Design Break „Triangulations-Endspiel", Schritt T2: baut eine frische, LIVE
+    /// <see cref="Triangulation"/> aus der VEREINIGUNG von <paramref name="contourPointIndices"/>/
+    /// <paramref name="contourEdges"/> (aktuelle Kontur einer bestehenden Surface) und
+    /// <paramref name="ring"/> (ein per <c>BuildingPartSolid.FindHolesAndOrientSurfaces</c>
+    /// extrahierter, noch nicht zugeordneter Randring) auf derselben Surface-Ebene. Anders als
+    /// <see cref="TryCreatePolygonPatch"/>/<see cref="TryMergePolygonEdges"/> wird hier NICHT
+    /// nachträglich in eine bereits constrainte Triangulation eingefügt (das wäre laut
+    /// <see cref="Triangulation.TryConstrainSegmentSnapped"/>s Bowyer-Watson-Vorbedingung unsicher —
+    /// die Kavitätsflutung in <c>Triangulation.InsertPoint</c> prüft keine <c>IsFixedEdge</c>-Bits und
+    /// könnte über eine bereits fixierte Kontur-Kante hinweg fluten): stattdessen wird zuerst die
+    /// GESAMTE Punktmenge unconstrained aufgebaut und ERST DANACH werden alle Kontur- UND alle
+    /// Ring-Kanten gemeinsam constraint — exakt das etablierte, sichere <see cref="TryFastPath"/>-
+    /// Muster, nur mit erweitertem Eingabe-Punktesatz. Da Kontur und Ring denselben globalen
+    /// Punktindex-Raum teilen (keine unabhängigen Digitalisierungen wie bei der ursprünglichen
+    /// Reparatur), genügt zur Deduplizierung ein einfacher <c>Dictionary&lt;int,int&gt;</c> nach
+    /// globalem Index — keine Geometrie-Toleranzsuche wie in <see cref="MapVertexIndicesToGlobal"/>.
+    /// </summary>
+    /// <param name="ring">
+    /// Randring in Umlaufreihenfolge, wie ihn <c>RingFinder.TryExtractSafeRings</c> liefert; die
+    /// Kanten werden wie in der produktiven Ring-Zuordnungsschleife rekonstruiert (letzter Eintrag
+    /// verbindet sich zum ersten).
+    /// </param>
+    /// <param name="vertexToGlobal">
+    /// Lokaler Triangulation-Vertexindex → globaler 3D-Punktindex, NUR für Vertices aus der
+    /// Eingabemenge (Kontur ∪ Ring) gültig — ein während <see cref="Triangulation.TryConstrainSegmentSnapped"/>
+    /// durch echten Kantenschnitt neu entstandener Snap-Rounding-Vertex hat keinen Eintrag (Wert
+    /// bleibt <c>-1</c>): das ist im Erfolgsfall (Ring schließt sauber an die Kontur an) nicht zu
+    /// erwarten und wird vom Aufrufer als Abweichung gewertet, nicht aufgelöst.
+    /// </param>
+    internal static bool TryBuildTriangulationFromContourAndRing(
+        in Precision precision,
+        IPlane surfacePlane,
+        ReadOnlySpan<Vector256<double>> allPoints3d,
+        BitSet contourPointIndices,
+        HashSet<OrientedEdge> contourEdges,
+        List<(int Vertex, int SurfaceIndex)> ring,
+        out Triangulation? triangulation,
+        out Vector128<double> min,
+        out Vector128<double> scaleToDouble,
+        out int[] vertexToGlobal)
+    {
+        triangulation = null;
+        min = Vector128<double>.Zero;
+        scaleToDouble = Vector128<double>.Zero;
+        vertexToGlobal = [];
+
+        var globalToArrayIndex = new Dictionary<int, int>();
+        var points2d = new List<Vector128<double>>();
+        var arrayIndexToGlobal = new List<int>();
+        var localMin = Vector128.Create(double.MaxValue);
+        var localMax = Vector128.Create(double.MinValue);
+
+        // Lokale Funktion nimmt allPoints3d (ReadOnlySpan, ref-ähnlicher Typ) explizit als Parameter
+        // entgegen -- ref-ähnliche Typen aus dem umschließenden Scope dürfen lokale Funktionen sonst
+        // nicht implizit "einfangen" (CS9108).
+        void AddIfNew(int globalIndex, ReadOnlySpan<Vector256<double>> points3d)
+        {
+            if (globalToArrayIndex.ContainsKey(globalIndex)) return;
+            var p2d = surfacePlane.ProjectToLocal(points3d[globalIndex]);
+            globalToArrayIndex[globalIndex] = points2d.Count;
+            arrayIndexToGlobal.Add(globalIndex);
+            points2d.Add(p2d);
+            localMin = Vector128.Min(localMin, p2d);
+            localMax = Vector128.Max(localMax, p2d);
+        }
+
+        foreach (int gi in contourPointIndices)
+        {
+            AddIfNew(gi, allPoints3d);
+        }
+        foreach (var (vertex, _) in ring)
+        {
+            AddIfNew(vertex, allPoints3d);
+        }
+
+        if (points2d.Count < 3)
+            return false;
+
+        if (!Triangulation.TryDetermineGridScale(localMin, localMax, precision.PointThreshold,
+                out var scaleToInteger, out scaleToDouble, out double deduplicationTolerance))
+        {
+#if DEBUG
+            EndgameRingDiagnostics.GridScaleFail++;
+#endif
+            return false;
+        }
+        min = localMin;
+
+        if (!Triangulation.DeduplicateAndSortFirstFace(CollectionsMarshal.AsSpan(points2d), min, scaleToInteger,
+                deduplicationTolerance, out var uniqueGridPoints, out var mapping))
+        {
+#if DEBUG
+            EndgameRingDiagnostics.DedupFail++;
+#endif
+            return false;
+        }
+
+        if (!Triangulation.TryCreate(uniqueGridPoints, out var t) || t is null)
+        {
+#if DEBUG
+            EndgameRingDiagnostics.CreateFail++;
+#endif
+            return false;
+        }
+
+        bool TryConstrainGlobal(int srcGlobal, int tgtGlobal)
+        {
+            int srcLocal = mapping[globalToArrayIndex[srcGlobal]];
+            int tgtLocal = mapping[globalToArrayIndex[tgtGlobal]];
+            return t.TryConstrainSegmentSnapped(srcLocal, tgtLocal);
+        }
+
+        foreach (var edge in contourEdges)
+        {
+            if (!TryConstrainGlobal(edge.Source, edge.Target))
+            {
+#if DEBUG
+                EndgameRingDiagnostics.ConstrainFail++;
+#endif
+                return false;
+            }
+        }
+
+        // Richtung GEFLIPPT (tgt->src statt src->tgt) einfügen: das Fixed-Bit einer Kante ist
+        // richtungsabhängig (nur eine der beiden Richtungen trägt es, siehe
+        // Triangulation.MarkFixed/SplitFixedEdgeAt) und bestimmt in ClassifyFaces das Vorzeichen der
+        // Winding-Number-Änderung beim Queren -- exakt das Pendant zur produktiven Toggle-Logik in
+        // FindHolesAndOrientSurfaces, die einen neuen Lochrand ebenfalls über edge.Flipped einträgt
+        // (contourEdges.Add(edge.Flipped)), nicht in der rohen Ring-Laufrichtung.
+        int srcVertex = ring[^1].Vertex;
+        foreach (var (tgtVertex, _) in ring)
+        {
+            if (!TryConstrainGlobal(tgtVertex, srcVertex))
+            {
+#if DEBUG
+                EndgameRingDiagnostics.ConstrainFail++;
+#endif
+                return false;
+            }
+            srcVertex = tgtVertex;
+        }
+
+        vertexToGlobal = new int[t.VertexCount];
+        Array.Fill(vertexToGlobal, -1);
+        for (int i = 0; i < mapping.Length; i++)
+        {
+            vertexToGlobal[mapping[i]] = arrayIndexToGlobal[i];
+        }
+
+        triangulation = t;
+        return true;
+    }
+
+#if DEBUG
+    /// <summary>
+    /// Temporäre Batch-Diagnose (Design Break „Triangulations-Endspiel", Schritt T2): vergleicht je
+    /// erfolgreich zugeordnetem Ring das Ergebnis des heutigen, produktiven Graph-Endspiels
+    /// (<c>BuildingPartSolid.FindHolesAndOrientSurfaces</c>s XOR-Toggle-Logik) mit dem, was
+    /// <see cref="TryBuildTriangulationFromContourAndRing"/> + erneutes Auslesen der Randkontur
+    /// liefern würde.
+    /// </summary>
+    public static class EndgameRingDiagnostics
+    {
+        public static int GridScaleFail;
+        public static int DedupFail;
+        public static int CreateFail;
+        public static int ConstrainFail;
+        public static int ContourFail;
+        public static int UnmappedVertex;
+        public static int Compared;
+        public static int Identical;
+        public static int Mismatch;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulations-Endspiel Ring-Cross-Check (Design Break T2) ===");
+            Console.WriteLine($"  Grid-Skala gesprengt: {GridScaleFail}");
+            Console.WriteLine($"  Fehlschlag bei Dedup: {DedupFail}");
+            Console.WriteLine($"  Fehlschlag bei Triangulation.TryCreate: {CreateFail}");
+            Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped (Kontur oder Ring): {ConstrainFail}");
+            Console.WriteLine($"  Fehlschlag bei TryGetBoundaryContour: {ContourFail}");
+            Console.WriteLine($"  Unerwarteter neuer Snap-Rounding-Vertex (kein globaler Index): {UnmappedVertex}");
+            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
         }
     }
 #endif

@@ -241,6 +241,15 @@ public sealed partial class BuildingPartSolid
             if (minSurfaceIndex < 0)
                 continue;
 
+#if DEBUG
+            // Design Break „Triangulations-Endspiel" T2: Snapshot der Kontur VOR der XOR-Toggle-
+            // Mutation unten — CrossCheckTriangulationRing (nach der Mutation aufgerufen) braucht den
+            // Vorher-Zustand, um denselben Ring über SurfaceCheck.TryBuildTriangulationFromContourAndRing
+            // erneut einzufügen, ohne die produktive Mutation zu beeinflussen.
+            var contourEdgesBeforeRing = new HashSet<OrientedEdge>(SurfaceContours[minSurfaceIndex].Edges);
+            var contourPointsBeforeRing = SurfaceContours[minSurfaceIndex].PointIndices.Clone();
+#endif
+
             int src = ring[^1].Vertex;
             var contourEdges = SurfaceContours[minSurfaceIndex].Edges;
             var contourPoints = SurfaceContours[minSurfaceIndex].PointIndices;
@@ -262,6 +271,11 @@ public sealed partial class BuildingPartSolid
                 src = tgt;
             }
             contourPoints.UnionWith(newPoints);
+
+#if DEBUG
+            CrossCheckTriangulationRing(minSurfaceIndex, contourPointsBeforeRing, contourEdgesBeforeRing, ring, pointSpan);
+#endif
+
             rings.RemoveAt(i);
             i--;
         }
@@ -393,6 +407,57 @@ public sealed partial class BuildingPartSolid
             else
                 TriangulationEndgameDiagnostics.Mismatch++;
         }
+    }
+
+    /// <summary>
+    /// Design Break „Triangulations-Endspiel" T2: baut den soeben produktiv zugeordneten Ring erneut
+    /// über <see cref="Topology2D.SurfaceCheck.TryBuildTriangulationFromContourAndRing"/> ein (aus dem
+    /// VOR der XOR-Toggle-Mutation genommenen Kontur-Snapshot, <paramref name="contourPointsBefore"/>/
+    /// <paramref name="contourEdgesBefore"/>, plus demselben Ring) und vergleicht die daraus
+    /// resultierende Randkontur mit dem tatsächlich von der produktiven Mutation geschriebenen,
+    /// aktuellen <see cref="SurfaceContours"/>[<paramref name="surfaceIndex"/>].Edges. Rein
+    /// additiv/lesend, kein Einfluss auf die produktive Heilung.
+    /// </summary>
+    private void CrossCheckTriangulationRing(
+        int surfaceIndex,
+        BitSet contourPointsBefore,
+        HashSet<OrientedEdge> contourEdgesBefore,
+        List<(int Vertex, int SurfaceIndex)> ring,
+        ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        if (!Topology2D.SurfaceCheck.TryBuildTriangulationFromContourAndRing(Precision, SurfacePlanes[surfaceIndex],
+                pointSpan, contourPointsBefore, contourEdgesBefore, ring,
+                out var triangulation, out var min, out var scaleToDouble, out var vertexToGlobal)
+            || triangulation is null)
+        {
+            return; // Fehlschlagsursache bereits in EndgameRingDiagnostics gezählt.
+        }
+
+        if (!triangulation.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
+                out _, out var boundaryEdges, out _))
+        {
+            Topology2D.SurfaceCheck.EndgameRingDiagnostics.ContourFail++;
+            return;
+        }
+
+        var rebuiltEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
+        foreach (var edge in boundaryEdges)
+        {
+            int srcGlobal = vertexToGlobal[edge.Source];
+            int tgtGlobal = vertexToGlobal[edge.Target];
+            if (srcGlobal < 0 || tgtGlobal < 0)
+            {
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.UnmappedVertex++;
+                return;
+            }
+            rebuiltEdges.Add(new OrientedEdge(srcGlobal, tgtGlobal));
+        }
+
+        Topology2D.SurfaceCheck.EndgameRingDiagnostics.Compared++;
+        if (rebuiltEdges.SetEquals(SurfaceContours[surfaceIndex].Edges))
+            Topology2D.SurfaceCheck.EndgameRingDiagnostics.Identical++;
+        else
+            Topology2D.SurfaceCheck.EndgameRingDiagnostics.Mismatch++;
     }
 
     /// <summary>Temporäre Batch-Diagnose zur Kategorisierung der Fehlschlagsursachen in <see cref="FindHolesAndOrientSurfaces"/>.</summary>
