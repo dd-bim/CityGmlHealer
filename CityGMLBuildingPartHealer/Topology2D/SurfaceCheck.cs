@@ -581,12 +581,16 @@ public static class SurfaceCheck
         out Triangulation? triangulation,
         out Vector128<double> min,
         out Vector128<double> scaleToDouble,
-        out int[] vertexToGlobal)
+        out int[] vertexToGlobal,
+        out bool contourReinsertionCreatedNewVertex,
+        out bool localDedupMergedDistinctGlobalPoints)
     {
         triangulation = null;
         min = Vector128<double>.Zero;
         scaleToDouble = Vector128<double>.Zero;
         vertexToGlobal = [];
+        contourReinsertionCreatedNewVertex = false;
+        localDedupMergedDistinctGlobalPoints = false;
 
         var globalToArrayIndex = new Dictionary<int, int>();
         var points2d = new List<Vector128<double>>();
@@ -621,7 +625,7 @@ public static class SurfaceCheck
             return false;
 
         if (!Triangulation.TryDetermineGridScale(localMin, localMax, precision.PointThreshold,
-                out var scaleToInteger, out scaleToDouble, out double deduplicationTolerance))
+                out var scaleToInteger, out scaleToDouble, out double _))
         {
 #if DEBUG
             EndgameRingDiagnostics.GridScaleFail++;
@@ -630,14 +634,39 @@ public static class SurfaceCheck
         }
         min = localMin;
 
+        // BEWUSST deduplicationTolerance=0 statt des von TryDetermineGridScale gelieferten Werts:
+        // anders als bei der ursprünglichen Reparatur (dort sind Rohpunkte tatsächlich noch nicht
+        // dedupliziert) ist hier JEDER Eingabepunkt bereits ein eindeutiger globaler Index -- die
+        // globale 3D-Dedup (Deduplication.Deduplicate3d) hat sie bewusst getrennt gehalten. Eine
+        // zusätzliche toleranzbasierte LOKALE Verschmelzung (hier: zweier Punkte aus Kontur und Ring,
+        // die auf DIESER Ebene projiziert zufällig nah beieinanderliegen) widerspricht dieser globalen
+        // Entscheidung und verliert einen der beiden Vertices komplett -- root-caused an konkreten
+        // DDn-Einzelfällen (Vertex 10/11, ~5,2 cm Abstand, unterhalb PointThreshold): 99,9 % aller
+        // Abweichungen in EndgameRingDiagnostics korrelierten mit genau diesem Merge. Toleranz 0 lässt
+        // nur noch echte, exakte Gitter-Kollisionen (identischer Rasterzelle) verschmelzen -- das bleibt
+        // nötig, um entartete Dreiecke zu vermeiden.
         if (!Triangulation.DeduplicateAndSortFirstFace(CollectionsMarshal.AsSpan(points2d), min, scaleToInteger,
-                deduplicationTolerance, out var uniqueGridPoints, out var mapping))
+                0.0, out var uniqueGridPoints, out var mapping))
         {
 #if DEBUG
             EndgameRingDiagnostics.DedupFail++;
 #endif
             return false;
         }
+
+#if DEBUG
+        // Hypothese: DeduplicateAndSortFirstFace mergt hier LOKAL/geometrisch (Toleranz-basiert) zwei
+        // Punkte, die als globale Indizes bewusst unterschiedlich sind (die globale Dedup,
+        // Deduplication.Deduplicate3d, hat sie schon einmal geprüft und getrennt gelassen). Das kann
+        // passieren, weil hier Punkte aus MEHREREN ursprünglichen Surfaces (Kontur ∪ Ring) gemeinsam neu
+        // projiziert/quantisiert werden -- ein Kollisionsfall, den die produktive XOR-Toggle-Logik
+        // (arbeitet nur auf exakten globalen Indizes, nie auf Geometrie) gar nicht kennt.
+        if (uniqueGridPoints.Length < points2d.Count)
+        {
+            EndgameRingDiagnostics.LocalDedupMergedDistinctGlobalPoints++;
+            localDedupMergedDistinctGlobalPoints = true;
+        }
+#endif
 
         if (!Triangulation.TryCreate(uniqueGridPoints, out var t) || t is null)
         {
@@ -654,8 +683,39 @@ public static class SurfaceCheck
             return t.TryConstrainSegmentSnapped(srcLocal, tgtLocal);
         }
 
+        // Ring-Kanten, die EXAKT (gleiche Richtung) mit einer bestehenden Kontur-Kante zusammenfallen,
+        // entsprechen dem produktiven contourEdges.Remove(edge)-Zweig (BuildingPartSolid.Orientation.cs)
+        // -- die Kante wird dort komplett entfernt/interior, NICHT ersetzt. Beide Seiten müssen das
+        // spiegeln: die Kontur-Kante darf nicht fixiert werden (sonst bleibt sie fälschlich Randkante)
+        // UND die geflippte Ring-Kante darf nicht zusätzlich fixiert werden (sonst entsteht eine in
+        // beiden Richtungen fixierte Kante, die die Winding-Number-Klassifizierung benachbarter
+        // Dreiecke verfälscht -- root-caused an konkreten DDn-Einzelfällen, siehe Commit-Historie).
+        var ringEdgesUnflipped = new HashSet<OrientedEdge>(ring.Count);
+        {
+            int srcCheck = ring[^1].Vertex;
+            foreach (var (tgtCheck, _) in ring)
+            {
+                ringEdgesUnflipped.Add(new OrientedEdge(srcCheck, tgtCheck));
+                srcCheck = tgtCheck;
+            }
+        }
+
+#if DEBUG
+        // Diagnose-Hypothese: die eigene Kontur (bereits eine gültige, constrainte Randkurve) wird
+        // hier unter einer NEU berechneten Grid-Skala requantisiert -- ein Punkt, der in der
+        // ORIGINAL-Triangulation exakt kollinear zu zwei Nachbarn war (z. B. ein per
+        // TrySnapInsertOnEdge gesplitteter Kontur-Vertex), muss das unter der neuen Skala/dem neuen
+        // Anker NICHT mehr exakt sein -- dann greift GetTransversalsAndConstrainCollinears
+        // "folge bereits kollinearen Kanten"-Fastpath nicht mehr und es entsteht unerwartet ein NEUER
+        // Snap-Rounding-Vertex, obwohl reine Kontur-Wiedereinfügung (derselbe Punktesatz) das
+        // eigentlich nie bräuchte. VertexCount-Wachstum während dieser Schleife ist der direkte
+        // Nachweis.
+        int vertexCountBeforeContour = t.VertexCount;
+#endif
         foreach (var edge in contourEdges)
         {
+            if (ringEdgesUnflipped.Contains(edge))
+                continue; // per Ring "entfernt" -- nicht fixieren (produktives Remove-Pendant)
             if (!TryConstrainGlobal(edge.Source, edge.Target))
             {
 #if DEBUG
@@ -664,6 +724,13 @@ public static class SurfaceCheck
                 return false;
             }
         }
+#if DEBUG
+        if (t.VertexCount > vertexCountBeforeContour)
+        {
+            EndgameRingDiagnostics.ContourReinsertionCreatedNewVertex++;
+            contourReinsertionCreatedNewVertex = true;
+        }
+#endif
 
         // Richtung GEFLIPPT (tgt->src statt src->tgt) einfügen: das Fixed-Bit einer Kante ist
         // richtungsabhängig (nur eine der beiden Richtungen trägt es, siehe
@@ -674,6 +741,11 @@ public static class SurfaceCheck
         int srcVertex = ring[^1].Vertex;
         foreach (var (tgtVertex, _) in ring)
         {
+            if (contourEdges.Contains(new OrientedEdge(srcVertex, tgtVertex)))
+            {
+                srcVertex = tgtVertex;
+                continue; // "entfernt" statt ersetzt -- siehe Kommentar oben
+            }
             if (!TryConstrainGlobal(tgtVertex, srcVertex))
             {
 #if DEBUG
@@ -711,6 +783,19 @@ public static class SurfaceCheck
         public static int ConstrainFail;
         public static int ContourFail;
         public static int UnmappedVertex;
+        public static int ContourReinsertionCreatedNewVertex;
+        public static int MismatchWithContourGrowth;
+        public static int MismatchWithoutContourGrowth;
+        public static int ContourFailWithOverlap;
+        public static int ContourFailWithoutOverlap;
+        public static int ContourFailNoOverlapEmpty;
+        public static int ContourFailNoOverlapMultiComponent;
+        public static int MismatchWithOverlap;
+        public static int MismatchWithoutOverlap;
+        public static int LocalDedupMergedDistinctGlobalPoints;
+        public static int MismatchWithLocalDedupMerge;
+        public static int MismatchWithoutLocalDedupMerge;
+        public static int IdenticalWithOverlap;
         public static int Compared;
         public static int Identical;
         public static int Mismatch;
@@ -722,9 +807,14 @@ public static class SurfaceCheck
             Console.WriteLine($"  Fehlschlag bei Dedup: {DedupFail}");
             Console.WriteLine($"  Fehlschlag bei Triangulation.TryCreate: {CreateFail}");
             Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped (Kontur oder Ring): {ConstrainFail}");
-            Console.WriteLine($"  Fehlschlag bei TryGetBoundaryContour: {ContourFail}");
+            Console.WriteLine($"  Fehlschlag bei TryGetBoundaryContour: {ContourFail} (mit Ring/Kontur-Überlappung={ContourFailWithOverlap}, ohne={ContourFailWithoutOverlap})");
+            Console.WriteLine($"  davon OHNE Überlappung: Empty={ContourFailNoOverlapEmpty}, MultiComponent={ContourFailNoOverlapMultiComponent}");
             Console.WriteLine($"  Unerwarteter neuer Snap-Rounding-Vertex (kein globaler Index): {UnmappedVertex}");
-            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
+            Console.WriteLine($"  Re-Quantisierung erzeugt unerwarteten neuen Vertex schon bei reiner Kontur-Wiedereinfügung: {ContourReinsertionCreatedNewVertex}");
+            Console.WriteLine($"  verglichen={Compared}, identisch={Identical} (davon mit Überlappung={IdenticalWithOverlap}), abweichend={Mismatch}");
+            Console.WriteLine($"  davon Abweichung MIT Kontur-Requantisierungs-Artefakt: {MismatchWithContourGrowth}, OHNE: {MismatchWithoutContourGrowth}");
+            Console.WriteLine($"  davon Abweichung MIT Ring/Kontur-Überlappung (Teilüberlappungs-Hypothese): {MismatchWithOverlap}, OHNE: {MismatchWithoutOverlap}");
+            Console.WriteLine($"  Lokale Dedup mergt zwei unterschiedliche globale Punkte: {LocalDedupMergedDistinctGlobalPoints} (davon Abweichung MIT diesem Merge={MismatchWithLocalDedupMerge}, OHNE={MismatchWithoutLocalDedupMerge})");
         }
     }
 #endif

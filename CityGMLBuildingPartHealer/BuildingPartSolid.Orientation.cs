@@ -425,18 +425,59 @@ public sealed partial class BuildingPartSolid
         List<(int Vertex, int SurfaceIndex)> ring,
         ReadOnlySpan<Vector256<double>> pointSpan)
     {
+        // Teilüberlappungs-Hypothese: zählt, wie viele Ring-Kanten in EXAKT derselben Richtung
+        // bereits als Kontur-Kante existieren -- genau der Fall, den die produktive XOR-Toggle-Logik
+        // per contourEdges.Remove(edge) behandelt (Kante wird komplett entfernt/interior), NICHT per
+        // Add(edge.Flipped). TryBuildTriangulationFromContourAndRing constraint unten hingegen JEDE
+        // Ring-Kante uniform geflippt, unabhängig von einer Überlappung.
+        int overlapCount = 0;
+        {
+            int srcCheck = ring[^1].Vertex;
+            foreach (var (tgtCheck, _) in ring)
+            {
+                if (contourEdgesBefore.Contains(new OrientedEdge(srcCheck, tgtCheck)))
+                    overlapCount++;
+                srcCheck = tgtCheck;
+            }
+        }
+        bool hasOverlap = overlapCount > 0;
+
         if (!Topology2D.SurfaceCheck.TryBuildTriangulationFromContourAndRing(Precision, SurfacePlanes[surfaceIndex],
                 pointSpan, contourPointsBefore, contourEdgesBefore, ring,
-                out var triangulation, out var min, out var scaleToDouble, out var vertexToGlobal)
+                out var triangulation, out var min, out var scaleToDouble, out var vertexToGlobal,
+                out bool contourReinsertionCreatedNewVertex, out bool localDedupMergedDistinctGlobalPoints)
             || triangulation is null)
         {
             return; // Fehlschlagsursache bereits in EndgameRingDiagnostics gezählt.
         }
 
-        if (!triangulation.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
-                out _, out var boundaryEdges, out _))
+        // Vorher/Nachher-Schnappschuss der GLOBALEN (von allen TryGetBoundaryContour-Aufrufern
+        // geteilten) Diagnose-Zähler: die Pipeline läuft synchron pro BuildingPart, daher ordnet ein
+        // Delta um GENAU diesen einen Aufruf die konkrete Fehlschlagsursache zuverlässig zu, ohne die
+        // Zähler selbst aufzuspalten.
+        int emptyBefore = Topology2D.Indexed.Triangulation.ContourDiagnostics.EmptyFail;
+        int multiBefore = Topology2D.Indexed.Triangulation.ContourDiagnostics.MultiComponentFail;
+        bool contourOk = triangulation.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
+            out _, out var boundaryEdges, out _);
+        if (!contourOk)
         {
             Topology2D.SurfaceCheck.EndgameRingDiagnostics.ContourFail++;
+            if (hasOverlap)
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.ContourFailWithOverlap++;
+            else
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.ContourFailWithoutOverlap++;
+
+            bool wasEmpty = Topology2D.Indexed.Triangulation.ContourDiagnostics.EmptyFail > emptyBefore;
+            bool wasMulti = Topology2D.Indexed.Triangulation.ContourDiagnostics.MultiComponentFail > multiBefore;
+            if (!hasOverlap)
+            {
+                if (wasEmpty)
+                    Topology2D.SurfaceCheck.EndgameRingDiagnostics.ContourFailNoOverlapEmpty++;
+                else if (wasMulti)
+                    Topology2D.SurfaceCheck.EndgameRingDiagnostics.ContourFailNoOverlapMultiComponent++;
+            }
+            if (!hasOverlap && wasEmpty)
+                DumpRingCase("NoOverlapEmpty", surfaceIndex, contourPointsBefore, contourEdgesBefore, ring, pointSpan);
             return;
         }
 
@@ -455,9 +496,82 @@ public sealed partial class BuildingPartSolid
 
         Topology2D.SurfaceCheck.EndgameRingDiagnostics.Compared++;
         if (rebuiltEdges.SetEquals(SurfaceContours[surfaceIndex].Edges))
+        {
             Topology2D.SurfaceCheck.EndgameRingDiagnostics.Identical++;
+            if (hasOverlap)
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.IdenticalWithOverlap++;
+        }
         else
+        {
             Topology2D.SurfaceCheck.EndgameRingDiagnostics.Mismatch++;
+            if (contourReinsertionCreatedNewVertex)
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.MismatchWithContourGrowth++;
+            else
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.MismatchWithoutContourGrowth++;
+            if (localDedupMergedDistinctGlobalPoints)
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.MismatchWithLocalDedupMerge++;
+            else
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.MismatchWithoutLocalDedupMerge++;
+            if (hasOverlap)
+            {
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.MismatchWithOverlap++;
+                DumpRingCase("OverlapMismatch", surfaceIndex, contourPointsBefore, contourEdgesBefore, ring, pointSpan,
+                    rebuiltEdges, SurfaceContours[surfaceIndex].Edges);
+            }
+            else
+            {
+                Topology2D.SurfaceCheck.EndgameRingDiagnostics.MismatchWithoutOverlap++;
+                DumpRingCase("NoOverlapMismatch", surfaceIndex, contourPointsBefore, contourEdgesBefore, ring, pointSpan,
+                    rebuiltEdges, SurfaceContours[surfaceIndex].Edges);
+            }
+        }
+    }
+
+    /// <summary>
+    /// TEMPORÄRE Einzelfall-Diagnose (Design Break „Triangulations-Endspiel" T2, Root-Cause-Suche für
+    /// die Restabweichungen) — dumpt die ersten paar Fälle je Kategorie (Guard <see cref="_dumpCounts"/>)
+    /// im Klartext (globale Punktindizes + reale 3D-Koordinaten) zur manuellen Inspektion. NICHT für
+    /// Produktion/Commit gedacht, wird nach der Analyse wieder entfernt.
+    /// </summary>
+    private static readonly Dictionary<string, int> _dumpCounts = [];
+    private const int MaxDumpsPerCategory = 3;
+
+    private void DumpRingCase(
+        string category,
+        int surfaceIndex,
+        BitSet contourPointsBefore,
+        HashSet<OrientedEdge> contourEdgesBefore,
+        List<(int Vertex, int SurfaceIndex)> ring,
+        ReadOnlySpan<Vector256<double>> pointSpan,
+        HashSet<OrientedEdge>? rebuiltEdges = null,
+        HashSet<OrientedEdge>? actualEdges = null)
+    {
+        _dumpCounts.TryGetValue(category, out int count);
+        if (count >= MaxDumpsPerCategory) return;
+        _dumpCounts[category] = count + 1;
+
+        static string Fmt(Vector256<double> p) => $"({p.GetElement(0):F3},{p.GetElement(1):F3},{p.GetElement(2):F3})";
+
+        Console.WriteLine($"--- DumpRingCase[{category} #{count}] BuildingPart={GmlId} Surface[{surfaceIndex}]={SurfaceGmlIds[surfaceIndex]} ---");
+        Console.WriteLine($"  Kontur-PunktIndices ({contourPointsBefore.Count}): {string.Join(",", contourPointsBefore)}");
+        Console.WriteLine($"  Kontur-Kanten ({contourEdgesBefore.Count}):");
+        foreach (var e in contourEdgesBefore)
+            Console.WriteLine($"    {e.Source}->{e.Target}  {Fmt(pointSpan[e.Source] + Anchor)} -> {Fmt(pointSpan[e.Target] + Anchor)}");
+        Console.WriteLine($"  Ring ({ring.Count} Vertices, Surface-Herkunft je Punkt in Klammern):");
+        foreach (var (v, si) in ring)
+            Console.WriteLine($"    {v} (von Surface {si}, {SurfaceGmlIds[si]})  {Fmt(pointSpan[v] + Anchor)}");
+        if (rebuiltEdges is not null)
+        {
+            Console.WriteLine($"  Rekonstruierte Kanten via Triangulation ({rebuiltEdges.Count}):");
+            foreach (var e in rebuiltEdges)
+                Console.WriteLine($"    {e.Source}->{e.Target}");
+        }
+        if (actualEdges is not null)
+        {
+            Console.WriteLine($"  Tatsächliche Kanten nach produktiver Mutation ({actualEdges.Count}):");
+            foreach (var e in actualEdges)
+                Console.WriteLine($"    {e.Source}->{e.Target}");
+        }
     }
 
     /// <summary>Temporäre Batch-Diagnose zur Kategorisierung der Fehlschlagsursachen in <see cref="FindHolesAndOrientSurfaces"/>.</summary>
