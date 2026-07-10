@@ -371,57 +371,38 @@ public sealed class SurfaceContour
         => RingBuilder.TryBuildRings(Edges, out origin, out next, out ringStart);
 
     /// <summary>
-    /// Reconstructs ordered rings from the stored contour edges.
+    /// Reconstructs ordered rings from the stored contour edges. Nutzt seit Design Break
+    /// „SurfaceContour-Neugestaltung" Schritt S2 <see cref="TryBuildRingArrays"/> (Hub-sicher, siehe
+    /// <see cref="RingBuilder"/>) statt eines eigenen, flachen Ringwalks — S1 hat auf ganz DDn
+    /// nachgewiesen, dass beide Ansätze inhaltlich identische Ringe liefern (919.459/919.459
+    /// Vergleiche ohne Abweichung), diese Konsolidierung ist daher eine reine Vereinheitlichung ohne
+    /// erwarteten Verhaltensunterschied.
     /// </summary>
     public bool GetSurfacePolygon(ReadOnlySpan<Vector256<double>> points3d, Vector256<double> normal,
         out int[] ringPointIndices, out int[] ringOffsets)
     {
-        if (Edges == null || Edges.Count == 0)
+        if (!TryBuildRingArrays(out var origin, out var next, out var ringStart))
         {
             ringPointIndices = [];
             ringOffsets = [];
             return false;
         }
 
-        var nextLookup = new Dictionary<int, int>(PointIndices.Count);
-        foreach (var edge in Edges)
-        {
-            nextLookup[edge.Source] = edge.Target;
-        }
-
-        ringPointIndices = new int[Edges.Count];
-        var offsetsList = new List<int>();
-
+        ringPointIndices = new int[origin.Length];
+        var offsetsList = new List<int>(ringStart.Length + 1);
         int currentIndex = 0;
-
-        while (nextLookup.Count > 0)
+        foreach (int start in ringStart)
         {
-            var enumerator = nextLookup.Keys.GetEnumerator();
-            enumerator.MoveNext();
-            int startNode = enumerator.Current;
-            enumerator.Dispose();
-
             offsetsList.Add(currentIndex);
-
-            int currentNode = startNode;
+            int he = start;
             do
             {
-                ringPointIndices[currentIndex++] = currentNode;
-
-                if (nextLookup.Remove(currentNode, out int nextNode))
-                {
-                    currentNode = nextNode;
-                }
-                else
-                {
-                    ringPointIndices = [];
-                    ringOffsets = [];
-                    return false;
-                }
-
-            } while (currentNode != startNode);
+                ringPointIndices[currentIndex++] = origin[he];
+                he = next[he];
+            } while (he != start);
         }
         offsetsList.Add(currentIndex);
+
         var offsetsSpan = CollectionsMarshal.AsSpan(offsetsList);
         if (!OrderRingsWithExteriorFirst(ringPointIndices, offsetsSpan, points3d, normal))
         {

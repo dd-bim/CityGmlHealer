@@ -156,9 +156,6 @@ public sealed partial class BuildingPartSolid
         {
             return false;
         }
-#if DEBUG
-        ClassifyRingMismatch(SurfaceContours[surfaceIndex], ringPointIndices, ringOffsets);
-#endif
 
         var linearRings = new List<LinearRing>(ringOffsets.Length - 1);
         var indices = ringPointIndices.AsSpan();
@@ -279,88 +276,4 @@ public sealed partial class BuildingPartSolid
             : $"Poly_{surfaceGmlId}_{polygonIndex}";
     }
 
-#if DEBUG
-    /// <summary>
-    /// Cross-Check-Diagnose (Design Break „SurfaceContour-Neugestaltung", Schritt S1): vergleicht
-    /// <see cref="SurfaceContour.GetSurfacePolygon"/>s Ringergebnis (flacher <c>Dictionary&lt;int,int&gt;</c>-
-    /// Ringwalk, kann bei einem Hub-Vertex — Out-Degree &gt; 1 innerhalb der Kontur, siehe
-    /// <see cref="HalfEdgeMesh.TryBuild"/>, M4 — eine Kante stillschweigend überschreiben) mit dem
-    /// neuen, Hub-sicheren <see cref="SurfaceContour.TryBuildRingArrays"/>. Rein additiv/lesend, kein
-    /// Einfluss auf den Export selbst.
-    /// </summary>
-    public static class RingBuilderDiagnostics
-    {
-        public static int Compared;
-        public static int Identical;
-        public static int Mismatch;
-        public static int NewBuilderFailed;
-
-        public static void PrintSummary()
-        {
-            Console.WriteLine("=== SurfaceContour.TryBuildRingArrays Cross-Check (Design Break S1) ===");
-            Console.WriteLine($"  Verglichen: {Compared}, identisch: {Identical}, abweichend: {Mismatch}, neuer Builder gescheitert: {NewBuilderFailed}");
-        }
-    }
-
-    private static void ClassifyRingMismatch(SurfaceContour contour, int[] ringPointIndices, int[] ringOffsets)
-    {
-        RingBuilderDiagnostics.Compared++;
-        if (!contour.TryBuildRingArrays(out var origin, out var next, out var ringStart))
-        {
-            RingBuilderDiagnostics.NewBuilderFailed++;
-            return;
-        }
-
-        var oldRings = new List<HashSet<(int, int)>>(ringOffsets.Length - 1);
-        for (int r = 0; r < ringOffsets.Length - 1; r++)
-        {
-            int start = ringOffsets[r];
-            int end = ringOffsets[r + 1];
-            var ringEdges = new HashSet<(int, int)>(end - start);
-            for (int i = start; i < end; i++)
-            {
-                int a = ringPointIndices[i];
-                int b = ringPointIndices[i + 1 == end ? start : i + 1];
-                ringEdges.Add((a, b));
-            }
-            oldRings.Add(ringEdges);
-        }
-
-        var newRings = new List<HashSet<(int, int)>>(ringStart.Length);
-        for (int r = 0; r < ringStart.Length; r++)
-        {
-            var ringEdges = new HashSet<(int, int)>();
-            int he = ringStart[r];
-            do
-            {
-                ringEdges.Add((origin[he], origin[next[he]]));
-                he = next[he];
-            } while (he != ringStart[r]);
-            newRings.Add(ringEdges);
-        }
-
-        if (oldRings.Count != newRings.Count)
-        {
-            RingBuilderDiagnostics.Mismatch++;
-            return;
-        }
-
-        // Jeder Ring aus dem alten Ergebnis muss (als Kantenmenge, reihenfolgeunabhängig) exakt im
-        // neuen Ergebnis vorkommen.
-        foreach (var oldRing in oldRings)
-        {
-            bool found = false;
-            foreach (var newRing in newRings)
-            {
-                if (oldRing.SetEquals(newRing)) { found = true; break; }
-            }
-            if (!found)
-            {
-                RingBuilderDiagnostics.Mismatch++;
-                return;
-            }
-        }
-        RingBuilderDiagnostics.Identical++;
-    }
-#endif
 }
