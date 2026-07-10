@@ -7,9 +7,10 @@ namespace CityGMLBuildingPartHealer.Topology2D.Core;
 
 /// <summary>
 /// Bidirektionale, array-basierte Halbkantenstruktur über alle an einer Heilung teilnehmenden
-/// Surfaces eines <see cref="BuildingPartSolid"/> (Fundament-Schritt, additiv neben der bestehenden
-/// <c>TryBuildAdjacency</c>/<c>TryPropagateOrientation</c>-Pipeline in
-/// <c>BuildingPartSolid.Orientation.cs</c> aufgebaut — beeinflusst deren Ergebnis noch nicht).
+/// Surfaces eines <see cref="BuildingPartSolid"/>. Seit Design Break M4 die produktive Grundlage
+/// der Adjazenz-/Orientierungsphase in <c>BuildingPartSolid.Orientation.cs</c>
+/// (<see cref="TryPropagateOrientation"/> ersetzt die frühere dictionary-basierte
+/// <c>TryBuildAdjacency</c>/<c>TryPropagateOrientation</c>-Pipeline vollständig).
 /// Manifold-Solid-Annahme direkt in der Array-Form kodiert: <see cref="Twin"/> und
 /// <see cref="Surface"/> liefern je Halbkante einen einzelnen Wert (kein Set/List) — jede Halbkante
 /// gehört genau einer Fläche und hat höchstens ein Twin. Polygone mit Löchern sind über mehrere,
@@ -46,8 +47,8 @@ public sealed class HalfEdgeMesh
     /// Kante in absolut GLEICHER statt entgegengesetzter Richtung durchlaufen) — reiner
     /// Index-Zufall (abhängig davon, welcher Endpunkt den kleineren globalen Punktindex hat),
     /// KEIN Fehlersignal für sich genommen. Erst die Paritäts-Konsistenz über einen ganzen Zyklus
-    /// hinweg (<see cref="TryValidateOrientationParity"/>, analog <c>TryPropagateOrientation</c>)
-    /// entscheidet, ob ein echter Orientierungskonflikt vorliegt.
+    /// hinweg (<see cref="TryPropagateOrientation"/>) entscheidet, ob ein echter
+    /// Orientierungskonflikt vorliegt.
     /// </summary>
     public bool RequiresFlip(int halfEdge) => _origin[halfEdge] == _origin[_twin[halfEdge]];
 
@@ -125,23 +126,82 @@ public sealed class HalfEdgeMesh
             if (edges.Count == 0)
                 continue;
 
-            var nextLookup = new Dictionary<int, int>(edges.Count);
+            // Mehr-Werte-Map statt einfachem Dictionary: ein Vertex kann innerhalb DIESER EINEN
+            // Kontur mehr als eine ausgehende Kante haben — ein Pinch-Vertex ("Hub"), an dem sich
+            // zwei sonst getrennte Randschleifen derselben Surface in einem Punkt berühren (z. B.
+            // ein Dachdetail, das die Trägerfläche nur an ihren Eckpunkten berührt). Ein einfaches
+            // Dictionary (Source→Target) würde die zweite Kante beim Aufbau STILLSCHWEIGEND
+            // überschreiben (empirisch bestätigt: 22 von 26 DDn-Regressionen bei der ersten
+            // Migrationsfassung).
+            var outgoing = new Dictionary<int, List<int>>(edges.Count);
             foreach (var edge in edges)
-                nextLookup[edge.Source] = edge.Target;
+            {
+                if (!outgoing.TryGetValue(edge.Source, out var list))
+                {
+                    list = new List<int>(1);
+                    outgoing[edge.Source] = list;
+                }
+                list.Add(edge.Target);
+            }
+
+            List<int>? hubs = null;
+            foreach (var kv in outgoing)
+            {
+                if (kv.Value.Count > 1)
+                {
+                    hubs ??= [];
+                    hubs.Add(kv.Key);
+                }
+            }
 
             int ringId = 0;
-            while (nextLookup.Count > 0)
+
+            if (hubs != null)
             {
-                var enumerator = nextLookup.Keys.GetEnumerator();
+                // Jede Hub-Kante muss zu einer eigenen, eindeutig zum Hub zurückführenden Schleife
+                // gehören (Zwischenknoten mit genau einer ausgehenden Kante) — exakt das Muster von
+                // TrySeparatePinchLoopsPass, hier innerhalb einer einzelnen Kontur statt über die
+                // Restkanten des ganzen Solids. Kreuzt eine Schleife einen ANDEREN, noch
+                // unbehandelten Hub, oder bricht die Kette ab, ist die Kontur zu komplex für dieses
+                // Fundament — Sicherheitsnetz: sauberer Fehlschlag statt falsch zu raten (in DDn
+                // bislang nie beobachtet, alle gefundenen Hubs waren einzeln und eindeutig auflösbar).
+                foreach (int hub in hubs)
+                {
+                    if (!outgoing.TryGetValue(hub, out var targets))
+                        continue; // von einem vorherigen Hub bereits mit aufgelöst
+                    var ringsForHub = new List<List<int>>(targets.Count);
+                    foreach (int target in targets)
+                    {
+                        if (!TryTraceSurfaceLoop(hub, target, outgoing, out var ringVertices))
+                        {
+                            mesh = null;
+                            stats = default;
+                            return false;
+                        }
+                        ringsForHub.Add(ringVertices);
+                    }
+                    outgoing.Remove(hub);
+
+                    foreach (var ringVertices in ringsForHub)
+                    {
+                        BuildRing(m, s, ringId++, ringVertices, ringStarts);
+                    }
+                }
+            }
+
+            // Restliche, gewöhnliche Ringe (jeder Vertex genau eine ausgehende Kante).
+            while (outgoing.Count > 0)
+            {
+                var enumerator = outgoing.Keys.GetEnumerator();
                 enumerator.MoveNext();
                 int startNode = enumerator.Current;
                 enumerator.Dispose();
 
+                var ringVertices = new List<int> { startNode };
                 int currentNode = startNode;
-                int firstHalfEdge = -1, prevHalfEdge = -1;
                 do
                 {
-                    if (!nextLookup.Remove(currentNode, out int nextNode))
+                    if (!outgoing.Remove(currentNode, out var targets) || targets.Count != 1)
                     {
                         // Offene Kette statt geschlossenem Ring — bei einer bereits als gültig
                         // durchlaufenen SurfaceContour nicht erwartet; sauber abbrechen statt zu werfen.
@@ -149,26 +209,11 @@ public sealed class HalfEdgeMesh
                         stats = default;
                         return false;
                     }
-
-                    int halfEdge = m._origin.Count;
-                    m._origin.Add(currentNode);
-                    m._next.Add(-1); // unten gepatcht, sobald die nächste Halbkante feststeht
-                    m._twin.Add(-1);
-                    m._surface.Add(s);
-                    m._ring.Add(ringId);
-
-                    if (prevHalfEdge >= 0)
-                        m._next[prevHalfEdge] = halfEdge;
-                    else
-                        firstHalfEdge = halfEdge;
-
-                    prevHalfEdge = halfEdge;
-                    currentNode = nextNode;
+                    currentNode = targets[0];
+                    ringVertices.Add(currentNode);
                 } while (currentNode != startNode);
 
-                m._next[prevHalfEdge] = firstHalfEdge;
-                ringStarts.Add(firstHalfEdge);
-                ringId++;
+                BuildRing(m, s, ringId++, ringVertices, ringStarts);
             }
         }
         m._surfaceRingOffset[surfaceCount] = ringStarts.Count;
@@ -179,6 +224,58 @@ public sealed class HalfEdgeMesh
         mesh = m;
         stats = new BuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold);
         return true;
+    }
+
+    /// <summary>
+    /// Verfolgt, für einen Pinch-Hub innerhalb einer einzelnen Kontur (<see cref="TryBuild"/>), eine
+    /// seiner ausgehenden Kanten (<paramref name="hub"/>→<paramref name="firstTarget"/>) als
+    /// eigenständige Schleife zurück zum Hub — Zwischenknoten dürfen dabei nur genau eine
+    /// ausgehende Kante haben (sonst ein weiterer, hier noch unbehandelter Hub: mehrdeutig, Abbruch).
+    /// Entfernt bei Erfolg alle Zwischenknoten aus <paramref name="outgoing"/> (verbraucht); der Hub
+    /// selbst bleibt unangetastet (der Aufrufer entfernt ihn erst, nachdem ALLE seine Kanten
+    /// aufgelöst wurden). Liefert die Vertexfolge inklusive Hub am Anfang UND Ende (Ringschluss).
+    /// </summary>
+    private static bool TryTraceSurfaceLoop(int hub, int firstTarget, Dictionary<int, List<int>> outgoing, out List<int> ringVertices)
+    {
+        ringVertices = [hub, firstTarget];
+        if (firstTarget == hub)
+            return true; // entartete Selbstschleife (theoretischer Grenzfall)
+
+        int current = firstTarget;
+        var consumed = new List<int>(4);
+        int guard = outgoing.Count + 4;
+        while (current != hub)
+        {
+            if (guard-- <= 0)
+                return false;
+            if (!outgoing.TryGetValue(current, out var candidates) || candidates.Count != 1)
+                return false; // weiterer Hub oder abgerissene Kette
+
+            consumed.Add(current);
+            current = candidates[0];
+            ringVertices.Add(current);
+        }
+
+        foreach (int v in consumed)
+            outgoing.Remove(v);
+        return true;
+    }
+
+    /// <summary>Baut aus einer bereits validierten, geschlossenen Vertexfolge (Hub/Start am Anfang UND Ende) die Halbkanten eines Rings auf.</summary>
+    private static void BuildRing(HalfEdgeMesh m, int surface, int ringId, List<int> ringVertices, List<int> ringStarts)
+    {
+        int count = ringVertices.Count - 1; // letzter Eintrag wiederholt den ersten (Ringschluss)
+        int firstHalfEdge = m._origin.Count;
+        for (int i = 0; i < count; i++)
+        {
+            int halfEdge = m._origin.Count;
+            m._origin.Add(ringVertices[i]);
+            m._next.Add(i == count - 1 ? firstHalfEdge : halfEdge + 1);
+            m._twin.Add(-1);
+            m._surface.Add(surface);
+            m._ring.Add(ringId);
+        }
+        ringStarts.Add(firstHalfEdge);
     }
 
     /// <summary>Ergebnis eines einzelnen <see cref="TryBuildFromRawRings"/>-Aufrufs, zur Akkumulation in <see cref="RawMeshDiagnostics"/>.</summary>
@@ -470,27 +567,31 @@ public sealed class HalfEdgeMesh
     }
 
     /// <summary>
-    /// Unabhängige Gegenprobe zu <c>BuildingPartSolid.TryPropagateOrientation</c>: BFS über die
-    /// Surface-Adjazenz (aus Twin-Paaren abgeleitet), Paritätspropagation exakt wie dort
-    /// (<c>flipOf[current] ^ RequiresFlip(he)</c>), aber komplett unabhängig auf dieser neuen
-    /// Struktur berechnet — rein zur Verifikation, dass die Halbkantenstruktur dieselben
-    /// Orientierungs-Widersprüche findet wie die bestehende, produktive Implementierung. Beeinflusst
-    /// nichts an der eigentlichen Heilung; nur für <see cref="Diagnostics"/> genutzt.
+    /// Design Break M4: produktive BFS-Paritätspropagation direkt auf der Halbkantenstruktur —
+    /// ersetzt die frühere dictionary-basierte <c>BuildingPartSolid.TryPropagateOrientation</c>
+    /// (dort war dies zuvor nur eine unabhängige, rein diagnostische Gegenprobe, siehe Historie).
+    /// BFS über die Surface-Adjazenz (aus Twin-Paaren abgeleitet), Root-Wahl pro Zusammenhangs-
+    /// komponente exakt wie im ersetzten Code: bevorzugt eine noch unbesuchte Ground-Fläche, sonst
+    /// eine beliebige verbleibende. Liefert bei Erfolg <paramref name="flipOf"/> — der Aufrufer
+    /// wendet die Spiegelung an (<c>SurfaceContour.InvertedOrientation</c>/<c>IPlane.Flipped</c>),
+    /// diese Klasse kennt <c>SurfaceContours</c>/<c>SurfacePlanes</c> nicht. Bei einem
+    /// Paritätswiderspruch (<paramref name="conflictA"/>/<paramref name="conflictB"/> direkt
+    /// benachbart, unterschiedliche Pfade fordern widersprüchliche Orientierung) <c>false</c>.
     /// </summary>
-    public bool TryValidateOrientationParity(BitSet participants, int rootSurface, out int conflictA, out int conflictB)
+    public bool TryPropagateOrientation(BitSet participants, BitSet grounds, out bool[] flipOf, out int conflictA, out int conflictB)
     {
         conflictA = -1;
         conflictB = -1;
         int surfaceCount = _surfaceRingOffset.Length - 1;
-        var flipOf = new bool[surfaceCount];
+        flipOf = new bool[surfaceCount];
         var visited = new BitSet();
         var remaining = participants.Clone();
         var queue = new Queue<int>(participants.Count);
 
         while (remaining.Any)
         {
-            int root = remaining.Contains(rootSurface) ? rootSurface : 0;
-            if (!remaining.Contains(root))
+            var groundSeeds = grounds.Intersect(remaining);
+            if (!groundSeeds.TryGetFirst(out int root))
                 remaining.TryGetFirst(out root);
 
             flipOf[root] = false;
@@ -538,7 +639,12 @@ public sealed class HalfEdgeMesh
     }
 
 #if DEBUG
-    /// <summary>Batch-Diagnose über alle <see cref="TryBuild"/>-Aufrufe eines Laufs (Verifikations-Fundament, siehe Plan).</summary>
+    /// <summary>
+    /// Batch-Diagnose über alle <see cref="TryBuild"/>-Aufrufe eines Laufs — seit Design Break M4
+    /// misst dies den PRODUKTIVEN Adjazenz-Aufbau in <c>BuildingPartSolid.FindHolesAndOrientSurfaces</c>
+    /// (Paritätskonflikte selbst zählt weiterhin <c>BuildingPartSolid.Diagnostics.PropagationConflict</c>,
+    /// da nur der Aufrufer conflictA/conflictB in SurfaceErrors ummünzt).
+    /// </summary>
     public static class Diagnostics
     {
         public static int PartsBuilt;
@@ -546,7 +652,6 @@ public sealed class HalfEdgeMesh
         public static int RingsBuilt;
         public static int BoundaryHalfEdges;
         public static int NonManifoldEdges;
-        public static int ParityConflicts;
 
         public static void Accumulate(BuildStats stats)
         {
@@ -564,7 +669,6 @@ public sealed class HalfEdgeMesh
             Console.WriteLine($"  Halbkanten gesamt: {TotalHalfEdges}, Ringe gesamt: {RingsBuilt}");
             Console.WriteLine($"  Rand-/Lückenkanten (1 Owner): {BoundaryHalfEdges}");
             Console.WriteLine($"  Non-Manifold-Kanten (>=3 Owner): {NonManifoldEdges}");
-            Console.WriteLine($"  Paritätskonflikte (unabhängige BFS-Gegenprobe zu TryPropagateOrientation): {ParityConflicts}");
         }
     }
 

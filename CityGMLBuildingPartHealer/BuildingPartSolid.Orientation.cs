@@ -20,18 +20,18 @@ public sealed partial class BuildingPartSolid
     /// Fügt die einzeln aufgebauten Surface-Contouren zu einem zusammenhängenden, korrekt
     /// orientierten Solid zusammen. Ablauf: (1) kollineare Randpunkte zwischen ALLEN teilnehmenden
     /// Flächen synchronisieren (<see cref="SynchronizeCollinearPoints"/>) — Vorbedingung dafür, dass
-    /// ein gemeinsamer physischer Rand auf beiden Seiten in dieselben Teilkanten zerfällt; (2) einen
-    /// Adjazenzgraphen zwischen Flächen aus deren gemeinsamen Kanten aufbauen
-    /// (<see cref="TryBuildAdjacency"/>); (3) die Orientierung per BFS-Paritätspropagation über
-    /// diesen Graphen konsistent festlegen (<see cref="TryPropagateOrientation"/>) — ersetzt einen
-    /// früheren gierigen, sequenziellen Walk, dessen Ergebnis von der (nicht garantierten)
-    /// Aufzählungsreihenfolge eines <c>HashSet&lt;OrientedEdge&gt;</c> abhing; (4) aus dem finalen,
-    /// konsistent orientierten Zustand einmalig die offene Randkantenmenge aufbauen. Übrig
-    /// bleibende, nicht gematchte Randkanten werden über <see cref="RingFinder.TryExtractSafeRings"/>
-    /// zu Ringen zusammengesetzt und entweder bestehenden Surfaces zugeordnet oder als neue
-    /// Roof-Surfaces (echte Löcher) angelegt. Befüllt außerdem <see cref="PointSurfaces"/>
-    /// (welche Surfaces an welchem Vertex zusammentreffen), die Grundlage für
-    /// <see cref="RecalculatePoints"/>.
+    /// ein gemeinsamer physischer Rand auf beiden Seiten in dieselben Teilkanten zerfällt; (2) eine
+    /// Halbkantenstruktur aus den gemeinsamen Kanten aufbauen und deren Orientierung per
+    /// BFS-Paritätspropagation konsistent festlegen
+    /// (<see cref="TryBuildAdjacencyAndOrientViaMesh"/>, Design Break M4 — ersetzt die frühere
+    /// dictionary-basierte Adjazenz/Propagation, die wiederum einen noch früheren gierigen,
+    /// sequenziellen Walk ersetzt hatte, dessen Ergebnis von der Aufzählungsreihenfolge eines
+    /// <c>HashSet&lt;OrientedEdge&gt;</c> abhing); (3) aus dem finalen, konsistent orientierten
+    /// Zustand einmalig die offene Randkantenmenge aufbauen. Übrig bleibende, nicht gematchte
+    /// Randkanten werden über <see cref="RingFinder.TryExtractSafeRings"/> zu Ringen
+    /// zusammengesetzt und entweder bestehenden Surfaces zugeordnet oder als neue Roof-Surfaces
+    /// (echte Löcher) angelegt. Befüllt außerdem <see cref="PointSurfaces"/> (welche Surfaces an
+    /// welchem Vertex zusammentreffen), die Grundlage für <see cref="RecalculatePoints"/>.
     /// </summary>
     private bool FindHolesAndOrientSurfaces()
     {
@@ -98,35 +98,21 @@ public sealed partial class BuildingPartSolid
         // Rein additiv/opportunistisch, gleiches Sicherheitsnetz-Prinzip wie oben.
         TryResolveLongPinchEdges(participants);
 
-#if DEBUG
-        // Fundament-Schritt Halbkantenstruktur (siehe Plan "Halbkantenstruktur (Fundament) für
-        // BuildingPartSolid"): rein additiv/beobachtend, beeinflusst adjacency/Rückgabewert nicht.
-        if (HalfEdgeMesh.TryBuild(this, participants, out var heMesh, out var heStats))
-        {
-            HalfEdgeMesh.Diagnostics.Accumulate(heStats);
-            if (heMesh != null)
-            {
-                grounds.TryGetFirst(out int heRoot);
-                if (!heMesh.TryValidateOrientationParity(participants, heRoot, out _, out _))
-                {
-                    HalfEdgeMesh.Diagnostics.ParityConflicts++;
-                }
-            }
-        }
-#endif
         // D7: PropagationConflict ist derselbe Fehler wie D2 (überschüssige Kollinearpunkt-
         // Propagation), nur eine Stufe später sichtbar — hier bleibt die Kante ein unauffälliges
-        // 2-Owner-Paar (falsche statt fehlender Zuordnung), von TryBuildAdjacency nicht erkennbar.
+        // 2-Owner-Paar (falsche statt fehlender Zuordnung), beim Adjazenz-Aufbau nicht erkennbar.
         // Fixpunkt-Retry: bei einem PropagationConflict den synthetischen Endpunkt der konkret
         // geteilten Kante zurücknehmen (TryResolvePropagationConflict) und die Adjazenz komplett
         // neu aufbauen, bis entweder Erfolg eintritt oder kein synthetischer Endpunkt mehr gefunden
         // wird (Sicherheitsnetz — dann greift der bisherige Fehlerpfad unverändert).
         int propagationGuard = participants.Count + 4;
-        Dictionary<int, List<(int Neighbor, bool Flip)>> adjacency;
         int conflictA, conflictB;
         while (true)
         {
-            if (!TryBuildAdjacency(participants, out adjacency, out conflictA, out conflictB))
+            if (TryBuildAdjacencyAndOrientViaMesh(participants, grounds, out conflictA, out conflictB, out bool isNonManifold))
+                break;
+
+            if (isNonManifold)
             {
 #if DEBUG
                 Diagnostics.AdjacencyConflict++;
@@ -136,9 +122,6 @@ public sealed partial class BuildingPartSolid
                 SurfaceErrors[conflictB] |= SurfaceError.InvalidTopology;
                 return false;
             }
-
-            if (TryPropagateOrientation(participants, grounds, adjacency, out conflictA, out conflictB))
-                break;
 
             if (propagationGuard-- <= 0 || !TryResolvePropagationConflict(conflictA, conflictB))
             {
@@ -1010,163 +993,47 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>
-    /// Baut den Adjazenzgraphen zwischen allen teilnehmenden Flächen EINMALIG aus deren (bereits
-    /// kollinear-synchronisierten) Kantenmengen auf: Schlüssel ist das ungerichtete Vertex-Paar
-    /// jeder Kante. Ein korrekter, geschlossener 2-Manifold-Rand hat pro Schlüssel genau zwei
-    /// Einträge (die zwei angrenzenden Flächen); aus deren relativer Richtung ergibt sich, ob genau
-    /// eine der beiden Flächen gespiegelt werden muss, um konsistent zum Nachbarn zu passen. Mehr
-    /// als zwei Einträge am selben Schlüssel (echter Non-Manifold-Fund, zuvor unsichtbar) oder
-    /// mehrere gemeinsame Kanten desselben Flächenpaars mit widersprüchlicher Parität werden als
-    /// Konflikt gemeldet, statt (wie zuvor) stillschweigend eine zufällig zuerst gefundene Kante
-    /// gewinnen zu lassen.
+    /// Design Break M4: baut die Halbkantenstruktur aus den (bereits kollinear-synchronisierten und
+    /// D2/D4/D6-bereinigten) Konturen der teilnehmenden Flächen auf (<see cref="HalfEdgeMesh.TryBuild"/>)
+    /// und legt bei Erfolg deren Orientierung konsistent fest
+    /// (<see cref="HalfEdgeMesh.TryPropagateOrientation"/>) — ersetzt die frühere dictionary-basierte
+    /// <c>TryBuildAdjacency</c>+<c>TryPropagateOrientation</c>-Kombination vollständig (identische
+    /// Datenquelle: <c>SurfaceContours[s].Edges</c>). Non-Manifold-Kanten (≥3 Owner, oder der noch
+    /// seltenere Fall einer nicht sauber geschlossenen Kontur) führen — wie zuvor — zu einem
+    /// SOFORTIGEN Fehlschlag ohne Orientierungsversuch (<paramref name="isNonManifold"/>=true);
+    /// andernfalls entscheidet die BFS-Paritätspropagation. <paramref name="conflictA"/>/
+    /// <paramref name="conflictB"/> haben (wie zuvor) keine beobachtbare Auswirkung auf das
+    /// Endergebnis — ein Fehlschlag hier lässt die gesamte Heilung scheitern, bevor
+    /// <see cref="SurfaceErrors"/> je die Ausgabe erreicht; sie dienen nur der Konsistenz mit dem
+    /// bestehenden Diagnose-/Fehlerpfad-Stil.
     /// </summary>
-    private bool TryBuildAdjacency(
-        BitSet participants,
-        out Dictionary<int, List<(int Neighbor, bool Flip)>> adjacency,
-        out int conflictA,
-        out int conflictB)
-    {
-        adjacency = new Dictionary<int, List<(int, bool)>>();
-        conflictA = -1;
-        conflictB = -1;
-
-        var edgeOwners = new Dictionary<(int, int), (int Surface, bool Dir, int Count)>();
-        var pairFlip = new Dictionary<(int, int), bool>();
-
-        foreach (int s in participants)
-        {
-            foreach (var edge in SurfaceContours[s].Edges)
-            {
-                bool dir = edge.Source < edge.Target;
-                var key = dir ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
-
-                if (!edgeOwners.TryGetValue(key, out var owner))
-                {
-                    edgeOwners[key] = (s, dir, 1);
-                    continue;
-                }
-
-                if (owner.Count >= 2)
-                {
-                    // Dritter (oder weiterer) Eintrag für dasselbe Vertex-Paar: echter
-                    // Non-Manifold-Fund (mehr als zwei Flächen teilen sich dieselbe Kante).
-                    edgeOwners[key] = (owner.Surface, owner.Dir, owner.Count + 1);
-                    conflictA = owner.Surface;
-                    conflictB = s;
-#if DEBUG
-                    Diagnostics.NonManifoldConflicts++;
-#endif
-                    return false;
-                }
-
-                edgeOwners[key] = (owner.Surface, owner.Dir, 2);
-
-                // Gleiche Richtung relativ zum (min,max)-Schlüssel = beide Flächen durchlaufen die
-                // Kante aktuell in derselben absoluten Richtung = inkonsistent, eine muss gespiegelt
-                // werden. Entgegengesetzte Richtung = bereits korrekt zueinander orientiert.
-                bool flip = owner.Dir == dir;
-                var pairKey = owner.Surface < s ? (owner.Surface, s) : (s, owner.Surface);
-                if (pairFlip.TryGetValue(pairKey, out bool existingFlip))
-                {
-                    if (existingFlip != flip)
-                    {
-                        // Zwei gemeinsame Kanten desselben Flächenpaars widersprechen sich in der
-                        // geforderten Parität — echter, hier lokal erkannter Orientierungskonflikt.
-                        conflictA = pairKey.Item1;
-                        conflictB = pairKey.Item2;
-#if DEBUG
-                        Diagnostics.PairFlipConflicts++;
-#endif
-                        return false;
-                    }
-                    continue;
-                }
-
-                pairFlip[pairKey] = flip;
-                AddAdjacencyEntry(adjacency, owner.Surface, s, flip);
-                AddAdjacencyEntry(adjacency, s, owner.Surface, flip);
-            }
-        }
-
-        return true;
-    }
-
-    private static void AddAdjacencyEntry(Dictionary<int, List<(int, bool)>> adjacency, int from, int to, bool flip)
-    {
-        if (!adjacency.TryGetValue(from, out var list))
-        {
-            list = new List<(int, bool)>(4);
-            adjacency[from] = list;
-        }
-        list.Add((to, flip));
-    }
-
-    /// <summary>
-    /// Legt die Orientierung jeder teilnehmenden Fläche konsistent über den gesamten
-    /// Adjazenzgraphen fest (<see cref="TryBuildAdjacency"/>), statt sie — wie zuvor — Fläche für
-    /// Fläche anhand der zufälligen Aufzählungsreihenfolge einer <c>HashSet&lt;OrientedEdge&gt;</c>
-    /// zu erraten. Eine BFS pro Zusammenhangskomponente (Stil aus <c>Triangulation.Faces.cs</c>,
-    /// <c>Queue&lt;int&gt;</c> + <see cref="BitSet"/>) propagiert einen Flip-Status von einer
-    /// Ground-Fläche (Flip <c>false</c>) aus; unbesuchte Flächen nach Abschluss einer Komponente
-    /// starten eine neue BFS. Trifft die BFS eine bereits besuchte Fläche über eine andere
-    /// Graphkante erneut, wird nur noch Konsistenz geprüft — ein Widerspruch ist ein echter,
-    /// lokalisierbarer Orientierungskonflikt (heute durch die alte Walk-Reihenfolge zufällig an
-    /// einer unbeteiligten dritten Fläche sichtbar geworden statt hier).
-    /// </summary>
-    private bool TryPropagateOrientation(
-        BitSet participants,
-        BitSet grounds,
-        Dictionary<int, List<(int Neighbor, bool Flip)>> adjacency,
-        out int conflictA,
-        out int conflictB)
+    private bool TryBuildAdjacencyAndOrientViaMesh(
+        BitSet participants, BitSet grounds,
+        out int conflictA, out int conflictB, out bool isNonManifold)
     {
         conflictA = -1;
         conflictB = -1;
+        isNonManifold = false;
 
-        var flipOf = new bool[SurfaceTypes.Count];
-        var visited = new BitSet();
-        var remaining = participants.Clone();
-        var queue = new Queue<int>(participants.Count);
-
-        while (remaining.Any)
+        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out var stats) || mesh is null)
         {
-            var groundSeeds = grounds.Intersect(remaining);
-            if (!groundSeeds.TryGetFirst(out int root))
-            {
-                remaining.TryGetFirst(out root);
-            }
-
-            flipOf[root] = false;
-            visited.Add(root);
-            remaining.Remove(root);
-            queue.Enqueue(root);
-
-            while (queue.TryDequeue(out int current))
-            {
-                if (!adjacency.TryGetValue(current, out var neighbors))
-                    continue;
-
-                foreach (var (neighbor, flip) in neighbors)
-                {
-                    bool expectedFlip = flipOf[current] ^ flip;
-                    if (visited.Contains(neighbor))
-                    {
-                        if (flipOf[neighbor] != expectedFlip)
-                        {
-                            conflictA = current;
-                            conflictB = neighbor;
-                            return false;
-                        }
-                        continue;
-                    }
-
-                    flipOf[neighbor] = expectedFlip;
-                    visited.Add(neighbor);
-                    remaining.Remove(neighbor);
-                    queue.Enqueue(neighbor);
-                }
-            }
+            isNonManifold = true;
+            TryFindNonManifoldPair(participants, out conflictA, out conflictB);
+            return false;
         }
+#if DEBUG
+        HalfEdgeMesh.Diagnostics.Accumulate(stats);
+#endif
+
+        if (stats.NonManifoldEdges > 0)
+        {
+            isNonManifold = true;
+            TryFindNonManifoldPair(participants, out conflictA, out conflictB);
+            return false;
+        }
+
+        if (!mesh.TryPropagateOrientation(participants, grounds, out var flipOf, out conflictA, out conflictB))
+            return false;
 
         foreach (int s in participants)
         {
@@ -1176,6 +1043,46 @@ public sealed partial class BuildingPartSolid
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Findet ein konkretes Owner-Paar einer echten Non-Manifold-Kante (≥3 Owner) für die
+    /// <see cref="SurfaceErrors"/>-Markierung — gleiches Owner-Map-Muster wie
+    /// <see cref="ClassifyNonManifoldEdges"/>/D2/D4/D6. Nur für die Fehlerdiagnose (ohne
+    /// beobachtbare Auswirkung auf das Endergebnis, siehe <see cref="TryBuildAdjacencyAndOrientViaMesh"/>).
+    /// </summary>
+    private void TryFindNonManifoldPair(BitSet participants, out int conflictA, out int conflictB)
+    {
+        var edgeOwners = new Dictionary<(int, int), List<int>>();
+        foreach (int s in participants)
+        {
+            foreach (var edge in SurfaceContours[s].Edges)
+            {
+                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                if (!edgeOwners.TryGetValue(key, out var owners))
+                {
+                    owners = new List<int>(2);
+                    edgeOwners[key] = owners;
+                }
+                if (!owners.Contains(s))
+                    owners.Add(s);
+            }
+        }
+
+        foreach (var owners in edgeOwners.Values)
+        {
+            if (owners.Count >= 3)
+            {
+                conflictA = owners[0];
+                conflictB = owners[1];
+                return;
+            }
+        }
+
+        // Fallback (sollte praktisch nie erreicht werden, wenn stats.NonManifoldEdges > 0 war,
+        // bzw. bei einer nicht geschlossenen Kontur ohne echten >=3-Owner-Fund).
+        participants.TryGetFirst(out conflictA);
+        conflictB = conflictA;
     }
 
     /// <summary>
