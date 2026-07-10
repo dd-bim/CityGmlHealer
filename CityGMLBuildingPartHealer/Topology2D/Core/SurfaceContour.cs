@@ -360,6 +360,17 @@ public sealed class SurfaceContour
     }
 
     /// <summary>
+    /// Baut eine Hub-sichere (siehe <see cref="RingBuilder"/>) Ring-Array-Struktur aus <see cref="Edges"/>
+    /// — additives Fundament (Design Break „SurfaceContour-Neugestaltung", Schritt S1), noch ohne
+    /// produktiven Aufrufer. Im Unterschied zu <see cref="GetSurfacePolygon"/>s eigenem, flachen
+    /// <c>Dictionary&lt;int,int&gt;</c>-Ringwalk (dort kann ein Hub-Vertex — Out-Degree &gt; 1
+    /// innerhalb dieser Kontur — eine Kante stillschweigend überschreiben) verwendet diese Methode
+    /// dieselbe Hub-Erkennung wie <see cref="HalfEdgeMesh.TryBuild"/> (M4).
+    /// </summary>
+    public bool TryBuildRingArrays(out int[] origin, out int[] next, out int[] ringStart)
+        => RingBuilder.TryBuildRings(Edges, out origin, out next, out ringStart);
+
+    /// <summary>
     /// Reconstructs ordered rings from the stored contour edges.
     /// </summary>
     public bool GetSurfacePolygon(ReadOnlySpan<Vector256<double>> points3d, Vector256<double> normal,
