@@ -334,6 +334,7 @@ public sealed partial class BuildingPartSolid
         public static int SuccessViaRings;
         public static int ShortPinchEdgeCollapsed;
         public static int ShortPinchMeshBuildFailed;
+        public static int RedundantSyntheticEdgeMeshBuildFailed;
         public static int NonManifoldEdgeMergeCandidate;
         public static int NonManifoldEdgePinch;
         public static int EdgePinchLenBucket0;
@@ -355,7 +356,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Propagation-Konflikt (BFS-Rückkante inkonsistent): {PropagationConflict}");
             Console.WriteLine($"  Propagation-Konflikt per Synthetic-Point-Revert aufgelöst (D7): {PropagationConflictResolved}");
             Console.WriteLine($"  SynchronizeCollinearPoints hat mind. 1x etwas geändert (Parts): {SynchronizeCollinearPointsChanged}");
-            Console.WriteLine($"  Redundante Synthetic-Edge per D2 aufgelöst (Kanten): {RedundantSyntheticEdgeResolved}");
+            Console.WriteLine($"  Redundante Synthetic-Edge per D2 aufgelöst (Kanten): {RedundantSyntheticEdgeResolved}, Mesh-Aufbau fehlgeschlagen: {RedundantSyntheticEdgeMeshBuildFailed}");
             Console.WriteLine($"  RingFinder fehlgeschlagen: {RingFinderFail}");
             Console.WriteLine($"  Plane-Erstellung für neue Dachfläche fehlgeschlagen: {PlaneFail}");
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
@@ -805,10 +806,36 @@ public sealed partial class BuildingPartSolid
     /// z. B. echte 3-Flächen-Pinches) bleibt die Kante unangetastet — der bestehende
     /// <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad greift dann unverändert, kein
     /// Korrektheitsrisiko.
+    /// <para>
+    /// Design Break „Vollständige Halbkantenumstellung" Schritt N4: baut ein eigenes, frühes
+    /// <see cref="HalfEdgeMesh"/> und nutzt <see cref="HalfEdgeMesh.TryRemoveVertex"/> zur Mutation
+    /// (die <see cref="SurfaceContour.SyntheticPointOrigins"/>-Pflege bleibt reine
+    /// Kontur-Metadaten-Arbeit und unverändert); am Ende wird die neue Ringtopologie je betroffener
+    /// Surface über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben. Die
+    /// Kandidatenkanten UND ihre Bearbeitungsreihenfolge kommen bewusst weiterhin aus
+    /// <see cref="BuildEdgeOwnerMap"/> statt aus <see cref="HalfEdgeMesh.NonManifoldGroups"/>:
+    /// empirisch (DDn) zeigte sich, dass D2 — anders als D4 (N3) — von der Bearbeitungsreihenfolge
+    /// mehrerer Non-Manifold-Gruppen abhängt (eine frühere Auflösung kann via
+    /// <see cref="SurfaceContour.SyntheticPointOrigins"/> die Mehrheitsbildung einer späteren
+    /// Gruppe an derselben Kontur beeinflussen) — `mesh.NonManifoldGroups`s interne
+    /// Aufbaureihenfolge unterscheidet sich von der historischen `BuildEdgeOwnerMap`-Reihenfolge
+    /// und hätte dadurch stillschweigend andere (wenn auch nicht falsche, nur andere) Ergebnisse
+    /// geliefert. Beide Quellen liefern nachweislich (N2-Cross-Check, 95.563/95.563) dieselbe
+    /// MENGE an Gruppen — nur die Reihenfolge unterscheidet sich.
+    /// </para>
     /// </summary>
     private void TryResolveRedundantSyntheticEdges(BitSet participants)
     {
+        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        {
+#if DEBUG
+            Diagnostics.RedundantSyntheticEdgeMeshBuildFailed++;
+#endif
+            return;
+        }
+
         var edgeOwners = BuildEdgeOwnerMap(participants);
+        var touchedSurfaces = new BitSet();
 
         foreach (var ((a, b), owners) in edgeOwners)
         {
@@ -861,27 +888,44 @@ public sealed partial class BuildingPartSolid
             if (minorityIndex < 0)
                 continue;
 
-            var minorityContour = SurfaceContours[owners[minorityIndex]];
+            int minoritySurface = owners[minorityIndex];
+            var minorityContour = SurfaceContours[minoritySurface];
             int syntheticEndpoint = minorityContour.SyntheticPointOrigins.ContainsKey(a) ? a
                 : minorityContour.SyntheticPointOrigins.ContainsKey(b) ? b
                 : -1;
             if (syntheticEndpoint < 0)
                 continue;
 
-#if DEBUG
-            int crossCheckSurfaceD2 = owners[minorityIndex];
-            int crossCheckPointD2 = syntheticEndpoint;
-            var crossCheckMeshD2 = BeginCrossCheck(crossCheckSurfaceD2, m => m.TryRemoveVertex(crossCheckSurfaceD2, crossCheckPointD2));
-#endif
-            if (minorityContour.TryRevertSyntheticPoint(syntheticEndpoint))
+            if (mesh.TryRemoveVertex(minoritySurface, syntheticEndpoint))
             {
+                minorityContour.SyntheticPointOrigins.Remove(syntheticEndpoint);
+                touchedSurfaces.Add(minoritySurface);
 #if DEBUG
                 Diagnostics.RedundantSyntheticEdgeResolved++;
 #endif
             }
-#if DEBUG
-            EndCrossCheck("D2-RemoveVertex", crossCheckMeshD2, crossCheckSurfaceD2);
-#endif
+        }
+
+        foreach (int s in touchedSurfaces)
+        {
+            if (!mesh.TryGetSurfaceRings(s, out var globalIndices, out var ringOffsets))
+                continue;
+
+            var edges = new HashSet<OrientedEdge>(globalIndices.Count);
+            var points = new BitSet();
+            for (int r = 0; r < ringOffsets.Count - 1; r++)
+            {
+                int start = ringOffsets[r];
+                int end = ringOffsets[r + 1];
+                for (int i = start; i < end; i++)
+                {
+                    int src = globalIndices[i];
+                    int tgt = globalIndices[i + 1 == end ? start : i + 1];
+                    edges.Add(new OrientedEdge(src, tgt));
+                    points.Add(src);
+                }
+            }
+            SurfaceContours[s].ReplaceTopology(points, edges);
         }
     }
 
