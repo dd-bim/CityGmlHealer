@@ -98,6 +98,19 @@ public static class RingFinder
                 }
             }
 
+            // Vertex -> ausgehende Halbkante (Halbkanten-`Next`-Idiom): auf einem "sicheren" Pfad
+            // (Out-Grad 1) ist dies ohnehin die einzige Fortsetzung, liefert also dasselbe Ergebnis
+            // wie die vormalige lineare "erster Treffer"-Suche (erster Array-Treffer gewinnt bei
+            // TryAdd ebenso), nur ohne den O(count²)-Scan.
+            var firstOutgoingBySource = new Dictionary<int, int>(count);
+            for (int i = 0; i < count; i++)
+            {
+                firstOutgoingBySource.TryAdd(edgeSpan[i].Edge.Source, i);
+            }
+
+            int FindOutgoing(int fromVertex)
+                => firstOutgoingBySource.TryGetValue(fromVertex, out int idx) ? idx : -1;
+
             for (int i = 0; i < count; i++)
             {
                 if (extractedMask[i]) continue;
@@ -120,15 +133,7 @@ public static class RingFinder
                         break;
                     }
 
-                    int nextEdgeIdx = -1;
-                    for (int j = 0; j < count; j++)
-                    {
-                        if (edgeSpan[j].Edge.Source == edge.Target)
-                        {
-                            nextEdgeIdx = j;
-                            break;
-                        }
-                    }
+                    int nextEdgeIdx = FindOutgoing(edge.Target);
 
                     // Keine fortsetzende Kante gefunden (Ziel-Vertex ohne ausgehende Restkante):
                     // topologisch nicht sicher schließbar, statt mit ungültigem Index weiterzulaufen.
@@ -156,15 +161,7 @@ public static class RingFinder
 
                         edges.Remove(edgeInfo.Edge);
 
-                        int nextEdgeIdx = -1;
-                        for (int j = 0; j < count; j++)
-                        {
-                            if (edgeSpan[j].Edge.Source == edgeInfo.Edge.Target)
-                            {
-                                nextEdgeIdx = j;
-                                break;
-                            }
-                        }
+                        int nextEdgeIdx = FindOutgoing(edgeInfo.Edge.Target);
 
                         if (nextEdgeIdx < 0 || extractedMask[nextEdgeIdx]) break;
                         currentEdgeIdx = nextEdgeIdx;

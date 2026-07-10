@@ -107,9 +107,11 @@ public sealed partial class BuildingPartSolid
         // wird (Sicherheitsnetz — dann greift der bisherige Fehlerpfad unverändert).
         int propagationGuard = participants.Count + 4;
         int conflictA, conflictB;
+        HalfEdgeMesh? mesh;
+        bool[] flipOf;
         while (true)
         {
-            if (TryBuildAdjacencyAndOrientViaMesh(participants, grounds, out conflictA, out conflictB, out bool isNonManifold))
+            if (TryBuildAdjacencyAndOrientViaMesh(participants, grounds, out conflictA, out conflictB, out bool isNonManifold, out mesh, out flipOf))
                 break;
 
             if (isNonManifold)
@@ -137,12 +139,10 @@ public sealed partial class BuildingPartSolid
 #endif
         }
 
-        // Offene Randkantenmenge einmalig aus dem finalen, konsistent orientierten Zustand
-        // aufbauen (ersetzt die frühere inkrementelle Pflege während des Walks): pro Kante prüfen,
-        // ob ihre gespiegelte Gegenrichtung bei einer anderen Fläche schon registriert ist —
-        // falls ja, ist es eine gematchte Innenkante (beide Endpunkte gehören beiden Flächen),
-        // sonst eine (vorläufig) offene Randkante. Reihenfolge-unabhängig: für jedes Kantenpaar ist
-        // das Ergebnis dasselbe, unabhängig davon, welche der beiden zuerst verarbeitet wird.
+        // Offene Randkantenmenge + PointSurfaces direkt aus dem bereits gebauten HalfEdgeMesh
+        // ableiten (Design Break M5) — statt eines erneuten Scans über SurfaceContours[s].Edges.
+        // Das Mesh wurde VOR Anwendung von flipOf gebaut (Adjazenz/Twins sind flip-invariant), die
+        // Richtung einer offenen Kante hängt aber von flipOf[Surface(he)] ab, s. u.
         var edges = new Dictionary<OrientedEdge, int>();
         var usedVertices = new BitSet[VertexCount];
         for (int i = 0; i < usedVertices.Length; i++)
@@ -150,21 +150,26 @@ public sealed partial class BuildingPartSolid
             usedVertices[i] = new BitSet();
         }
 
-        foreach (int s in participants)
+        for (int he = 0; he < mesh!.HalfEdgeCount; he++)
         {
-            foreach (var edge in SurfaceContours[s].Edges)
+            int twin = mesh.Twin(he);
+            int src = mesh.Origin(he);
+            int tgt = mesh.Origin(mesh.Next(he));
+            if (twin >= 0)
             {
-                var flipped = edge.Flipped;
-                if (edges.Remove(flipped, out int otherSurface))
-                {
-                    usedVertices[edge.Source].Add(otherSurface);
-                    usedVertices[edge.Source].Add(s);
-                    usedVertices[edge.Target].Add(otherSurface);
-                    usedVertices[edge.Target].Add(s);
-                    continue;
-                }
-                edges[edge] = s;
+                int s = mesh.Surface(he);
+                int otherSurface = mesh.Surface(twin);
+                usedVertices[src].Add(s);
+                usedVertices[src].Add(otherSurface);
+                usedVertices[tgt].Add(s);
+                usedVertices[tgt].Add(otherSurface);
+                continue;
             }
+
+            int surface = mesh.Surface(he);
+            if (flipOf[surface])
+                (src, tgt) = (tgt, src);
+            edges[new OrientedEdge(src, tgt)] = surface;
         }
 
         PointSurfaces.AddRange(usedVertices);
@@ -520,6 +525,13 @@ public sealed partial class BuildingPartSolid
                 continue;
             if (!outBySource.TryGetValue(vertex, out var outgoing) || outgoing.Count < 2)
                 continue;
+
+            // Kanonische Reihenfolge statt Dictionary-Enumerationsreihenfolge von `edges` (die je
+            // nach Aufbauweg — Rescan über SurfaceContours[s].Edges vs. HalfEdgeMesh-Halbkanten,
+            // Design Break M5 — unterschiedlich ist): welche Kante als "behalten" (Index 0, s. u.)
+            // gilt und welche über TryTraceLoop separiert werden, muss unabhängig davon reproduzierbar
+            // sein. Sortierung nach Target-Index ist ein beliebiges, aber festes Kriterium.
+            outgoing.Sort(static (a, b) => a.Target.CompareTo(b.Target));
 
             // Für alle bis auf eine der ausgehenden Kanten die zugehörige Schleife bis zurück zum
             // Vertex verfolgen. Erst wenn ALLE Schleifen sauber (ohne fremden, noch unbehandelten
@@ -1009,16 +1021,19 @@ public sealed partial class BuildingPartSolid
     /// </summary>
     private bool TryBuildAdjacencyAndOrientViaMesh(
         BitSet participants, BitSet grounds,
-        out int conflictA, out int conflictB, out bool isNonManifold)
+        out int conflictA, out int conflictB, out bool isNonManifold,
+        out HalfEdgeMesh? mesh, out bool[] flipOf)
     {
         conflictA = -1;
         conflictB = -1;
         isNonManifold = false;
+        flipOf = [];
 
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out var stats) || mesh is null)
+        if (!HalfEdgeMesh.TryBuild(this, participants, out mesh, out var stats) || mesh is null)
         {
             isNonManifold = true;
             TryFindNonManifoldPair(participants, out conflictA, out conflictB);
+            mesh = null;
             return false;
         }
 #if DEBUG
@@ -1029,11 +1044,15 @@ public sealed partial class BuildingPartSolid
         {
             isNonManifold = true;
             TryFindNonManifoldPair(participants, out conflictA, out conflictB);
+            mesh = null;
             return false;
         }
 
-        if (!mesh.TryPropagateOrientation(participants, grounds, out var flipOf, out conflictA, out conflictB))
+        if (!mesh.TryPropagateOrientation(participants, grounds, out flipOf, out conflictA, out conflictB))
+        {
+            mesh = null;
             return false;
+        }
 
         foreach (int s in participants)
         {
