@@ -107,7 +107,10 @@ public sealed class HalfEdgeMesh
     /// Twin-Zuordnung ein exakter Index-Vergleich (kein Toleranzabgleich mehr nötig). Jede Kante mit
     /// genau 2 Ownern wird als Twin-Paar verknüpft, UNABHÄNGIG davon, ob beide Owner sie in
     /// absolut gleicher oder entgegengesetzter Richtung führen (siehe <see cref="RequiresFlip"/>) —
-    /// die Richtung allein ist kein Fehlersignal.
+    /// die Richtung allein ist kein Fehlersignal. Die eigentliche Ring-/Hub-Rekonstruktion je Surface
+    /// übernimmt seit Design Break „SurfaceContour-Neugestaltung" Schritt S3 <see cref="RingBuilder"/>
+    /// (dieselbe Logik wird auch von <see cref="SurfaceContour.TryBuildRingArrays"/> genutzt) —
+    /// dieser Aufbau übersetzt nur noch deren lokale Halbkanten-Indizes in die globalen Mesh-Arrays.
     /// </summary>
     public static bool TryBuild(BuildingPartSolid solid, BitSet participants, out HalfEdgeMesh? mesh, out BuildStats stats)
     {
@@ -126,95 +129,35 @@ public sealed class HalfEdgeMesh
             if (edges.Count == 0)
                 continue;
 
-            // Mehr-Werte-Map statt einfachem Dictionary: ein Vertex kann innerhalb DIESER EINEN
-            // Kontur mehr als eine ausgehende Kante haben — ein Pinch-Vertex ("Hub"), an dem sich
-            // zwei sonst getrennte Randschleifen derselben Surface in einem Punkt berühren (z. B.
-            // ein Dachdetail, das die Trägerfläche nur an ihren Eckpunkten berührt). Ein einfaches
-            // Dictionary (Source→Target) würde die zweite Kante beim Aufbau STILLSCHWEIGEND
-            // überschreiben (empirisch bestätigt: 22 von 26 DDn-Regressionen bei der ersten
-            // Migrationsfassung).
-            var outgoing = new Dictionary<int, List<int>>(edges.Count);
-            foreach (var edge in edges)
+            if (!RingBuilder.TryBuildRings(edges, out var origin, out var next, out var ringStart))
             {
-                if (!outgoing.TryGetValue(edge.Source, out var list))
-                {
-                    list = new List<int>(1);
-                    outgoing[edge.Source] = list;
-                }
-                list.Add(edge.Target);
+                mesh = null;
+                stats = default;
+                return false;
             }
 
-            List<int>? hubs = null;
-            foreach (var kv in outgoing)
+            // Ring-Zugehörigkeit je lokaler Halbkante bestimmen: RingBuilder liefert Ringe als
+            // zusammenhängende Blöcke in Aufbaureihenfolge, ringStart[r] markiert deren jeweiligen
+            // Start.
+            var localRing = new int[origin.Length];
+            for (int r = 0; r < ringStart.Length; r++)
             {
-                if (kv.Value.Count > 1)
-                {
-                    hubs ??= [];
-                    hubs.Add(kv.Key);
-                }
+                int rangeEnd = r + 1 < ringStart.Length ? ringStart[r + 1] : origin.Length;
+                for (int i = ringStart[r]; i < rangeEnd; i++)
+                    localRing[i] = r;
             }
 
-            int ringId = 0;
-
-            if (hubs != null)
+            int baseIndex = m._origin.Count;
+            for (int i = 0; i < origin.Length; i++)
             {
-                // Jede Hub-Kante muss zu einer eigenen, eindeutig zum Hub zurückführenden Schleife
-                // gehören (Zwischenknoten mit genau einer ausgehenden Kante) — exakt das Muster von
-                // TrySeparatePinchLoopsPass, hier innerhalb einer einzelnen Kontur statt über die
-                // Restkanten des ganzen Solids. Kreuzt eine Schleife einen ANDEREN, noch
-                // unbehandelten Hub, oder bricht die Kette ab, ist die Kontur zu komplex für dieses
-                // Fundament — Sicherheitsnetz: sauberer Fehlschlag statt falsch zu raten (in DDn
-                // bislang nie beobachtet, alle gefundenen Hubs waren einzeln und eindeutig auflösbar).
-                foreach (int hub in hubs)
-                {
-                    if (!outgoing.TryGetValue(hub, out var targets))
-                        continue; // von einem vorherigen Hub bereits mit aufgelöst
-                    var ringsForHub = new List<List<int>>(targets.Count);
-                    foreach (int target in targets)
-                    {
-                        if (!TryTraceSurfaceLoop(hub, target, outgoing, out var ringVertices))
-                        {
-                            mesh = null;
-                            stats = default;
-                            return false;
-                        }
-                        ringsForHub.Add(ringVertices);
-                    }
-                    outgoing.Remove(hub);
-
-                    foreach (var ringVertices in ringsForHub)
-                    {
-                        BuildRing(m, s, ringId++, ringVertices, ringStarts);
-                    }
-                }
+                m._origin.Add(origin[i]);
+                m._next.Add(baseIndex + next[i]);
+                m._twin.Add(-1);
+                m._surface.Add(s);
+                m._ring.Add(localRing[i]);
             }
-
-            // Restliche, gewöhnliche Ringe (jeder Vertex genau eine ausgehende Kante).
-            while (outgoing.Count > 0)
-            {
-                var enumerator = outgoing.Keys.GetEnumerator();
-                enumerator.MoveNext();
-                int startNode = enumerator.Current;
-                enumerator.Dispose();
-
-                var ringVertices = new List<int> { startNode };
-                int currentNode = startNode;
-                do
-                {
-                    if (!outgoing.Remove(currentNode, out var targets) || targets.Count != 1)
-                    {
-                        // Offene Kette statt geschlossenem Ring — bei einer bereits als gültig
-                        // durchlaufenen SurfaceContour nicht erwartet; sauber abbrechen statt zu werfen.
-                        mesh = null;
-                        stats = default;
-                        return false;
-                    }
-                    currentNode = targets[0];
-                    ringVertices.Add(currentNode);
-                } while (currentNode != startNode);
-
-                BuildRing(m, s, ringId++, ringVertices, ringStarts);
-            }
+            foreach (int start in ringStart)
+                ringStarts.Add(baseIndex + start);
         }
         m._surfaceRingOffset[surfaceCount] = ringStarts.Count;
         m._ringStartHalfEdge = [.. ringStarts];
@@ -224,58 +167,6 @@ public sealed class HalfEdgeMesh
         mesh = m;
         stats = new BuildStats(m._origin.Count, ringStarts.Count, boundary, nonManifold);
         return true;
-    }
-
-    /// <summary>
-    /// Verfolgt, für einen Pinch-Hub innerhalb einer einzelnen Kontur (<see cref="TryBuild"/>), eine
-    /// seiner ausgehenden Kanten (<paramref name="hub"/>→<paramref name="firstTarget"/>) als
-    /// eigenständige Schleife zurück zum Hub — Zwischenknoten dürfen dabei nur genau eine
-    /// ausgehende Kante haben (sonst ein weiterer, hier noch unbehandelter Hub: mehrdeutig, Abbruch).
-    /// Entfernt bei Erfolg alle Zwischenknoten aus <paramref name="outgoing"/> (verbraucht); der Hub
-    /// selbst bleibt unangetastet (der Aufrufer entfernt ihn erst, nachdem ALLE seine Kanten
-    /// aufgelöst wurden). Liefert die Vertexfolge inklusive Hub am Anfang UND Ende (Ringschluss).
-    /// </summary>
-    private static bool TryTraceSurfaceLoop(int hub, int firstTarget, Dictionary<int, List<int>> outgoing, out List<int> ringVertices)
-    {
-        ringVertices = [hub, firstTarget];
-        if (firstTarget == hub)
-            return true; // entartete Selbstschleife (theoretischer Grenzfall)
-
-        int current = firstTarget;
-        var consumed = new List<int>(4);
-        int guard = outgoing.Count + 4;
-        while (current != hub)
-        {
-            if (guard-- <= 0)
-                return false;
-            if (!outgoing.TryGetValue(current, out var candidates) || candidates.Count != 1)
-                return false; // weiterer Hub oder abgerissene Kette
-
-            consumed.Add(current);
-            current = candidates[0];
-            ringVertices.Add(current);
-        }
-
-        foreach (int v in consumed)
-            outgoing.Remove(v);
-        return true;
-    }
-
-    /// <summary>Baut aus einer bereits validierten, geschlossenen Vertexfolge (Hub/Start am Anfang UND Ende) die Halbkanten eines Rings auf.</summary>
-    private static void BuildRing(HalfEdgeMesh m, int surface, int ringId, List<int> ringVertices, List<int> ringStarts)
-    {
-        int count = ringVertices.Count - 1; // letzter Eintrag wiederholt den ersten (Ringschluss)
-        int firstHalfEdge = m._origin.Count;
-        for (int i = 0; i < count; i++)
-        {
-            int halfEdge = m._origin.Count;
-            m._origin.Add(ringVertices[i]);
-            m._next.Add(i == count - 1 ? firstHalfEdge : halfEdge + 1);
-            m._twin.Add(-1);
-            m._surface.Add(surface);
-            m._ring.Add(ringId);
-        }
-        ringStarts.Add(firstHalfEdge);
     }
 
     /// <summary>Ergebnis eines einzelnen <see cref="TryBuildFromRawRings"/>-Aufrufs, zur Akkumulation in <see cref="RawMeshDiagnostics"/>.</summary>
