@@ -329,8 +329,7 @@ public sealed partial class BuildingPartSolid
         public static int PlaneFail;
         public static int LeftoverEdgesAtEnd;
         public static int SuccessViaRings;
-        public static int NonManifoldConflicts;
-        public static int PairFlipConflicts;
+        public static int ShortPinchEdgeCollapsed;
         public static int NonManifoldEdgeMergeCandidate;
         public static int NonManifoldEdgePinch;
         public static int EdgePinchLenBucket0;
@@ -348,7 +347,7 @@ public sealed partial class BuildingPartSolid
         {
             Console.WriteLine("=== FindHolesAndOrientSurfaces Diagnostics ===");
             Console.WriteLine($"  PreCheck (grounds/walls/roofs Mindestanzahl): {PreCheck}");
-            Console.WriteLine($"  Adjacency-Konflikt (davon Non-Manifold={NonManifoldConflicts}, PairFlip={PairFlipConflicts}): {AdjacencyConflict}");
+            Console.WriteLine($"  Adjacency-Konflikt: {AdjacencyConflict}");
             Console.WriteLine($"  Propagation-Konflikt (BFS-Rückkante inkonsistent): {PropagationConflict}");
             Console.WriteLine($"  Propagation-Konflikt per Synthetic-Point-Revert aufgelöst (D7): {PropagationConflictResolved}");
             Console.WriteLine($"  SynchronizeCollinearPoints hat mind. 1x etwas geändert (Parts): {SynchronizeCollinearPointsChanged}");
@@ -357,6 +356,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Plane-Erstellung für neue Dachfläche fehlgeschlagen: {PlaneFail}");
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
             Console.WriteLine($"  Erfolgreich über Ring-Verarbeitung: {SuccessViaRings}");
+            Console.WriteLine($"  Kurze Kanten-Pinches per Punktkollaps aufgelöst (D4): {ShortPinchEdgeCollapsed}");
             Console.WriteLine($"  Non-Manifold-Klassifikation: Kante-Merge-Kandidat={NonManifoldEdgeMergeCandidate}, Kante-Pinch={NonManifoldEdgePinch}, Vertex-Pinch={NonManifoldVertexPinch}");
             Console.WriteLine($"  Kante-Pinch Längenverteilung: <5cm={EdgePinchLenBucket0}, 5-10cm={EdgePinchLenBucket1}, 10-20cm={EdgePinchLenBucket2}, 20-50cm={EdgePinchLenBucket3}, 50cm-1m={EdgePinchLenBucket4}, >1m={EdgePinchLenBucket5}");
             Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
@@ -837,6 +837,9 @@ public sealed partial class BuildingPartSolid
             {
                 SurfaceContours[s].TryRemovePoint(b);
             }
+#if DEBUG
+            Diagnostics.ShortPinchEdgeCollapsed++;
+#endif
         }
     }
 
