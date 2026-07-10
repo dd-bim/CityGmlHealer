@@ -769,11 +769,10 @@ public static class SurfaceCheck
 
 #if DEBUG
     /// <summary>
-    /// Temporäre Batch-Diagnose (Design Break „Triangulations-Endspiel", Schritt T2): vergleicht je
-    /// erfolgreich zugeordnetem Ring das Ergebnis des heutigen, produktiven Graph-Endspiels
-    /// (<c>BuildingPartSolid.FindHolesAndOrientSurfaces</c>s XOR-Toggle-Logik) mit dem, was
-    /// <see cref="TryBuildTriangulationFromContourAndRing"/> + erneutes Auslesen der Randkontur
-    /// liefern würde.
+    /// Batch-Diagnose für <see cref="TryBuildTriangulationFromContourAndRing"/> (Design Break
+    /// „Triangulations-Endspiel", seit Schritt T3 der produktive Ring-Zuordnungspfad in
+    /// <c>BuildingPartSolid.FindHolesAndOrientSurfaces</c>, mit XOR-Toggle als Fallback bei jedem
+    /// Fehlschlag hier).
     /// </summary>
     public static class EndgameRingDiagnostics
     {
@@ -782,39 +781,19 @@ public static class SurfaceCheck
         public static int CreateFail;
         public static int ConstrainFail;
         public static int ContourFail;
-        public static int UnmappedVertex;
         public static int ContourReinsertionCreatedNewVertex;
-        public static int MismatchWithContourGrowth;
-        public static int MismatchWithoutContourGrowth;
-        public static int ContourFailWithOverlap;
-        public static int ContourFailWithoutOverlap;
-        public static int ContourFailNoOverlapEmpty;
-        public static int ContourFailNoOverlapMultiComponent;
-        public static int MismatchWithOverlap;
-        public static int MismatchWithoutOverlap;
         public static int LocalDedupMergedDistinctGlobalPoints;
-        public static int MismatchWithLocalDedupMerge;
-        public static int MismatchWithoutLocalDedupMerge;
-        public static int IdenticalWithOverlap;
-        public static int Compared;
-        public static int Identical;
-        public static int Mismatch;
 
         public static void PrintSummary()
         {
-            Console.WriteLine("=== Triangulations-Endspiel Ring-Cross-Check (Design Break T2) ===");
+            Console.WriteLine("=== SurfaceCheck.TryBuildTriangulationFromContourAndRing Diagnostics (T3) ===");
             Console.WriteLine($"  Grid-Skala gesprengt: {GridScaleFail}");
             Console.WriteLine($"  Fehlschlag bei Dedup: {DedupFail}");
             Console.WriteLine($"  Fehlschlag bei Triangulation.TryCreate: {CreateFail}");
             Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped (Kontur oder Ring): {ConstrainFail}");
-            Console.WriteLine($"  Fehlschlag bei TryGetBoundaryContour: {ContourFail} (mit Ring/Kontur-Überlappung={ContourFailWithOverlap}, ohne={ContourFailWithoutOverlap})");
-            Console.WriteLine($"  davon OHNE Überlappung: Empty={ContourFailNoOverlapEmpty}, MultiComponent={ContourFailNoOverlapMultiComponent}");
-            Console.WriteLine($"  Unerwarteter neuer Snap-Rounding-Vertex (kein globaler Index): {UnmappedVertex}");
+            Console.WriteLine($"  Fehlschlag bei TryGetBoundaryContour: {ContourFail}");
             Console.WriteLine($"  Re-Quantisierung erzeugt unerwarteten neuen Vertex schon bei reiner Kontur-Wiedereinfügung: {ContourReinsertionCreatedNewVertex}");
-            Console.WriteLine($"  verglichen={Compared}, identisch={Identical} (davon mit Überlappung={IdenticalWithOverlap}), abweichend={Mismatch}");
-            Console.WriteLine($"  davon Abweichung MIT Kontur-Requantisierungs-Artefakt: {MismatchWithContourGrowth}, OHNE: {MismatchWithoutContourGrowth}");
-            Console.WriteLine($"  davon Abweichung MIT Ring/Kontur-Überlappung (Teilüberlappungs-Hypothese): {MismatchWithOverlap}, OHNE: {MismatchWithoutOverlap}");
-            Console.WriteLine($"  Lokale Dedup mergt zwei unterschiedliche globale Punkte: {LocalDedupMergedDistinctGlobalPoints} (davon Abweichung MIT diesem Merge={MismatchWithLocalDedupMerge}, OHNE={MismatchWithoutLocalDedupMerge})");
+            Console.WriteLine($"  Lokale Dedup mergt zwei unterschiedliche globale Punkte: {LocalDedupMergedDistinctGlobalPoints}");
         }
     }
 #endif
