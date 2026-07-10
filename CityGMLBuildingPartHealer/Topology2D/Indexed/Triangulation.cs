@@ -55,6 +55,26 @@ public sealed partial class Triangulation
     /// <summary>Ganzzahl-Rasterkoordinaten aller echten Vertices, indiziert 0..VertexCount-1.</summary>
     public ReadOnlySpan<Vector128<long>> Points => CollectionsMarshal.AsSpan(_points);
 
+    /// <summary>
+    /// Schnappschuss der rein kombinatorischen Struktur dieser fertig constrainten Triangulation
+    /// (Design Break „Triangulations-Endspiel", Schritt T1), siehe <see cref="TriangulationTopology"/>.
+    /// <paramref name="vertexToGlobal"/> (Länge <see cref="VertexCount"/>, lokaler Vertex-Index →
+    /// globaler 3D-Punktindex) liefert der Aufrufer, der diese Abbildung ohnehin beim Zurückschreiben
+    /// der Kontur in globale Indizes bildet (siehe <c>SurfaceCheck.MapVertexIndicesToGlobal</c>).
+    /// </summary>
+    public TriangulationTopology ExportTopology(ReadOnlySpan<int> vertexToGlobal)
+    {
+        if (vertexToGlobal.Length != VertexCount)
+            throw new ArgumentException($"vertexToGlobal length ({vertexToGlobal.Length}) must match VertexCount ({VertexCount}).", nameof(vertexToGlobal));
+
+        return new TriangulationTopology(
+            [.. _triVerts],
+            [.. _triOpp],
+            _fixedEdges.Clone(),
+            _deletedTriangles.Clone(),
+            vertexToGlobal.ToArray());
+    }
+
     private Triangulation(ReadOnlySpan<Vector128<long>> uniqueGridPoints)
     {
         int n = uniqueGridPoints.Length;

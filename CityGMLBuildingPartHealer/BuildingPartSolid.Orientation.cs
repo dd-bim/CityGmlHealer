@@ -304,6 +304,9 @@ public sealed partial class BuildingPartSolid
             SurfacePlanes.Add(plane!);
             var contour = new SurfaceContour(contourPoints, contourEdges, area);
             SurfaceContours.Add(contour);
+            // Neue Roof-Surface entsteht direkt aus Ring-Kanten, kein SurfaceCheck.TryCreatePolygonPatch
+            // durchlaufen -> kein Topology-Snapshot verfügbar (Liste bleibt parallel zu SurfaceContours).
+            SurfaceTopologies.Add(null);
         }
 
 #if DEBUG
@@ -314,11 +317,84 @@ public sealed partial class BuildingPartSolid
         }
         else
             Diagnostics.SuccessViaRings++;
+
+        CrossCheckTriangulationEndgame(participants, pointSpan);
 #endif
         return boundary.Count == 0;
     }
 
 #if DEBUG
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T1): rekonstruiert je
+    /// teilnehmender Surface mit vorhandenem <see cref="SurfaceTopologies"/>-Eintrag eine
+    /// <see cref="Topology2D.Indexed.Triangulation"/> per <see cref="Topology2D.Indexed.Triangulation.TryRehost"/>
+    /// aus dem gespeicherten Topologie-Schnappschuss und den AKTUELLEN globalen 3D-Punkten, liest
+    /// deren Randkontur erneut aus (<see cref="Topology2D.Indexed.Triangulation.TryGetBoundaryContour"/>)
+    /// und vergleicht sie mit der tatsächlichen, produktiv gepflegten <see cref="SurfaceContours"/>[s]
+    /// (die zwischen Reparatur und hier ggf. durch Sync/D2/D4/D6/D7 mutiert wurde — der Vergleich
+    /// prüft also nicht nur den Rehost-Mechanismus selbst, sondern auch, dass er mit einer seither
+    /// veränderten Kontur noch übereinstimmt). Reiner Rundtrip auf der EIGENEN Ebene der Surface,
+    /// noch OHNE Einfügen fremder Randkanten (das ist Schritt T2) — validiert die Grundlage, bevor
+    /// darauf aufgebaut wird. Rein additiv/lesend, kein Einfluss auf die produktive Heilung.
+    /// </summary>
+    public static class TriangulationEndgameDiagnostics
+    {
+        public static int Compared;
+        public static int Identical;
+        public static int Mismatch;
+        public static int RehostFail;
+        public static int ContourFail;
+        public static int NoTopology;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T1) ===");
+            Console.WriteLine($"  Kein Topology-Schnappschuss vorhanden: {NoTopology}");
+            Console.WriteLine($"  TryRehost fehlgeschlagen: {RehostFail}");
+            Console.WriteLine($"  TryGetBoundaryContour fehlgeschlagen: {ContourFail}");
+            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
+        }
+    }
+
+    private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        foreach (int s in participants)
+        {
+            var topo = SurfaceTopologies[s];
+            if (topo is null)
+            {
+                TriangulationEndgameDiagnostics.NoTopology++;
+                continue;
+            }
+
+            if (!Topology2D.Indexed.Triangulation.TryRehost(topo, SurfacePlanes[s], Precision, pointSpan,
+                    out var rehosted, out var min, out var scaleToDouble) || rehosted is null)
+            {
+                TriangulationEndgameDiagnostics.RehostFail++;
+                continue;
+            }
+
+            if (!rehosted.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
+                    out _, out var boundaryEdges, out _))
+            {
+                TriangulationEndgameDiagnostics.ContourFail++;
+                continue;
+            }
+
+            var rehostedEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
+            foreach (var edge in boundaryEdges)
+            {
+                rehostedEdges.Add(new OrientedEdge(topo.VertexToGlobal[edge.Source], topo.VertexToGlobal[edge.Target]));
+            }
+
+            TriangulationEndgameDiagnostics.Compared++;
+            if (rehostedEdges.SetEquals(SurfaceContours[s].Edges))
+                TriangulationEndgameDiagnostics.Identical++;
+            else
+                TriangulationEndgameDiagnostics.Mismatch++;
+        }
+    }
+
     /// <summary>Temporäre Batch-Diagnose zur Kategorisierung der Fehlschlagsursachen in <see cref="FindHolesAndOrientSurfaces"/>.</summary>
     public static class Diagnostics
     {

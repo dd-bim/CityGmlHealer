@@ -38,6 +38,7 @@ public static class SurfaceCheck
         ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
         out Vector256<double>[] newPoints,
         out SurfaceContour? outputBoundary,
+        out TriangulationTopology? topology,
         out SurfaceError surfaceErrors)
     {
         surfaceErrors = SurfaceError.None;
@@ -57,7 +58,7 @@ public static class SurfaceCheck
 
         if (TryFastPath(precision, surfacePlane, allPoints3d, min, scaleToInteger, scaleToDouble,
                 deduplicationTolerance, inputPoints, inputBoundaryEdges, doUnion: false,
-                out newPoints, out outputBoundary))
+                out newPoints, out outputBoundary, out topology))
         {
             surfaceErrors = SurfaceError.None;
             return true;
@@ -67,6 +68,7 @@ public static class SurfaceCheck
     Failure:
         newPoints = [];
         outputBoundary = null;
+        topology = null;
         return false;
     }
 
@@ -98,10 +100,12 @@ public static class SurfaceCheck
         ReadOnlySpan<OrientedEdge> inputBoundaryEdges,
         bool doUnion,
         out Vector256<double>[] newPoints,
-        out SurfaceContour? outputBoundary)
+        out SurfaceContour? outputBoundary,
+        out TriangulationTopology? topology)
     {
         newPoints = [];
         outputBoundary = null;
+        topology = null;
 #if DEBUG
         var diagnostics = doUnion ? FastPathDiagnostics.Union : FastPathDiagnostics.Patch;
 #endif
@@ -145,9 +149,32 @@ public static class SurfaceCheck
         }
 
         MapVertexIndicesToGlobal(precision, surfacePlane, allPoints3d, triangulation.Points, min, scaleToDouble,
-            usedVertices, boundaryEdges, out newPoints, out var contourPointIndices, out var contourEdges);
+            usedVertices, boundaryEdges, out newPoints, out var contourPointIndices, out var contourEdges,
+            out var vertexToGlobal);
 
         outputBoundary = new SurfaceContour(contourPointIndices, contourEdges, area);
+
+        // Ganz seltener Randfall: ein Triangulation-Vertex, der von keiner boundary-klassifizierten
+        // Kante berührt wird (z. B. ein durch die Winding-Number-Klassifizierung komplett verworfener
+        // Eingabepunkt), hat keine globale Zuordnung (-1). ExportTopology braucht eine VOLLSTÄNDIGE
+        // Abbildung (jedes Dreieck kann jeden Vertex referenzieren) — in diesem Fall bleibt topology
+        // bewusst null statt eine unvollständige Map zu exportieren (rein additiv/diagnostisch, kein
+        // Einfluss auf outputBoundary).
+        bool complete = true;
+        foreach (int v in vertexToGlobal)
+        {
+            if (v < 0) { complete = false; break; }
+        }
+        if (complete)
+        {
+            topology = triangulation.ExportTopology(vertexToGlobal);
+        }
+#if DEBUG
+        else
+        {
+            TopologyExportDiagnostics.IncompleteVertexMap++;
+        }
+#endif
 #if DEBUG
         diagnostics.Success++;
 #endif
@@ -155,6 +182,22 @@ public static class SurfaceCheck
     }
 
 #if DEBUG
+    /// <summary>
+    /// Temporäre Batch-Diagnose (Design Break „Triangulations-Endspiel", Schritt T1): wie oft
+    /// <see cref="TryFastPath"/> aus dem Patch-Fall KEIN <see cref="TriangulationTopology"/> exportiert,
+    /// weil die Vertex→global-Abbildung unvollständig war.
+    /// </summary>
+    public static class TopologyExportDiagnostics
+    {
+        public static int IncompleteVertexMap;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== SurfaceCheck TriangulationTopology Export Diagnostics ===");
+            Console.WriteLine($"  Unvollständige Vertex-Map (kein Topology-Export): {IncompleteVertexMap}");
+        }
+    }
+
     /// <summary>
     /// Temporäre Batch-Diagnose: an welchem Schritt TryFastPath scheitert — getrennt für den
     /// Patch-Fall (<see cref="TryCreatePolygonPatch"/>) und den Union-Fall
@@ -208,9 +251,13 @@ public static class SurfaceCheck
         ReadOnlySpan<OrientedEdge> boundaryEdges,
         out Vector256<double>[] newPoints,
         out BitSet contourPointIndices,
-        out HashSet<OrientedEdge> contourEdges)
+        out HashSet<OrientedEdge> contourEdges,
+        out int[] vertexToGlobal)
     {
         var vertexMap = new int[gridPoints.Length];
+        // -1 = kein globaler Punkt zugeordnet (nur für Vertices außerhalb usedVertices möglich, siehe
+        // unten — für ExportTopology/TryRehost relevant, für die produktive Kontur irrelevant).
+        Array.Fill(vertexMap, -1);
         var newPointsList = new List<Vector256<double>>();
         contourPointIndices = new BitSet();
         var claimed = new BitSet(allPoints3d.Length);
@@ -255,6 +302,7 @@ public static class SurfaceCheck
         }
 
         newPoints = [.. newPointsList];
+        vertexToGlobal = vertexMap;
     }
 
     /// <summary>
@@ -311,7 +359,7 @@ public static class SurfaceCheck
         // gemischten Winding-Number-Vorzeichen); scheitert der Aufbau, unterbleibt der Merge.
         if (TryFastPath(precision, surfacePlane, inputPoints3d, min, scaleToInteger, scaleToDouble,
                 deduplicationTolerance, points2d, edges, doUnion: true,
-                out newPoints, out outputBoundary))
+                out newPoints, out outputBoundary, out _))
         {
             return true;
         }

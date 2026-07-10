@@ -55,6 +55,15 @@ public sealed partial class BuildingPartSolid
     internal readonly List<IPlane> SurfacePlanes;
     internal readonly List<SurfaceContour> SurfaceContours;
     internal readonly List<int[]> SurfaceTriangleIndices;
+
+    /// <summary>
+    /// Design Break „Triangulations-Endspiel", Schritt T1: rein kombinatorischer Schnappschuss der
+    /// Triangulation je Surface (parallel zu <see cref="SurfaceContours"/>, <c>null</c> wenn keiner
+    /// verfügbar ist — z. B. für neu in <c>FindHolesAndOrientSurfaces</c> angelegte Roof-Surfaces,
+    /// die keinen eigenen <see cref="Topology2D.SurfaceCheck.TryCreatePolygonPatch"/>-Aufruf
+    /// durchlaufen). Rein additiv, aktuell ohne produktiven Leser.
+    /// </summary>
+    internal readonly List<Topology2D.Indexed.TriangulationTopology?> SurfaceTopologies;
     internal readonly BitSet TriangleMeshSurfaces;
 
     internal List<BitSet> PointSurfaces;
@@ -102,6 +111,7 @@ public sealed partial class BuildingPartSolid
 
         SurfaceContours = new List<SurfaceContour>(surfaceCapacity);
         SurfaceTriangleIndices = new List<int[]>(surfaceCapacity);
+        SurfaceTopologies = new List<Topology2D.Indexed.TriangulationTopology?>(surfaceCapacity);
         TriangleMeshSurfaces = new BitSet();
 
         PointSurfaces = [];

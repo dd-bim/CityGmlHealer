@@ -261,7 +261,7 @@ public static class SurfaceBuilder
             if (!SurfaceCheck.TryCreatePolygonPatch(surface.GmlId, buildingPartSolid.Precision, plane,
                 CollectionsMarshal.AsSpan(buildingPartSolid.Points), min, max, points2d,
                 validEdgesSpan, // Übergabe direkt als Span
-                out var newPoints3d, out var surfaceContour, out surfaceErrors) || surfaceContour is null)
+                out var newPoints3d, out var surfaceContour, out var topology, out surfaceErrors) || surfaceContour is null)
             {
                 goto Failed;
             }
@@ -277,6 +277,7 @@ public static class SurfaceBuilder
             buildingPartSolid.SurfaceCorrections.Add(surface.SurfaceCorrections);
             buildingPartSolid.SurfacePlanes.Add(plane);
             buildingPartSolid.SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
+            buildingPartSolid.SurfaceTopologies.Add(topology);
         }
         finally
         {
