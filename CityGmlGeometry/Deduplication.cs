@@ -385,4 +385,174 @@ public static class Deduplication
 
         return true;
     }
+
+    /// <summary>
+    /// 2D-Gegenstück zu <see cref="Deduplicate3d"/>, identische Strategie (transitives
+    /// Union-Find-Welding, Cluster-SCHWERPUNKT — keine „erster Punkt gewinnt"-Logik —, Rundung
+    /// aufs Gitter, Zusammenlegen gleich gerundeter Cluster). Für den Design-Break M3
+    /// (<c>SurfaceBuilder.TryProjectRawPointsOntoOwnPlane</c>): dedupliziert die 2D-Projektion der
+    /// Rohpunkte einer Surface auf ihre (noch vorläufige) Ebene, bevor aus den reduzierten
+    /// Repräsentanten die Ebene neu gefittet wird — verhindert, dass mehrfach digitalisierte
+    /// (fast identische) Rohpunkte den ersten, groben Ebenen-Fit durch ihr doppeltes Gewicht
+    /// verzerren.
+    /// </summary>
+    public static bool Deduplicate2d(
+         ReadOnlySpan<Vector128<double>> inputPoints,
+         int decimals,
+         double pointTolerance,
+         out Vector128<double> min,
+         out Vector128<double>[] uniquePoints,
+         out int[] mappingArray
+     )
+    {
+        min = Vector128<double>.Zero;
+        uniquePoints = [];
+        mappingArray = [];
+
+        if (inputPoints.IsEmpty) return false;
+        if (decimals < 0) return false;
+        if (!double.IsFinite(pointTolerance) || pointTolerance <= 0.0) return false;
+
+        int n = inputPoints.Length;
+
+        min = Vector128.Create(double.MaxValue, double.MaxValue);
+        var max = Vector128.Create(double.MinValue, double.MinValue);
+        for (int i = 0; i < n; i++)
+        {
+            min = Vector128.Min(min, inputPoints[i]);
+            max = Vector128.Max(max, inputPoints[i]);
+        }
+
+        var range = max - min;
+        double maxDelta = Math.Max(range[0], range[1]);
+        if (maxDelta == 0) maxDelta = 1.0;
+
+        double scaleValue = double.Exp10(decimals);
+        if (maxDelta * scaleValue > long.MaxValue)
+        {
+            return false;
+        }
+        var scale = Vector128.Create(scaleValue, scaleValue);
+        double invScaleValue = 1.0 / scaleValue;
+        var invScale = Vector128.Create(invScaleValue, invScaleValue);
+
+        double voxelScaleValue = 1.0 / pointTolerance;
+        if (voxelScaleValue > scaleValue)
+        {
+            return false;
+        }
+
+        // 2D-Voxelgrid (Zellgröße = pointTolerance); Schlüssel als (x,y)-Tupel statt eigenem
+        // Struct-Typ, da hier keine weitere Wiederverwendung außerhalb dieser Methode nötig ist.
+        var voxelGrid = new Dictionary<(long X, long Y), List<int>>(n);
+        var voxelKeys = new (long X, long Y)[n];
+        var voxelScale = Vector128.Create(voxelScaleValue, voxelScaleValue);
+
+        for (int i = 0; i < n; i++)
+        {
+            Vector128<double> p = inputPoints[i] - min;
+            var pr = Vector128.Floor(p * voxelScale);
+            long vx = (long)pr.GetElement(0);
+            long vy = (long)pr.GetElement(1);
+            var key = (vx, vy);
+            voxelKeys[i] = key;
+
+            ref List<int>? listRef = ref CollectionsMarshal.GetValueRefOrAddDefault(voxelGrid, key, out bool exists);
+            if (!exists) listRef = new List<int>(4);
+            listRef!.Add(i);
+        }
+
+        var uf = new UnionFind(n);
+        double toleranceSq = pointTolerance * pointTolerance;
+
+        // Halbe 2D-Nachbarschaft (Center + 4 "positive" Richtungen) deckt jedes ungeordnete
+        // Voxel-Paar genau einmal ab — 2D-Analogon zu den 14 Richtungen in Deduplicate3d.
+        ReadOnlySpan<(int dx, int dy)> neighborOffsets = [
+            (0, 0), (1, 0), (0, 1), (1, 1), (1, -1)
+        ];
+
+        for (int i = 0; i < n; i++)
+        {
+            Vector128<double> p = inputPoints[i];
+            var (vx, vy) = voxelKeys[i];
+
+            for (int nIdx = 0; nIdx < neighborOffsets.Length; nIdx++)
+            {
+                var (dx, dy) = neighborOffsets[nIdx];
+                bool isCenter = nIdx == 0;
+
+                if (!voxelGrid.TryGetValue((vx + dx, vy + dy), out var voxelPoints))
+                {
+                    continue;
+                }
+
+                Span<int> pointsSpan = CollectionsMarshal.AsSpan(voxelPoints);
+                for (int j = 0; j < pointsSpan.Length; j++)
+                {
+                    int idx = pointsSpan[j];
+                    if (isCenter && idx <= i) continue;
+
+                    Vector128<double> diff = p - inputPoints[idx];
+                    double distSq = Vector128.Dot(diff, diff);
+                    if (distSq <= toleranceSq) uf.Union(i, idx);
+                }
+            }
+        }
+
+        // Cluster akkumulieren (Summe + Anzahl je Union-Find-Root)
+        var clusters = new Dictionary<int, (Vector128<double> Sum, int Count)>(n >> 1);
+        for (int i = 0; i < n; i++)
+        {
+            int root = uf.Find(i);
+            clusters.TryGetValue(root, out var acc);
+            acc.Sum += inputPoints[i] - min;
+            acc.Count++;
+            clusters[root] = acc;
+        }
+
+        var integerPointLookup = new Dictionary<(long X, long Y), int>(clusters.Count);
+        uniquePoints = new Vector128<double>[clusters.Count];
+        int uniquePointCount = 0;
+
+        var rootToUniqueIdMap = new int[n];
+        Array.Fill(rootToUniqueIdMap, -1);
+
+        foreach (var kv in clusters)
+        {
+            int root = kv.Key;
+            var (sum, count) = kv.Value;
+
+            double invCount = 1.0 / count;
+            Vector128<double> avg = sum * (invCount * scale);
+            Vector128<double> rounded = Vector128.Round(avg);
+
+            long x = (long)rounded.GetElement(0);
+            long y = (long)rounded.GetElement(1);
+            var key = (x, y);
+
+            ref int uniqueIdRef = ref CollectionsMarshal.GetValueRefOrAddDefault(integerPointLookup, key, out bool exists);
+            if (!exists)
+            {
+                uniqueIdRef = uniquePointCount;
+                uniquePoints[uniquePointCount] = (Vector128.Create((double)x, y) * invScale) + min;
+                uniquePointCount++;
+            }
+
+            rootToUniqueIdMap[root] = uniqueIdRef;
+        }
+
+        mappingArray = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int root = uf.Find(i);
+            mappingArray[i] = rootToUniqueIdMap[root];
+        }
+
+        if (uniquePointCount != uniquePoints.Length)
+        {
+            Array.Resize(ref uniquePoints, uniquePointCount);
+        }
+
+        return true;
+    }
 }

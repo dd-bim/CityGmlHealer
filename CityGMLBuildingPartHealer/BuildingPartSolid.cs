@@ -156,6 +156,32 @@ public sealed partial class BuildingPartSolid
             }
 
             // ----------------------------------------------------------------
+            // Phase 1.5 (Design-Break M3): jede Surface auf ihre eigene, vorläufige Ebene
+            //          projizieren, BEVOR die erste globale Deduplizierung läuft. Ein Punkt
+            //          gehört zu einer Surface, weil er deren Ebene definiert — er sollte also
+            //          (bis auf Digitalisierungsrauschen) IN dieser Ebene liegen. Wird dieses
+            //          Abweichen jetzt an der Quelle korrigiert statt erst spät und inkonsistent
+            //          behandelt (surface-lokaler 2D-Dedup in Triangulation.DeduplicateAndSortFirstFace,
+            //          "erster gewinnt"), verschwindet die Off-Plane-Komponente, die zwei eigentlich
+            //          identische Rohpunkte zuvor über die globale Toleranzgrenze trieb — die
+            //          nachfolgende globale 3D-Dedup kann sie dann zuverlässig vereinigen.
+            //          Rein additiv/opportunistisch: schlägt die (grobe) Ebenen-Anpassung einer
+            //          Surface fehl, bleiben ihre Rohpunkte unangetastet, bestehendes Verhalten
+            //          greift unverändert (Sicherheitsnetz, kein Korrektheitsrisiko).
+            // ----------------------------------------------------------------
+            var rawPointsSpan = CollectionsMarshal.AsSpan(allRawPoints);
+            for (int si = 0; si < surfaces.Length; si++)
+            {
+                int start = surfacePointOffsets[si];
+                int end = si + 1 < surfaces.Length ? surfacePointOffsets[si + 1] : rawPointsSpan.Length;
+                if (end <= start)
+                    continue;
+
+                SurfaceBuilder.TryProjectRawPointsOntoOwnPlane(
+                    precision, surfaces[si].SurfaceType, rawPointsSpan[start..end]);
+            }
+
+            // ----------------------------------------------------------------
             // Phase 2: Globale Deduplizierung aller Rohpunkte.
             //          globalMin wird als Anchor verwendet – alle Points werden
             //          relativ dazu gespeichert, was spätere Berechnungen

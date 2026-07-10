@@ -295,6 +295,89 @@ public static class SurfaceBuilder
     #region Helpers
 
     /// <summary>
+    /// Design-Break M3: projiziert alle Rohpunkte einer Surface (VOR der ersten globalen 3D-
+    /// Deduplizierung, siehe <see cref="BuildingPartSolid.TryHeal"/>) IN PLACE auf eine aus ihnen
+    /// selbst gewonnene Ebene. Rohpunkte sind an dieser Stelle noch nicht dedupliziert — ein naiver
+    /// Ebenen-Fit direkt aus ihnen würde durch mehrfach digitalisierte (fast identische) Punkte
+    /// verzerrt (jeder Duplikat-Punkt zählt im Least-Squares-Fit mit vollem Gewicht). Deshalb
+    /// zweistufig: (1) grobe Ebene aus ALLEN Rohpunkten fitten, (2) deren 2D-Projektion lokal
+    /// deduplizieren (<see cref="Deduplication.Deduplicate2d"/> — dieselbe Mittelungs-Strategie wie
+    /// die globale 3D-Dedup, keine „erster gewinnt"-Logik), (3) aus den gemittelten 3D-Repräsentanten
+    /// je Cluster eine verfeinerte Ebene NEU fitten, (4) mit dieser ALLE ursprünglichen Rohpunkte
+    /// projizieren. Beide Ebenen werden danach verworfen — die maßgebliche, finale Ebene fittet
+    /// weiterhin <see cref="TryCollectRawSurface"/> unverändert, jetzt nur auf besser vorbereiteten
+    /// globalen Punkten (nach der anschließenden globalen Deduplizierung).
+    /// Numerisch stabilisiert durch einen lokalen Referenzpunkt (erster Rohpunkt), der vor der
+    /// Ebenen-Mathematik abgezogen und danach wieder addiert wird — Rohpunkte liegen an dieser
+    /// Stelle noch in absoluten, UTM-artigen Koordinaten.
+    /// Liefert <c>false</c> ohne jede Änderung, wenn nicht einmal die grobe Ebene gefittet werden
+    /// kann (zu wenige/entartete Punkte) — Sicherheitsnetz: die Surface bleibt unangetastet und
+    /// durchläuft die bestehende Fehlerbehandlung unverändert.
+    /// </summary>
+    internal static bool TryProjectRawPointsOntoOwnPlane(
+        in Precision precision,
+        SurfaceType surfaceType,
+        Span<Vector256<double>> rawPoints)
+    {
+        if (rawPoints.Length < 3)
+            return false;
+
+        var reference = rawPoints[0];
+        var local = new Vector256<double>[rawPoints.Length];
+        for (int i = 0; i < local.Length; i++)
+            local[i] = rawPoints[i] - reference;
+
+        var planeKind = GetPlaneKind(surfaceType);
+        var allIndices = new BitSet(local.Length);
+        for (int i = 0; i < local.Length; i++)
+            allIndices.Set(i);
+
+        if (!IPlane.TryCreate(planeKind, precision, local, allIndices, out var roughPlane) || roughPlane is null)
+            return false;
+
+        var points2d = new Vector128<double>[local.Length];
+        for (int i = 0; i < local.Length; i++)
+            points2d[i] = roughPlane.ProjectToLocal(local[i]);
+
+        var refinedPlane = roughPlane;
+        if (Deduplication.Deduplicate2d(points2d, precision.Decimals, precision.PointThreshold,
+                out _, out var uniquePoints2d, out var mapping2d)
+            && uniquePoints2d.Length >= 3)
+        {
+            // Repräsentanten: Mittelwert der ORIGINALEN (referenz-relativen) 3D-Rohkoordinaten je
+            // Cluster (nicht die 2D-projizierten) — jeder physische Punkt zählt genau einmal.
+            var clusterSum = new Vector256<double>[uniquePoints2d.Length];
+            var clusterCount = new int[uniquePoints2d.Length];
+            for (int i = 0; i < local.Length; i++)
+            {
+                int c = mapping2d[i];
+                clusterSum[c] += local[i];
+                clusterCount[c]++;
+            }
+            var representatives = new Vector256<double>[uniquePoints2d.Length];
+            for (int c = 0; c < representatives.Length; c++)
+                representatives[c] = clusterSum[c] * (1.0 / clusterCount[c]);
+
+            var repIndices = new BitSet(representatives.Length);
+            for (int i = 0; i < representatives.Length; i++)
+                repIndices.Set(i);
+
+            if (IPlane.TryCreate(planeKind, precision, representatives, repIndices, out var refitPlane)
+                && refitPlane is not null)
+            {
+                refinedPlane = refitPlane;
+            }
+        }
+
+        for (int i = 0; i < rawPoints.Length; i++)
+        {
+            rawPoints[i] = refinedPlane.ProjectToGlobal(refinedPlane.ProjectToLocal(local[i])) + reference;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Fittet die Best-Fit-Ebene für eine Surface anhand ihrer globalen, deduplizierten
     /// Punktindizes (<paramref name="candidateIndices"/>). Benötigt mindestens 3 Kandidatenpunkte.
     /// </summary>
@@ -330,7 +413,7 @@ public static class SurfaceBuilder
     /// allgemeine Ebene (freie Normale) — jeweils die Ebenenart, die für die typische
     /// Ausrichtung dieses Surface-Typs am robustesten fittet.
     /// </summary>
-    private static PlaneKind GetPlaneKind(SurfaceType surfaceType)
+    internal static PlaneKind GetPlaneKind(SurfaceType surfaceType)
         => surfaceType switch
         {
             SurfaceType.Ground => PlaneKind.Horizontal,
