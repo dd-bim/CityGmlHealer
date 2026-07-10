@@ -869,14 +869,39 @@ public sealed partial class BuildingPartSolid
                 continue;
             }
 
-            var ti = componentPlane.NormalDot(mergedPlane) < 0 ? componentContour.InvertedOrientation() : componentContour;
-            var tj = SurfacePlanes[candidateIndex].NormalDot(mergedPlane) < 0
+            // Nutzer-Hinweis: die frisch gefittete Komponenten-Ebene (IPlane.TryCreate, unabhängig von
+            // jeder bestehenden Konvention) hat keine verlässliche Normalenrichtung -- anders als bei
+            // MergeSurfaces (wo BEIDE beteiligten Surfaces bereits vorher geheilt/etabliert orientiert
+            // sind) ist der Normalen-Vergleich hier nur EIN Kandidat, nicht zwingend der richtige. Bei
+            // Fehlschlag wird deshalb zusätzlich die jeweils andere Orientierung der Komponenten-Kontur
+            // (ti bzw. deren Invertierte) probiert, bevor die Komponente als nicht mergebar gilt --
+            // tj (die bestehende, bereits geheilte Fläche) bleibt dabei unverändert wie von
+            // MergeSurfaces bestimmt.
+            var tjBase = SurfacePlanes[candidateIndex].NormalDot(mergedPlane) < 0
                 ? SurfaceContours[candidateIndex].InvertedOrientation()
                 : SurfaceContours[candidateIndex];
+            var tiPrimary = componentPlane.NormalDot(mergedPlane) < 0 ? componentContour.InvertedOrientation() : componentContour;
 
-            var merged = ti.Merge(Precision, pointSpan, tj);
-            if (!Topology2D.SurfaceCheck.TryMergePolygonEdges("T5cCrossCheck", Precision, mergedPlane, pointSpan, merged,
-                    out var newPoints, out var output) || output is null)
+            SurfaceContour? output = null;
+            Vector256<double>[] newPoints = [];
+            bool merged = false;
+            foreach (var ti in new[] { tiPrimary, tiPrimary.InvertedOrientation() })
+            {
+                var mergedCandidate = ti.Merge(Precision, pointSpan, tjBase);
+                if (Topology2D.SurfaceCheck.TryMergePolygonEdges("T5cCrossCheck", Precision, mergedPlane, pointSpan, mergedCandidate,
+                        out newPoints, out output) && output is not null)
+                {
+                    merged = true;
+#if DEBUG
+                    if (ti == tiPrimary)
+                        T5cEndgameDiagnostics.MergeSucceededPrimaryOrientation++;
+                    else
+                        T5cEndgameDiagnostics.MergeSucceededFlippedOrientation++;
+#endif
+                    break;
+                }
+            }
+            if (!merged || output is null)
             {
                 continue;
             }
@@ -916,6 +941,8 @@ public sealed partial class BuildingPartSolid
         public static int PlaneFitFail;
         public static int PatchFail;
         public static int MergedIntoExisting;
+        public static int MergeSucceededPrimaryOrientation;
+        public static int MergeSucceededFlippedOrientation;
         public static int StandaloneNewSurface;
         public static int WouldHaveBeenHoleButStandalone;
 
@@ -924,8 +951,8 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T5c, Komponente->neue Flaeche->Merge) ===");
             Console.WriteLine($"  Komponenten gesamt={ComponentsTotal}");
             Console.WriteLine($"  Ebenen-Fit fehlgeschlagen={PlaneFitFail}, Patch fehlgeschlagen={PatchFail}");
-            Console.WriteLine($"  In bestehende Flaeche gemergt={MergedIntoExisting}, eigenstaendige neue Flaeche={StandaloneNewSurface}");
-            Console.WriteLine($"  Waere heute Loch in bestehender Flaeche, bleibt hier aber eigenstaendig: {WouldHaveBeenHoleButStandalone}");
+            Console.WriteLine($"  In bestehende Flaeche gemergt={MergedIntoExisting} (primaere Orientierung={MergeSucceededPrimaryOrientation}, geflippte Orientierung={MergeSucceededFlippedOrientation}), eigenstaendige neue Flaeche={StandaloneNewSurface}");
+            Console.WriteLine($"  Waere heute Loch in bestehender Flaeche, bleibt hier aber eigenstaendig: {WouldHaveBeenHoleButStandalone} (davon <=3 Punkte/vermutlich degeneriert={_holeCase3Points}, >=4 Punkte={_holeCase4PlusPoints})");
         }
     }
 
@@ -977,7 +1004,10 @@ public sealed partial class BuildingPartSolid
                 || componentPlane is null || componentContour is null)
             {
                 if (componentBecameHoleInSurface[i] >= 0)
+                {
                     T5cEndgameDiagnostics.WouldHaveBeenHoleButStandalone++;
+                    RecordHoleCaseComponentSize(componentEdgeGroups[i]);
+                }
                 continue;
             }
 
@@ -990,10 +1020,30 @@ public sealed partial class BuildingPartSolid
             {
                 T5cEndgameDiagnostics.StandaloneNewSurface++;
                 if (componentBecameHoleInSurface[i] >= 0)
+                {
                     T5cEndgameDiagnostics.WouldHaveBeenHoleButStandalone++;
+                    RecordHoleCaseComponentSize(componentEdgeGroups[i]);
+                }
             }
         }
     }
+
+    /// <summary>Temporärer Root-Cause-Zähler: Punktanzahl je <see cref="T5cEndgameDiagnostics.WouldHaveBeenHoleButStandalone"/>-Komponente (Verdacht: degenerierte 3-Punkt-Artefakte statt echter Öffnungen).</summary>
+    private static int _holeCase3Points, _holeCase4PlusPoints;
+    private static void RecordHoleCaseComponentSize(List<OrientedEdge> componentEdges)
+    {
+        var points = new BitSet();
+        foreach (var edge in componentEdges)
+        {
+            points.Add(edge.Source);
+            points.Add(edge.Target);
+        }
+        if (points.Count <= 3)
+            System.Threading.Interlocked.Increment(ref _holeCase3Points);
+        else
+            System.Threading.Interlocked.Increment(ref _holeCase4PlusPoints);
+    }
+
 #endif
 
 #if DEBUG
