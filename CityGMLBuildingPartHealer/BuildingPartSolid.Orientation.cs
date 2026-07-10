@@ -366,6 +366,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Lange Kanten-Pinches per Ebenenschnitt aufgelöst (D6): {LongPinchResolved}");
         }
     }
+#endif
 
     /// <summary>
     /// Baut die Owner-Map „welche Kante (ungerichtetes Punktpaar) gehört zu welchen Surfaces" aus
@@ -395,6 +396,72 @@ public sealed partial class BuildingPartSolid
             }
         }
         return edgeOwners;
+    }
+
+#if DEBUG
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Vollständige Halbkantenumstellung", Schritt N1): führt
+    /// dieselbe Mutation PARALLEL auf einem frisch aus der aktuellen <see cref="SurfaceContour"/>
+    /// gebauten Ein-Surface-<see cref="HalfEdgeMesh"/> aus (über <see cref="BeginCrossCheck"/>, VOR
+    /// der produktiven Mutation) und vergleicht danach (<see cref="EndCrossCheck"/>) das Mesh-Ergebnis
+    /// mit dem tatsächlichen, von D2/D4/D6 produzierten <see cref="SurfaceContour.Edges"/>. Rein
+    /// additiv/lesend, kein Einfluss auf die produktive Heilung.
+    /// </summary>
+    public static class HalfEdgeMeshMutationDiagnostics
+    {
+        public static int BuildFailed;
+        private static readonly Dictionary<string, (int Compared, int Identical, int Mismatch)> _byKind = [];
+
+        public static void Record(string kind, bool matched)
+        {
+            _byKind.TryGetValue(kind, out var entry);
+            entry.Compared++;
+            if (matched) entry.Identical++;
+            else entry.Mismatch++;
+            _byKind[kind] = entry;
+        }
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== HalfEdgeMesh Mutationsprimitive Cross-Check (Design Break N1) ===");
+            Console.WriteLine($"  Mesh-Aufbau gescheitert: {BuildFailed}");
+            foreach (var (kind, (compared, identical, mismatch)) in _byKind)
+                Console.WriteLine($"  {kind}: verglichen={compared}, identisch={identical}, abweichend={mismatch}");
+        }
+    }
+
+    /// <summary>Baut ein Ein-Surface-<see cref="HalfEdgeMesh"/> aus dem AKTUELLEN (Vor-Mutations-)Zustand von <paramref name="surfaceIndex"/> und wendet <paramref name="mutate"/> darauf an.</summary>
+    private HalfEdgeMesh? BeginCrossCheck(int surfaceIndex, Action<HalfEdgeMesh> mutate)
+    {
+        var participants = new BitSet();
+        participants.Add(surfaceIndex);
+        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        {
+            HalfEdgeMeshMutationDiagnostics.BuildFailed++;
+            return null;
+        }
+        mutate(mesh);
+        return mesh;
+    }
+
+    /// <summary>Vergleicht das mutierte Mesh (aus <see cref="BeginCrossCheck"/>) mit dem inzwischen produktiv mutierten <see cref="SurfaceContour.Edges"/> derselben Surface.</summary>
+    private void EndCrossCheck(string kind, HalfEdgeMesh? mesh, int surfaceIndex)
+    {
+        if (mesh is null)
+            return;
+
+        var meshEdges = new HashSet<OrientedEdge>();
+        if (mesh.TryGetSurfaceRings(surfaceIndex, out var globalIndices, out var ringOffsets))
+        {
+            for (int r = 0; r < ringOffsets.Count - 1; r++)
+            {
+                int start = ringOffsets[r];
+                int end = ringOffsets[r + 1];
+                for (int i = start; i < end; i++)
+                    meshEdges.Add(new OrientedEdge(globalIndices[i], globalIndices[i + 1 == end ? start : i + 1]));
+            }
+        }
+        HalfEdgeMeshMutationDiagnostics.Record(kind, meshEdges.SetEquals(SurfaceContours[surfaceIndex].Edges));
     }
 
     /// <summary>
@@ -749,12 +816,20 @@ public sealed partial class BuildingPartSolid
             if (syntheticEndpoint < 0)
                 continue;
 
+#if DEBUG
+            int crossCheckSurfaceD2 = owners[minorityIndex];
+            int crossCheckPointD2 = syntheticEndpoint;
+            var crossCheckMeshD2 = BeginCrossCheck(crossCheckSurfaceD2, m => m.TryRemoveVertex(crossCheckSurfaceD2, crossCheckPointD2));
+#endif
             if (minorityContour.TryRevertSyntheticPoint(syntheticEndpoint))
             {
 #if DEBUG
                 Diagnostics.RedundantSyntheticEdgeResolved++;
 #endif
             }
+#if DEBUG
+            EndCrossCheck("D2-RemoveVertex", crossCheckMeshD2, crossCheckSurfaceD2);
+#endif
         }
     }
 
@@ -821,7 +896,14 @@ public sealed partial class BuildingPartSolid
 
             foreach (int s in owners)
             {
+#if DEBUG
+                int crossCheckSurfaceD4 = s;
+                var crossCheckMeshD4 = BeginCrossCheck(crossCheckSurfaceD4, m => m.TryRemoveVertex(crossCheckSurfaceD4, b));
+#endif
                 SurfaceContours[s].TryRemovePoint(b);
+#if DEBUG
+                EndCrossCheck("D4-RemoveVertex", crossCheckMeshD4, crossCheckSurfaceD4);
+#endif
             }
 #if DEBUG
             Diagnostics.ShortPinchEdgeCollapsed++;
@@ -936,10 +1018,22 @@ public sealed partial class BuildingPartSolid
             Points.Add(p);
             PointSurfaces.Add(new BitSet());
 
+#if DEBUG
+            var crossCheckMeshD6a = BeginCrossCheck(wallOwner, m => m.TrySplitEdgeAt(wallOwner, a, b, newIndex));
+#endif
             SurfaceContours[wallOwner].TrySplitEdgeAt(a, b, newIndex);
+#if DEBUG
+            EndCrossCheck("D6-SplitEdge", crossCheckMeshD6a, wallOwner);
+            var crossCheckMeshD6b = BeginCrossCheck(aSideOwner, m => m.TryRenameVertex(aSideOwner, b, newIndex));
+#endif
             SurfaceContours[aSideOwner].TryRenamePoint(b, newIndex);
+#if DEBUG
+            EndCrossCheck("D6-RenameVertex", crossCheckMeshD6b, aSideOwner);
+            var crossCheckMeshD6c = BeginCrossCheck(bSideOwner, m => m.TryRenameVertex(bSideOwner, a, newIndex));
+#endif
             SurfaceContours[bSideOwner].TryRenamePoint(a, newIndex);
 #if DEBUG
+            EndCrossCheck("D6-RenameVertex", crossCheckMeshD6c, bSideOwner);
             Diagnostics.LongPinchResolved++;
 #endif
         }

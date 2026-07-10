@@ -94,6 +94,118 @@ public sealed class HalfEdgeMesh
         return true;
     }
 
+    /// <summary>
+    /// Alle Halbkanten einer Surface (über alle ihre Ringe hinweg) — Grundlage der
+    /// Mutationsprimitive unten (Design Break „Vollständige Halbkantenumstellung", Schritt N1).
+    /// </summary>
+    private IEnumerable<int> HalfEdgesOfSurface(int surface)
+    {
+        int ringCount = RingCount(surface);
+        for (int r = 0; r < ringCount; r++)
+        {
+            int start = RingStart(surface, r);
+            int he = start;
+            do
+            {
+                yield return he;
+                he = _next[he];
+            } while (he != start);
+        }
+    }
+
+    /// <summary>
+    /// Entfernt <paramref name="vertex"/> aus der Kontur von <paramref name="surface"/> (Grad-2-
+    /// Vorbedingung: genau eine ein- und eine ausgehende Halbkante innerhalb DIESER Surface — sonst
+    /// <c>false</c>, unangetastet), verschmilzt seine beiden anliegenden Halbkanten zu einer.
+    /// Spiegelt <see cref="SurfaceContour.TryRemovePoint"/>/<c>TryRemovePointCore</c>, hier auf der
+    /// Array-Struktur statt einem <c>HashSet&lt;OrientedEdge&gt;</c>. Rein per-Surface (keine
+    /// Cross-Surface-Twin-Pflege — siehe Design-Break-Plan „Nicht in diesem Schritt"): die
+    /// „gelöschte" Halbkante bleibt als toter, unreferenzierter Array-Eintrag bestehen (kein
+    /// Index-Verschieben, das alle anderen gespeicherten Halbkanten-Indizes im Mesh entwerten würde).
+    /// </summary>
+    public bool TryRemoveVertex(int surface, int vertex)
+    {
+        int incomingHe = -1, outgoingHe = -1;
+        foreach (int he in HalfEdgesOfSurface(surface))
+        {
+            if (_origin[he] == vertex)
+            {
+                if (outgoingHe >= 0) return false;
+                outgoingHe = he;
+            }
+            if (_origin[_next[he]] == vertex)
+            {
+                if (incomingHe >= 0) return false;
+                incomingHe = he;
+            }
+        }
+        if (incomingHe < 0 || outgoingHe < 0 || incomingHe == outgoingHe)
+            return false;
+
+        int outgoingRingIndex = _surfaceRingOffset[surface] + _ring[outgoingHe];
+        if (_ringStartHalfEdge[outgoingRingIndex] == outgoingHe)
+            _ringStartHalfEdge[outgoingRingIndex] = incomingHe;
+
+        _next[incomingHe] = _next[outgoingHe];
+        return true;
+    }
+
+    /// <summary>
+    /// Teilt die Kante zwischen <paramref name="a"/> und <paramref name="b"/> (in welcher Richtung
+    /// auch immer diese Surface sie führt) an einem neuen, bereits existierenden Punkt
+    /// <paramref name="newVertex"/> — beide Enden bleiben erhalten, <paramref name="newVertex"/> wird
+    /// als Zwischenpunkt eingefügt (spiegelt <see cref="SurfaceContour.TrySplitEdgeAt"/>). Die neue
+    /// Halbkante wird angehängt (wie bei <see cref="ResolveTJunctions"/>), nicht eingefügt — Twin
+    /// bleibt unbelegt (<c>-1</c>), Cross-Surface-Neuzuordnung ist nicht Teil dieser Methode.
+    /// </summary>
+    public bool TrySplitEdgeAt(int surface, int a, int b, int newVertex)
+    {
+        int target = -1;
+        foreach (int he in HalfEdgesOfSurface(surface))
+        {
+            int tgt = _origin[_next[he]];
+            if ((_origin[he] == a && tgt == b) || (_origin[he] == b && tgt == a))
+            {
+                target = he;
+                break;
+            }
+        }
+        if (target < 0)
+            return false;
+
+        int oldNext = _next[target];
+        int newHe = _origin.Count;
+        _origin.Add(newVertex);
+        _next.Add(oldNext);
+        _twin.Add(-1);
+        _surface.Add(surface);
+        _ring.Add(_ring[target]);
+
+        _next[target] = newHe;
+        return true;
+    }
+
+    /// <summary>
+    /// Ersetzt JEDES Vorkommen von <paramref name="oldVertex"/> als Ursprung einer Halbkante
+    /// innerhalb <paramref name="surface"/> durch <paramref name="newVertex"/> (spiegelt
+    /// <see cref="SurfaceContour.TryRenamePoint"/>) — anders als dort hier ein reiner
+    /// In-Place-Feldwechsel ohne Neuaufbau irgendeiner Sammlung, da die Ring-Struktur
+    /// (<c>_next</c>) unabhängig vom konkreten Vertex-Wert einer Halbkante ist.
+    /// </summary>
+    public bool TryRenameVertex(int surface, int oldVertex, int newVertex)
+    {
+        bool found = false;
+        foreach (int he in HalfEdgesOfSurface(surface))
+        {
+            if (_origin[he] == oldVertex)
+            {
+                _origin[he] = newVertex;
+                found = true;
+            }
+        }
+        return found;
+    }
+
     /// <summary>Ergebnis eines einzelnen <see cref="TryBuild"/>-Aufrufs, zur Akkumulation in <see cref="Diagnostics"/>.</summary>
     public readonly record struct BuildStats(
         int TotalHalfEdges, int RingsBuilt,
