@@ -66,24 +66,6 @@ public sealed class SurfaceContour
 
     public bool IsConnected(in SurfaceContour other) => PointIndices.Overlaps(other.PointIndices);
 
-    public void UpdateIndices(ReadOnlySpan<int> indexMapping)
-    {
-        var updatedEdges = new HashSet<OrientedEdge>(Edges.Count);
-        foreach (var edge in Edges)
-        {
-            int newSource = indexMapping[edge.Source];
-            int newTarget = indexMapping[edge.Target];
-            updatedEdges.Add(new OrientedEdge(newSource, newTarget));
-        }
-        Edges = updatedEdges;
-        var updatedPointIndices = new BitSet();
-        foreach (int pIdx in PointIndices)
-        {
-            updatedPointIndices.Add(indexMapping[pIdx]);
-        }
-        PointIndices = updatedPointIndices;
-    }
-
     /// <summary>
     /// Reverses the orientation of all edges.
     /// </summary>

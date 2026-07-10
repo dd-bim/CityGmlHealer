@@ -368,24 +368,23 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>
-    /// Klassifiziert, bei einer Kante mit mehr als zwei Ownern (echter Non-Manifold-Fund, von
-    /// <see cref="TryBuildAdjacency"/> nur bis zum dritten Owner verfolgt), ob unter den Ownern ein
-    /// koplanares Paar existiert (Diederwinkel-Cosinus ≥ 0.7071, dieselbe Schwelle wie
-    /// <see cref="MergeSurfaces"/>) — dann wäre die Kante durch Verschmelzen der beiden Flächen
-    /// interior zu machen (Merge-Kandidat) — oder ob alle Owner-Paare echt verschieden orientiert
-    /// sind (echter Pinch, nur durch Splitten in mehrere Solids auflösbar). Rein additive
-    /// Diagnose-Zählung, baut die Owner-Multimap unabhängig von <see cref="TryBuildAdjacency"/> neu
-    /// auf, um (anders als dort) alle Owner pro Kante zu sehen, nicht nur die ersten zwei.
+    /// Baut die Owner-Map „welche Kante (ungerichtetes Punktpaar) gehört zu welchen Surfaces" aus
+    /// <c>SurfaceContours[s].Edges</c> aller <paramref name="participants"/> — derselbe Aufbau, den
+    /// <see cref="ClassifyNonManifoldEdges"/>, <see cref="TryFindNonManifoldPair"/>,
+    /// <see cref="TryResolveRedundantSyntheticEdges"/> (D2), <see cref="TryCollapseShortPinchEdges"/>
+    /// (D4) und <see cref="TryResolveLongPinchEdges"/> (D6) bislang unabhängig neu geschrieben haben
+    /// (Design Break Schritt 8). Kein Caching über Aufrufe hinweg möglich — <c>SurfaceContours</c>
+    /// mutiert zwischen den Aufrufstellen (D2 vor D4 vor D6 vor der Adjazenzprüfung), jeder Aufruf
+    /// muss daher frisch bauen; dies ist eine reine Extraktion identischen Codes, kein Cache.
     /// </summary>
-    private void ClassifyNonManifoldEdges(BitSet participants)
+    private Dictionary<(int, int), List<int>> BuildEdgeOwnerMap(BitSet participants)
     {
         var edgeOwners = new Dictionary<(int, int), List<int>>();
         foreach (int s in participants)
         {
             foreach (var edge in SurfaceContours[s].Edges)
             {
-                bool dir = edge.Source < edge.Target;
-                var key = dir ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
+                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
                 if (!edgeOwners.TryGetValue(key, out var owners))
                 {
                     owners = new List<int>(2);
@@ -395,6 +394,21 @@ public sealed partial class BuildingPartSolid
                     owners.Add(s);
             }
         }
+        return edgeOwners;
+    }
+
+    /// <summary>
+    /// Klassifiziert, bei einer Kante mit mehr als zwei Ownern (echter Non-Manifold-Fund, von
+    /// <see cref="HalfEdgeMesh.TryBuild"/> als Non-Manifold-Halbkante erkannt), ob unter den Ownern
+    /// ein koplanares Paar existiert (Diederwinkel-Cosinus ≥ 0.7071, dieselbe Schwelle wie
+    /// <see cref="MergeSurfaces"/>) — dann wäre die Kante durch Verschmelzen der beiden Flächen
+    /// interior zu machen (Merge-Kandidat) — oder ob alle Owner-Paare echt verschieden orientiert
+    /// sind (echter Pinch, nur durch Splitten in mehrere Solids auflösbar). Rein additive
+    /// Diagnose-Zählung, sieht (anders als das Mesh) alle Owner pro Kante, nicht nur die ersten zwei.
+    /// </summary>
+    private void ClassifyNonManifoldEdges(BitSet participants)
+    {
+        var edgeOwners = BuildEdgeOwnerMap(participants);
 
         foreach (var (key, owners) in edgeOwners)
         {
@@ -670,25 +684,12 @@ public sealed partial class BuildingPartSolid
     /// der überschüssige — seine Beteiligung wird per <see cref="SurfaceContour.TryRevertSyntheticPoint"/>
     /// zurückgenommen (Kante existiert danach dort nicht mehr). Andernfalls (keine eindeutige Mehrheit,
     /// z. B. echte 3-Flächen-Pinches) bleibt die Kante unangetastet — der bestehende
-    /// <see cref="TryBuildAdjacency"/>-Fehlerpfad greift dann unverändert, kein Korrektheitsrisiko.
+    /// <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad greift dann unverändert, kein
+    /// Korrektheitsrisiko.
     /// </summary>
     private void TryResolveRedundantSyntheticEdges(BitSet participants)
     {
-        var edgeOwners = new Dictionary<(int, int), List<int>>();
-        foreach (int s in participants)
-        {
-            foreach (var edge in SurfaceContours[s].Edges)
-            {
-                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
-                if (!edgeOwners.TryGetValue(key, out var owners))
-                {
-                    owners = new List<int>(2);
-                    edgeOwners[key] = owners;
-                }
-                if (!owners.Contains(s))
-                    owners.Add(s);
-            }
-        }
+        var edgeOwners = BuildEdgeOwnerMap(participants);
 
         foreach (var ((a, b), owners) in edgeOwners)
         {
@@ -765,30 +766,17 @@ public sealed partial class BuildingPartSolid
     /// wenigen Zentimetern Abstand digitalisiert, wodurch zwei rechtwinklige Wände und eine
     /// Dach-/Bodenfläche sich eine winzige Kante statt eines gemeinsamen Punktes teilen — keine echte
     /// First-/Grat-Situation (die bleibt, > <see cref="Precision.PinchEdgeThreshold"/>, unangetastet
-    /// und fällt weiterhin dem bestehenden <see cref="TryBuildAdjacency"/>-Fehlerpfad zu). Nach dem
-    /// Kollaps hat der kanonische Punkt alle beteiligten Flächen als Nachbarn — ein gewöhnlicher
-    /// Mehrflächen-Eckpunkt, den <see cref="TryRecalculateVertex"/> bereits korrekt verarbeitet.
-    /// Sicherheitsnetz: erst bei ALLEN Ownern prüfen, ob <see cref="SurfaceContour.TryRemovePoint"/>
-    /// dort strukturell möglich ist (Grad-2-Vorbedingung), bevor irgendeine Mutation committet wird
-    /// — scheitert es für auch nur einen Owner, bleibt die Kante komplett unangetastet.
+    /// und fällt weiterhin dem bestehenden <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad
+    /// zu). Nach dem Kollaps hat der kanonische Punkt alle beteiligten Flächen als Nachbarn — ein
+    /// gewöhnlicher Mehrflächen-Eckpunkt, den <see cref="TryRecalculateVertex"/> bereits korrekt
+    /// verarbeitet. Sicherheitsnetz: erst bei ALLEN Ownern prüfen, ob
+    /// <see cref="SurfaceContour.TryRemovePoint"/> dort strukturell möglich ist (Grad-2-
+    /// Vorbedingung), bevor irgendeine Mutation committet wird — scheitert es für auch nur einen
+    /// Owner, bleibt die Kante komplett unangetastet.
     /// </summary>
     private void TryCollapseShortPinchEdges(BitSet participants)
     {
-        var edgeOwners = new Dictionary<(int, int), List<int>>();
-        foreach (int s in participants)
-        {
-            foreach (var edge in SurfaceContours[s].Edges)
-            {
-                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
-                if (!edgeOwners.TryGetValue(key, out var owners))
-                {
-                    owners = new List<int>(2);
-                    edgeOwners[key] = owners;
-                }
-                if (!owners.Contains(s))
-                    owners.Add(s);
-            }
-        }
+        var edgeOwners = BuildEdgeOwnerMap(participants);
 
         var pointSpan = CollectionsMarshal.AsSpan(Points);
         foreach (var ((a, b), owners) in edgeOwners)
@@ -854,26 +842,12 @@ public sealed partial class BuildingPartSolid
     /// <see cref="IPlane.IntersectThreePlanes"/> keinen eindeutigen Schnittpunkt (Rückgabe <c>false</c>)
     /// — dieser Fall bleibt bewusst unangetastet, braucht eine echte Volumenteilung statt eines
     /// Ebenenschnitts. Sicherheitsnetz durchgehend: jede Plausibilitätsprüfung kann sauber abbrechen,
-    /// dann bleibt die Kante unverändert und der bestehende <see cref="TryBuildAdjacency"/>-Fehlerpfad
-    /// greift wie bisher.
+    /// dann bleibt die Kante unverändert und der bestehende
+    /// <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad greift wie bisher.
     /// </summary>
     private void TryResolveLongPinchEdges(BitSet participants)
     {
-        var edgeOwners = new Dictionary<(int, int), List<int>>();
-        foreach (int s in participants)
-        {
-            foreach (var edge in SurfaceContours[s].Edges)
-            {
-                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
-                if (!edgeOwners.TryGetValue(key, out var owners))
-                {
-                    owners = new List<int>(2);
-                    edgeOwners[key] = owners;
-                }
-                if (!owners.Contains(s))
-                    owners.Add(s);
-            }
-        }
+        var edgeOwners = BuildEdgeOwnerMap(participants);
 
         foreach (var ((a, b), owners) in edgeOwners)
         {
@@ -1067,27 +1041,13 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Findet ein konkretes Owner-Paar einer echten Non-Manifold-Kante (≥3 Owner) für die
-    /// <see cref="SurfaceErrors"/>-Markierung — gleiches Owner-Map-Muster wie
+    /// <see cref="SurfaceErrors"/>-Markierung — nutzt <see cref="BuildEdgeOwnerMap"/> wie
     /// <see cref="ClassifyNonManifoldEdges"/>/D2/D4/D6. Nur für die Fehlerdiagnose (ohne
     /// beobachtbare Auswirkung auf das Endergebnis, siehe <see cref="TryBuildAdjacencyAndOrientViaMesh"/>).
     /// </summary>
     private void TryFindNonManifoldPair(BitSet participants, out int conflictA, out int conflictB)
     {
-        var edgeOwners = new Dictionary<(int, int), List<int>>();
-        foreach (int s in participants)
-        {
-            foreach (var edge in SurfaceContours[s].Edges)
-            {
-                var key = edge.Source < edge.Target ? (edge.Source, edge.Target) : (edge.Target, edge.Source);
-                if (!edgeOwners.TryGetValue(key, out var owners))
-                {
-                    owners = new List<int>(2);
-                    edgeOwners[key] = owners;
-                }
-                if (!owners.Contains(s))
-                    owners.Add(s);
-            }
-        }
+        var edgeOwners = BuildEdgeOwnerMap(participants);
 
         foreach (var owners in edgeOwners.Values)
         {
