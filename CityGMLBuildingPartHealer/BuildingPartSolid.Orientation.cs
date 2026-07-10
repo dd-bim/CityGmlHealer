@@ -346,8 +346,78 @@ public sealed partial class BuildingPartSolid
                 return false;
             }
 
-            var area = VectorExtensions.CalculatePolygonArea(CollectionsMarshal.AsSpan(orderedPoints), plane.Normal);
+            // Design Break „Triangulations-Endspiel" T4: statt die Kontur direkt aus den rohen
+            // Ring-Kanten zu übernehmen (keinerlei geometrische Validierung), denselben Baustein
+            // nutzen, den SurfaceBuilder.TryRepairSurface für jede normale Surface-Reparatur nutzt
+            // (Dedup + constrained Delaunay + Winding-Number-Klassifizierung + Snap-Rounding bei
+            // echten Selbstüberschneidungen) — liefert außerdem ein TriangulationTopology-Snapshot,
+            // das für neue Surfaces bisher immer null blieb. Ring-Punktreihenfolge/-richtung bleibt
+            // IDENTISCH zur bisherigen rohen Konstruktion (edge = (tgt, src)), um die
+            // Orientierungs-Konvention nicht zu verändern.
             var newSurfaceId = NewSurfaceId();
+            SurfaceContour? contour = null;
+            Topology2D.Indexed.TriangulationTopology? topology = null;
+
+            var localPoints2d = new List<Vector128<double>>(ring.Count);
+            var globalToLocal = new Dictionary<int, int>(ring.Count);
+            var localEdges = new List<OrientedEdge>(ring.Count);
+            var localMin = Vector128.Create(double.MaxValue);
+            var localMax = Vector128.Create(double.MinValue);
+
+            // Lokale Funktion nimmt pointSpan (ReadOnlySpan, ref-ähnlicher Typ) explizit als Parameter
+            // entgegen -- ref-ähnliche Typen aus dem umschließenden Scope dürfen lokale Funktionen
+            // sonst nicht implizit "einfangen" (CS9108, gleiche Lektion wie in SurfaceCheck.cs).
+            int LocalIndexOf(int globalIndex, ReadOnlySpan<Vector256<double>> points3d)
+            {
+                if (globalToLocal.TryGetValue(globalIndex, out int li))
+                    return li;
+                li = localPoints2d.Count;
+                var p2d = plane.ProjectToLocal(points3d[globalIndex]);
+                localPoints2d.Add(p2d);
+                globalToLocal[globalIndex] = li;
+                localMin = Vector128.Min(localMin, p2d);
+                localMax = Vector128.Max(localMax, p2d);
+                return li;
+            }
+
+            int localSrc = ring[^1].Vertex;
+            foreach (var (localTgt, _) in ring)
+            {
+                localEdges.Add(new OrientedEdge(LocalIndexOf(localTgt, pointSpan), LocalIndexOf(localSrc, pointSpan)));
+                localSrc = localTgt;
+            }
+
+            if (Topology2D.SurfaceCheck.TryCreatePolygonPatch(newSurfaceId, Precision, plane, pointSpan,
+                    localMin, localMax, CollectionsMarshal.AsSpan(localPoints2d), CollectionsMarshal.AsSpan(localEdges),
+                    out var newPoints3d, out var patchedContour, out topology, out _)
+                && patchedContour is not null)
+            {
+                if (newPoints3d.Length > 0)
+                {
+                    Points.AddRange(newPoints3d);
+                    // PointSurfaces muss parallel zu Points bleiben (RecalculatePoints indiziert
+                    // beide 1:1) -- an dieser Stelle in FindHolesAndOrientSurfaces ist PointSurfaces
+                    // bereits befüllt (siehe TrySeparatePinchLoopsPass/D3, gleiches Muster:
+                    // Points.Add + PointSurfaces.Add(new BitSet()) IMMER zusammen).
+                    for (int newIdx = 0; newIdx < newPoints3d.Length; newIdx++)
+                        PointSurfaces.Add(new BitSet());
+                    pointSpan = CollectionsMarshal.AsSpan(Points);
+                }
+                contour = patchedContour;
+#if DEBUG
+                Diagnostics.NewSurfaceViaTriangulation++;
+#endif
+            }
+            else
+            {
+                var area = VectorExtensions.CalculatePolygonArea(CollectionsMarshal.AsSpan(orderedPoints), plane.Normal);
+                contour = new SurfaceContour(contourPoints, contourEdges, area);
+                topology = null;
+#if DEBUG
+                Diagnostics.NewSurfaceViaFallback++;
+#endif
+            }
+
             SurfaceGmlIds.Add(newSurfaceId);
             SurfaceTypes.Add(SurfaceType.Roof);
             SurfaceAttributes.Add([]);
@@ -355,11 +425,8 @@ public sealed partial class BuildingPartSolid
             SurfaceCorrections.Add(SurfaceCorrection.NewSurface);
             SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
             SurfacePlanes.Add(plane!);
-            var contour = new SurfaceContour(contourPoints, contourEdges, area);
             SurfaceContours.Add(contour);
-            // Neue Roof-Surface entsteht direkt aus Ring-Kanten, kein SurfaceCheck.TryCreatePolygonPatch
-            // durchlaufen -> kein Topology-Snapshot verfügbar (Liste bleibt parallel zu SurfaceContours).
-            SurfaceTopologies.Add(null);
+            SurfaceTopologies.Add(topology);
         }
 
 #if DEBUG
@@ -479,6 +546,8 @@ public sealed partial class BuildingPartSolid
         public static int LongPinchMeshBuildFailed;
         public static int RingAssignmentViaTriangulation;
         public static int RingAssignmentViaFallback;
+        public static int NewSurfaceViaTriangulation;
+        public static int NewSurfaceViaFallback;
 
         public static void PrintSummary()
         {
@@ -499,6 +568,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
             Console.WriteLine($"  Lange Kanten-Pinches per Ebenenschnitt aufgelöst (D6): {LongPinchResolved}, Mesh-Aufbau fehlgeschlagen: {LongPinchMeshBuildFailed}");
             Console.WriteLine($"  Ring-Zuordnung (T3): via Triangulation={RingAssignmentViaTriangulation}, via XOR-Toggle-Fallback={RingAssignmentViaFallback}");
+            Console.WriteLine($"  Neue Surface (T4): via Triangulation={NewSurfaceViaTriangulation}, via rohem Fallback={NewSurfaceViaFallback}");
         }
     }
 #endif
