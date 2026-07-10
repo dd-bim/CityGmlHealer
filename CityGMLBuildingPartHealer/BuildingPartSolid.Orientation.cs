@@ -177,6 +177,23 @@ public sealed partial class BuildingPartSolid
 
         PointSurfaces.AddRange(usedVertices);
 
+#if DEBUG
+        // Design Break „Triangulations-Endspiel" T5a: Snapshot der ROHEN offenen Randkantenmenge UND
+        // der ORIGINAL-Konturen aller teilnehmenden Surfaces, jeweils VOR D3 (Pinch-Trennung) und
+        // RingFinder — genau der Zustand, den eine Pro-Kante-Zuordnung (siehe
+        // AssignBoundaryEdgesToNearestSurface) an Stelle des gesamten D3+RingFinder+Ring-Zuordnungs-
+        // Pfads sehen würde. Rein additiv/lesend; wird erst am Ende von FindHolesAndOrientSurfaces in
+        // CrossCheckTriangulationEndgame verglichen (dort ist SurfaceContours bereits final mutiert).
+        var boundarySnapshotForCrossCheck = new List<OrientedEdge>(boundary.Entries.Keys);
+        var originalContourSnapshot = new Dictionary<int, (BitSet Points, HashSet<OrientedEdge> Edges)>();
+        foreach (int s in participants)
+        {
+            var pts = new BitSet();
+            pts.UnionWith(SurfaceContours[s].PointIndices);
+            originalContourSnapshot[s] = (pts, new HashSet<OrientedEdge>(SurfaceContours[s].Edges));
+        }
+#endif
+
         if (boundary.Count == 0)
         {
             // All edges are connected, so the mesh is closed
@@ -439,6 +456,7 @@ public sealed partial class BuildingPartSolid
             Diagnostics.SuccessViaRings++;
 
         CrossCheckTriangulationEndgame(participants, pointSpan);
+        CrossCheckPerEdgeAssignment(participants, pointSpan, boundarySnapshotForCrossCheck, originalContourSnapshot);
 #endif
         return boundary.Count == 0;
     }
@@ -475,7 +493,192 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
         }
     }
+#endif
 
+    /// <summary>
+    /// Design Break „Triangulations-Endspiel" T5a: ordnet jede offene Randkante EINZELN (statt wie
+    /// heute einen kompletten, vorher von <see cref="RingFinder"/> extrahierten Ring) der geometrisch
+    /// nächstgelegenen Kandidaten-Fläche zu — Punkt-Ebenen-Abstand beider Endpunkte gegen
+    /// <see cref="Precision.PlaneThresholdSquared"/>, unter allen qualifizierenden Kandidaten
+    /// minimale Summe der quadrierten Abstände (direktes Kante-Pendant zu der bereits bestehenden,
+    /// ring-weiten <c>minSumSq</c>-Regel oben). Rein lokal pro Kante, daher von der
+    /// Bearbeitungsreihenfolge der Kanten unabhängig (Order-Dependency-Leitplanke) — anders als
+    /// D3/RingFinder wird hier VORAB keine Gruppierung/Ringbildung benötigt. Bewusst NICHT
+    /// DEBUG-only: in T5a nur aus dem Cross-Check heraus aufgerufen, ist aber bereits die für eine
+    /// spätere produktive Migration (T5b) vorgesehene Form.
+    /// </summary>
+    private Dictionary<int, List<OrientedEdge>> AssignBoundaryEdgesToNearestSurface(
+        List<OrientedEdge> edges, BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        var result = new Dictionary<int, List<OrientedEdge>>();
+        foreach (var edge in edges)
+        {
+            var p0 = pointSpan[edge.Source];
+            var p1 = pointSpan[edge.Target];
+            int bestSurface = -1;
+            double bestSumSq = double.MaxValue;
+            foreach (int surfaceIndex in participants)
+            {
+                var plane = SurfacePlanes[surfaceIndex];
+                double d0 = plane.DistanceToPoint(p0);
+                double d1 = plane.DistanceToPoint(p1);
+                double sq0 = d0 * d0;
+                double sq1 = d1 * d1;
+                if (sq0 > Precision.PlaneThresholdSquared || sq1 > Precision.PlaneThresholdSquared)
+                    continue;
+                double sum = sq0 + sq1;
+                if (sum < bestSumSq)
+                {
+                    bestSumSq = sum;
+                    bestSurface = surfaceIndex;
+                }
+            }
+            if (bestSurface < 0)
+                continue;
+
+            if (!result.TryGetValue(bestSurface, out var list))
+            {
+                list = new List<OrientedEdge>();
+                result[bestSurface] = list;
+            }
+            list.Add(edge);
+        }
+        return result;
+    }
+
+#if DEBUG
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T5a): vergleicht, was
+    /// die Pro-Kante-Zuordnung (<see cref="AssignBoundaryEdgesToNearestSurface"/>) plus dem
+    /// generalisierten Triangulation-Baustein (<see cref="Topology2D.SurfaceCheck.TryBuildTriangulationFromContourAndEdges"/>)
+    /// ergeben würde, gegen das, was der heute PRODUKTIVE D3+RingFinder+Ring-Zuordnungs-Pfad
+    /// tatsächlich in <see cref="SurfaceContours"/> hinterlassen hat — auf Basis eines Snapshots der
+    /// ROHEN offenen Randkantenmenge und der ORIGINAL-Konturen, jeweils VOR D3/RingFinder erfasst
+    /// (siehe <c>boundarySnapshotForCrossCheck</c>/<c>originalContourSnapshot</c> in
+    /// <see cref="FindHolesAndOrientSurfaces"/>). Misst zusätzlich das bekannte Risiko der
+    /// Pro-Kante-Zuordnung: dass ein EINZELNES physisches Loch (per Konnektivität im Snapshot
+    /// erkennbar) auf mehrere verschiedene Zielflächen aufgeteilt wird, was die heutige ring-weite
+    /// <c>minSumSq</c>-Entscheidung strukturell ausschließt. Rein additiv/lesend, kein Einfluss auf
+    /// die produktive Heilung.
+    /// </summary>
+    public static class T5aEndgameDiagnostics
+    {
+        public static int SurfacesWithAssignedEdges;
+        public static int BuildOrContourFail;
+        public static int UnmappedVertex;
+        public static int Compared;
+        public static int Identical;
+        public static int Mismatch;
+        public static int HoleSplitAcrossSurfaces;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T5a, Pro-Kante-Zuordnung) ===");
+            Console.WriteLine($"  Flächen mit zugeordneten Kandidaten-Kanten: {SurfacesWithAssignedEdges}");
+            Console.WriteLine($"  Build/Kontur fehlgeschlagen: {BuildOrContourFail}, nicht abbildbarer Vertex: {UnmappedVertex}");
+            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
+            Console.WriteLine($"  Physisches Loch auf mehrere Zielflächen aufgeteilt: {HoleSplitAcrossSurfaces}");
+        }
+    }
+
+    /// <summary>Siehe <see cref="T5aEndgameDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>, wenn <see cref="SurfaceContours"/> bereits final mutiert ist.</summary>
+    private void CrossCheckPerEdgeAssignment(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan,
+        List<OrientedEdge> boundarySnapshot, Dictionary<int, (BitSet Points, HashSet<OrientedEdge> Edges)> originalContours)
+    {
+        if (boundarySnapshot.Count == 0) return;
+
+        var assignment = AssignBoundaryEdgesToNearestSurface(boundarySnapshot, participants, pointSpan);
+
+        // Konnektivität (ungerichtet) über die im Snapshot beteiligten Vertices per Union-Find -- ein
+        // physisches Loch kann aus mehreren, sich an Pinch-Vertices berührenden Randschleifen-
+        // Segmenten bestehen, die dennoch ZUSAMMENGEHÖREN.
+        var parent = new Dictionary<int, int>();
+        int Find(int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+        void Union(int a, int b)
+        {
+            int ra = Find(a), rb = Find(b);
+            if (ra != rb) parent[ra] = rb;
+        }
+        foreach (var edge in boundarySnapshot)
+        {
+            parent.TryAdd(edge.Source, edge.Source);
+            parent.TryAdd(edge.Target, edge.Target);
+            Union(edge.Source, edge.Target);
+        }
+
+        var componentSurfaces = new Dictionary<int, HashSet<int>>();
+        foreach (var (surfaceIndex, edges) in assignment)
+        {
+            foreach (var edge in edges)
+            {
+                int root = Find(edge.Source);
+                if (!componentSurfaces.TryGetValue(root, out var set))
+                {
+                    set = new HashSet<int>();
+                    componentSurfaces[root] = set;
+                }
+                set.Add(surfaceIndex);
+            }
+        }
+        foreach (var set in componentSurfaces.Values)
+        {
+            if (set.Count > 1)
+                T5aEndgameDiagnostics.HoleSplitAcrossSurfaces++;
+        }
+
+        foreach (var (surfaceIndex, edges) in assignment)
+        {
+            if (!originalContours.TryGetValue(surfaceIndex, out var orig))
+                continue;
+
+            T5aEndgameDiagnostics.SurfacesWithAssignedEdges++;
+            var candidateEdges = new HashSet<OrientedEdge>(edges);
+
+            if (!Topology2D.SurfaceCheck.TryBuildTriangulationFromContourAndEdges(Precision, SurfacePlanes[surfaceIndex],
+                    pointSpan, orig.Points, orig.Edges, candidateEdges,
+                    out var triangulation, out var min, out var scaleToDouble, out var vertexToGlobal,
+                    out _, out _)
+                || triangulation is null
+                || !triangulation.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
+                    out _, out var boundaryEdgesResult, out _))
+            {
+                T5aEndgameDiagnostics.BuildOrContourFail++;
+                continue;
+            }
+
+            var resultEdges = new HashSet<OrientedEdge>(boundaryEdgesResult.Length);
+            bool allMapped = true;
+            foreach (var edge in boundaryEdgesResult)
+            {
+                int s = vertexToGlobal[edge.Source];
+                int t = vertexToGlobal[edge.Target];
+                if (s < 0 || t < 0) { allMapped = false; break; }
+                resultEdges.Add(new OrientedEdge(s, t));
+            }
+            if (!allMapped)
+            {
+                T5aEndgameDiagnostics.UnmappedVertex++;
+                continue;
+            }
+
+            T5aEndgameDiagnostics.Compared++;
+            if (resultEdges.SetEquals(SurfaceContours[surfaceIndex].Edges))
+                T5aEndgameDiagnostics.Identical++;
+            else
+                T5aEndgameDiagnostics.Mismatch++;
+        }
+    }
+#endif
+
+#if DEBUG
     private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
     {
         foreach (int s in participants)

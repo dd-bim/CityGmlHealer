@@ -585,6 +585,48 @@ public static class SurfaceCheck
         out bool contourReinsertionCreatedNewVertex,
         out bool localDedupMergedDistinctGlobalPoints)
     {
+        // Design Break „Triangulations-Endspiel" T5a: Ring in eine ungerichtete Kantenmenge (natürliche
+        // Laufrichtung, wie der bisherige zyklische Walk sie ergab) übersetzen und an den
+        // generalisierten Kern delegieren, der KEINE geschlossene Ringstruktur mehr voraussetzt.
+        var ringEdges = new HashSet<OrientedEdge>(ring.Count);
+        int walkSrc = ring[^1].Vertex;
+        foreach (var (walkTgt, _) in ring)
+        {
+            ringEdges.Add(new OrientedEdge(walkSrc, walkTgt));
+            walkSrc = walkTgt;
+        }
+        return TryBuildTriangulationFromContourAndEdges(precision, surfacePlane, allPoints3d,
+            contourPointIndices, contourEdges, ringEdges,
+            out triangulation, out min, out scaleToDouble, out vertexToGlobal,
+            out contourReinsertionCreatedNewVertex, out localDedupMergedDistinctGlobalPoints);
+    }
+
+    /// <summary>
+    /// Design Break „Triangulations-Endspiel", Schritt T5a: generalisierter Kern von
+    /// <see cref="TryBuildTriangulationFromContourAndRing"/> — baut eine frische, LIVE
+    /// <see cref="Triangulation"/> aus der VEREINIGUNG von <paramref name="contourPointIndices"/>/
+    /// <paramref name="contourEdges"/> und einer UNGEORDNETEN Menge <paramref name="candidateEdges"/>
+    /// (z. B. per Pro-Kante-Zuordnung einer Fläche zugewiesene offene Randkanten, ohne dass sie
+    /// bereits einen geschlossenen Ring bilden müssen — anders als beim Ring-Fall gibt es hier keine
+    /// zyklische Struktur vorauszusetzen). Gleicher Kern-Mechanismus wie
+    /// <see cref="TryBuildTriangulationFromContourAndRing"/> (unconstrained aufbauen, dann ALLE
+    /// Kontur- UND Kandidaten-Kanten gemeinsam constrainen, Überlappungs-Skip + Dedup-Toleranz-0
+    /// unverändert), nur ohne den Ring-Walk-Schritt.
+    /// </summary>
+    internal static bool TryBuildTriangulationFromContourAndEdges(
+        in Precision precision,
+        IPlane surfacePlane,
+        ReadOnlySpan<Vector256<double>> allPoints3d,
+        BitSet contourPointIndices,
+        HashSet<OrientedEdge> contourEdges,
+        HashSet<OrientedEdge> candidateEdges,
+        out Triangulation? triangulation,
+        out Vector128<double> min,
+        out Vector128<double> scaleToDouble,
+        out int[] vertexToGlobal,
+        out bool contourReinsertionCreatedNewVertex,
+        out bool localDedupMergedDistinctGlobalPoints)
+    {
         triangulation = null;
         min = Vector128<double>.Zero;
         scaleToDouble = Vector128<double>.Zero;
@@ -616,9 +658,10 @@ public static class SurfaceCheck
         {
             AddIfNew(gi, allPoints3d);
         }
-        foreach (var (vertex, _) in ring)
+        foreach (var edge in candidateEdges)
         {
-            AddIfNew(vertex, allPoints3d);
+            AddIfNew(edge.Source, allPoints3d);
+            AddIfNew(edge.Target, allPoints3d);
         }
 
         if (points2d.Count < 3)
@@ -690,15 +733,10 @@ public static class SurfaceCheck
         // UND die geflippte Ring-Kante darf nicht zusätzlich fixiert werden (sonst entsteht eine in
         // beiden Richtungen fixierte Kante, die die Winding-Number-Klassifizierung benachbarter
         // Dreiecke verfälscht -- root-caused an konkreten DDn-Einzelfällen, siehe Commit-Historie).
-        var ringEdgesUnflipped = new HashSet<OrientedEdge>(ring.Count);
-        {
-            int srcCheck = ring[^1].Vertex;
-            foreach (var (tgtCheck, _) in ring)
-            {
-                ringEdgesUnflipped.Add(new OrientedEdge(srcCheck, tgtCheck));
-                srcCheck = tgtCheck;
-            }
-        }
+        // candidateEdges liegt bereits als ungerichtete "natürliche Richtung"-Kantenmenge vor (beim
+        // Ring-Aufruf per Walk erzeugt, beim Pro-Kante-Zuordnungsfall direkt aus dem BoundaryGraph) --
+        // kein erneuter Walk nötig, anders als beim ursprünglichen Ring-spezifischen Code.
+        var ringEdgesUnflipped = candidateEdges;
 
 #if DEBUG
         // Diagnose-Hypothese: die eigene Kontur (bereits eine gültige, constrainte Randkurve) wird
@@ -738,22 +776,17 @@ public static class SurfaceCheck
         // Winding-Number-Änderung beim Queren -- exakt das Pendant zur produktiven Toggle-Logik in
         // FindHolesAndOrientSurfaces, die einen neuen Lochrand ebenfalls über edge.Flipped einträgt
         // (contourEdges.Add(edge.Flipped)), nicht in der rohen Ring-Laufrichtung.
-        int srcVertex = ring[^1].Vertex;
-        foreach (var (tgtVertex, _) in ring)
+        foreach (var edge in candidateEdges)
         {
-            if (contourEdges.Contains(new OrientedEdge(srcVertex, tgtVertex)))
-            {
-                srcVertex = tgtVertex;
+            if (contourEdges.Contains(edge))
                 continue; // "entfernt" statt ersetzt -- siehe Kommentar oben
-            }
-            if (!TryConstrainGlobal(tgtVertex, srcVertex))
+            if (!TryConstrainGlobal(edge.Target, edge.Source))
             {
 #if DEBUG
                 EndgameRingDiagnostics.ConstrainFail++;
 #endif
                 return false;
             }
-            srcVertex = tgtVertex;
         }
 
         vertexToGlobal = new int[t.VertexCount];
