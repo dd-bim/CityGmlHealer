@@ -365,8 +365,9 @@
       Die Heilungsroutine nimmt ein CityGML-1.0-Gebäudeteil mit Lücken, doppelten Punkten,
       nicht-planaren Flächen und Selbstüberschneidungen entgegen und liefert — wenn möglich —
       ein topologisch geschlossenes, garantiert planares Solid zurück. Dieses Dokument beschreibt die
-      sieben Phasen dieser Pipeline im Detail: Deduplizierung, Ebenenbildung, Polygonreparatur,
-      Triangulation, Solidbildung und den kombinatorischen Ansatz zur Planaritätsgarantie.
+      Phasen dieser Pipeline im Überblick: mehrstufige Deduplizierung, ein Halbkantenmesh über alle
+      Rohringe, Ebenenbildung, Polygonreparatur, Triangulation, ein zweites Halbkantenmesh für
+      Solidbildung/Orientierung und den kombinatorischen Ansatz zur Planaritätsgarantie.
     </p>
     <div class="meta">
       <span><b>Einstieg:</b> BuildingPartSolid.cs</span>
@@ -460,6 +461,16 @@
             gelegt; die überzähligen, stärker tessellierten Flächen ordnen sich um diesen fixierten
             Punkt neu ein, statt die Planaritätsgarantie zu verletzen.
           </li>
+          <li>
+            <strong>Halbkantenstruktur (<code>HalfEdgeMesh</code>) statt Dictionary-Adjazenz.</strong>
+            Welche Flächen sich welche Kante teilen, wird nicht mehr über wiederholte Dictionary-Scans
+            ermittelt, sondern über eine array-basierte Halbkantenstruktur: jede Kante kennt ihr
+            Gegenstück (<em>Twin</em>) direkt, gemeinsame Kanten zweier Flächen fallen dadurch beim
+            Aufbau automatisch zusammen. Randkanten (kein Twin), Löcher, konsistente Umlaufrichtung
+            und sogar innere Mehrfachberührungen einer einzelnen Fläche mit sich selbst lassen sich so
+            einheitlich aus derselben Struktur ablesen, statt mit mehreren getrennten Sonderfällen
+            behandelt zu werden.
+          </li>
         </ul>
       </div>
     </section>
@@ -467,7 +478,7 @@
     <!-- ================= 01 UEBERSICHT ================= -->
     <section class="stage" id="uebersicht">
       <div class="stage-head"><span class="stage-num">01</span><h2>Pipelineübersicht</h2></div>
-      <p class="stage-sub"><code>Topology2D/Indexed/Triangulation.*</code> — sieben Phasen, ein <code>try/catch</code>, kein Werfen von Exceptions im Normalfall.</p>
+      <p class="stage-sub"><code>BuildingPartSolid.TryHeal</code> — acht Phasen, ein <code>try/catch</code>, kein Werfen von Exceptions im Normalfall.</p>
 
       <div class="prose">
         <p>
@@ -520,7 +531,7 @@
 
               <!-- P2 -->
               <rect x="70" y="158" width="300" height="48" rx="8" fill="var(--paper-panel)" stroke="var(--line)" stroke-width="1.4"></rect>
-              <text x="220" y="186" text-anchor="middle" fill="var(--ink)">2 · Global deduplizieren</text>
+              <text x="220" y="186" text-anchor="middle" fill="var(--ink)">2 · Mehrstufig deduplizieren</text>
 
               <!-- P3 -->
               <rect x="70" y="226" width="300" height="48" rx="8" fill="var(--paper-panel)" stroke="var(--line)" stroke-width="1.4"></rect>
@@ -600,21 +611,29 @@
         <div class="pipe-stage">
           <div class="pipe-num">2</div>
           <div class="pipe-card">
-            <h3>Global deduplizieren <span class="code-ref">→ Kapitel 02</span></h3>
-            <p>Vertex-Welding über den kompletten BuildingPart. Liefert den <code>Anchor</code> (globales Minimum), auf den fortan alle Punkte relativ gespeichert werden.</p>
+            <h3>Mehrstufig deduplizieren <span class="code-ref">→ Kapitel 02</span></h3>
+            <p>Erst je Surface auf die eigene Ebene projizieren, dann erst EIN globales Vertex-Welding über den kompletten BuildingPart. Liefert den <code>Anchor</code> (globales Minimum), auf den fortan alle Punkte relativ gespeichert werden.</p>
           </div>
         </div>
         <div class="pipe-connector">↓</div>
         <div class="pipe-stage">
           <div class="pipe-num">3</div>
           <div class="pipe-card">
-            <h3>Je Surface: Ebene + 2D-Topologie <span class="code-ref">→ Kapitel 03 &amp; 04</span></h3>
-            <p>Best-Fit-Ebene bestimmen, Ring lokal bereinigen, per ganzzahliger Triangulation + Winding-Number zu einer sauberen Randkontur zusammensetzen.</p>
+            <h3>Halbkantenmesh über alle Rohringe <span class="code-ref">→ Kapitel 04</span></h3>
+            <p>Ein gemeinsames Halbkantenmesh aus den Rohringen ALLER Surfaces liefert jeder Fläche eine bereits über die Nachbarflächen hinweg konforme Randfolge, bevor irgendeine Fläche lokal repariert wird.</p>
           </div>
         </div>
         <div class="pipe-connector">↓</div>
         <div class="pipe-stage">
           <div class="pipe-num">4</div>
+          <div class="pipe-card">
+            <h3>Je Surface: Ebene + 2D-Topologie <span class="code-ref">→ Kapitel 03 &amp; 04</span></h3>
+            <p>Best-Fit-Ebene bestimmen, die konforme Mesh-Randfolge per ganzzahliger Triangulation + Winding-Number zu einer sauberen Randkontur zusammensetzen.</p>
+          </div>
+        </div>
+        <div class="pipe-connector">↓</div>
+        <div class="pipe-stage">
+          <div class="pipe-num">5</div>
           <div class="pipe-card">
             <h3>Flächen verschmelzen <span class="code-ref">→ Kapitel 06</span></h3>
             <p>Benachbarte, gleichartige und annähernd koplanare Surfaces werden zu einer Fläche zusammengefasst.</p>
@@ -622,15 +641,15 @@
         </div>
         <div class="pipe-connector">↓</div>
         <div class="pipe-stage">
-          <div class="pipe-num">5</div>
+          <div class="pipe-num">6</div>
           <div class="pipe-card">
-            <h3>Löcher schließen &amp; orientieren <span class="code-ref">→ Kapitel 06</span></h3>
-            <p>Ground/Wall/Roof werden über gemeinsame Kanten zu einem konsistent orientierten Solid zusammengefügt; verbleibende Lücken werden geschlossen.</p>
+            <h3>Zweites Halbkantenmesh: Löcher schließen &amp; orientieren <span class="code-ref">→ Kapitel 06</span></h3>
+            <p>Aus den reparierten Konturen entsteht ein zweites Halbkantenmesh; gemeinsame Kanten fallen darin automatisch zusammen, eine BFS-Paritätspropagation orientiert das Solid konsistent, verbleibende Randkanten schließen Löcher.</p>
           </div>
         </div>
         <div class="pipe-connector">↓</div>
         <div class="pipe-stage">
-          <div class="pipe-num">6</div>
+          <div class="pipe-num">7</div>
           <div class="pipe-card">
             <h3>Punkte exakt auf ihre Ebenen projizieren <span class="code-ref">→ Kapitel 07</span></h3>
             <p>Garantiert Planarität je Vertex — die eigentliche Besonderheit dieses Heilers.</p>
@@ -638,7 +657,7 @@
         </div>
         <div class="pipe-connector">↓</div>
         <div class="pipe-stage">
-          <div class="pipe-num">7</div>
+          <div class="pipe-num">8</div>
           <div class="pipe-card">
             <h3>Finales BuildingPart aufbauen <span class="code-ref">→ Kapitel 05 &amp; 08</span></h3>
             <p>Jede Fläche wird ein letztes Mal trianguliert und als Polygon (oder Dreiecksfächer) exportiert; Fehler bleiben als Audit-Trail an den Originaldaten stehen.</p>
@@ -650,18 +669,37 @@
     <!-- ================= 02 DEDUPLIZIERUNG ================= -->
     <section class="stage" id="deduplizierung">
       <div class="stage-head"><span class="stage-num">02</span><h2>Deduplizierung (Vertex Welding)</h2></div>
-      <p class="stage-sub"><code>CityGmlGeometry/Deduplication.cs</code> — transitives Verschmelzen benachbarter Punkte per Voxel-Grid und Union-Find.</p>
+      <p class="stage-sub"><code>SurfaceBuilder.TryProjectRawPointsOntoOwnPlane</code> + <code>CityGmlGeometry/Deduplication.cs</code> — zwei Stufen: erst Surface-lokale Ebenenkorrektur, dann ein einziges globales Voxel-Grid-Welding.</p>
 
       <div class="prose">
         <p>
           CityGML-Ringe wiederholen Eckpunkte, die eigentlich identisch sein sollten, aber durch
           Rundungsfehler beim Export minimal auseinanderliegen — und benachbarte Flächen referenzieren
-          «denselben» Punkt oft mit leicht unterschiedlichen Koordinaten. Bevor irgendetwas
-          Geometrisches passiert, werden deshalb <strong>alle</strong> Rohpunkte eines BuildingPart in einem
-          einzigen Lauf verschmolzen.
+          «denselben» Punkt oft mit leicht unterschiedlichen Koordinaten. Ein Punkt gehört aber auch zu
+          einer bestimmten Fläche, <strong>weil</strong> er deren Ebene mitdefiniert — er sollte also
+          (bis auf Digitalisierungsrauschen) tatsächlich in dieser Ebene liegen. Diese zweite
+          Fehlerquelle würde ein rein globales Welding gar nicht sehen: Zwei eigentlich identische
+          Rohpunkte zweier Flächen können durch ihre jeweilige Off-Plane-Abweichung gerade so weit
+          auseinandergetrieben werden, dass sie die globale Toleranzgrenze überschreiten. Deshalb läuft
+          die Deduplizierung zweistufig, in genau dieser Reihenfolge:
         </p>
+        <ol>
+          <li><strong>Je Surface, vor jedem globalen Abgleich:</strong> eine grobe, typspezifische
+            Ebene durch die rohen Kandidatenpunkte legen (Kapitel&nbsp;03), sie auf diese Ebene
+            projizieren und lokal (2D, dieselbe Schwerpunkt-Mittelung wie beim globalen Welding)
+            deduplizieren. Aus den so reduzierten Repräsentanten wird die Ebene ein zweites Mal
+            gefittet — leicht verändert durch die Mittelung — und <strong>alle</strong> Rohpunkte dieser
+            Fläche werden auf diese verfeinerte Ebene projiziert. Die verfeinerte Ebene selbst wird
+            danach verworfen; sie diente nur dazu, die Off-Plane-Komponente aus den Rohdaten zu
+            entfernen, bevor der globale Abgleich beginnt.</li>
+          <li><strong>Genau einmal, über den kompletten BuildingPart:</strong> erst danach werden
+            <strong>alle</strong> Rohpunkte aller Surfaces gemeinsam per Voxel-Grid und Union-Find
+            verschmolzen (Verfahren unten). Weil jede Fläche ihre Punkte vorher schon auf ihre eigene
+            Ebene gezogen hat, liegen an echten Mehrflächen-Ecken jetzt deutlich weniger Rohpunkte
+            zufällig knapp außerhalb der globalen Toleranz.</li>
+        </ol>
         <p>
-          Das Verfahren legt ein Voxel-Gitter der Kantenlänge <code>pointTolerance</code> an, sortiert alle
+          Das globale Welding selbst legt ein Voxel-Gitter der Kantenlänge <code>pointTolerance</code> an, sortiert alle
           Punkte per SIMD-Bounding-Box-Scan dort ein und prüft je Punkt nur das eigene Voxel plus 13 der 26
           Nachbarvoxel (die halbe Würfelumgebung reicht, weil jedes ungeordnete Punktpaar so genau einmal
           betrachtet wird). Liegt ein Paar innerhalb der Toleranz, werden beide Punkte per Union-Find
@@ -871,46 +909,67 @@
 
       <div class="prose">
         <p>
-          Sobald eine Ebene feststeht, werden alle Ringe der Surface auf sie projiziert und lokal
-          bereinigt, bevor irgendetwas trianguliert wird. Der Ring wird dazu einmal abgelaufen:
-          aufeinanderfolgende Punkte, die innerhalb der Punkttoleranz auf derselben wachsenden Linie
-          liegen — Duplikate ebenso wie fast-kollineare Zwischenpunkte — werden zu Liniensegmenten
-          zusammengefasst. Die finalen Eckpunkte entstehen anschließend aus den Schnittpunkten
-          benachbarter Segmente, nicht aus den Originalpunkten selbst — ein einzelner fast-gerader
-          Umweg über mehrere Zwischenpunkte wird so auf seine tatsächliche Richtungsänderung reduziert.
+          Anders als früher wird der Rand einer Surface nicht mehr rein <em>lokal</em> bereinigt, bevor
+          trianguliert wird. Stattdessen fließen die (bereits zweistufig deduplizierten, Kapitel&nbsp;02)
+          Rohringe <strong>aller</strong> Surfaces eines BuildingPart zunächst gemeinsam in ein einziges
+          Halbkantenmesh — noch bevor auch nur eine einzige Fläche lokal repariert wird. Der Grund: Eine
+          rein surface-eigene Randvereinfachung entscheidet unabhängig von ihren Nachbarn, welche Punkte
+          als redundant gelten — zwei Flächen, die sich eigentlich eine Kante teilen, konnten dadurch
+          leicht auf zwei verschiedene, nicht mehr Kante-für-Kante passende Randfolgen kommen.
+        </p>
+        <p>
+          Im gemeinsamen Mesh fallen aufeinanderfolgende gleiche Punkte je Ring zusammen (bleiben dabei
+          weniger als drei unterschiedliche Punkte übrig, gilt der Ring als degeneriert und wird
+          übersprungen); da alle Punkte bereits global dedupliziert sind, ist die anschließende
+          Twin-Zuordnung ein exakter Index-Vergleich, keine Toleranzsuche. Verbleiben dabei unverpaarte
+          Kanten, an deren Verlauf ein Eckpunkt einer <em>anderen</em>, ebenfalls noch unverpaarten Kante
+          kollinear liegt (ein «T-Stoß» — die eine Fläche hat an dieser Stelle einen Eckpunkt, die andere
+          nicht), wird die unverpaarte Kante dort gesplittet; bereits verpaarte Topologie bleibt dabei
+          grundsätzlich unangetastet. Erst die so über alle Nachbarflächen hinweg <strong>konforme</strong>
+          Randfolge, die jede Surface aus diesem Mesh entnimmt, dient als Eingabe für die folgende
+          Triangulation.
         </p>
       </div>
 
       <figure class="plate">
         <div class="plate-body">
-          <svg viewBox="0 0 640 220" role="img" aria-label="Bereinigung eines verrauschten Polygonrandes">
+          <svg viewBox="0 0 640 200" role="img" aria-label="Zwei benachbarte Flaechen teilen sich nach T-Stoss-Aufloesung dieselbe Randfolge">
             <g font-family="ui-monospace, monospace" font-size="10">
-              <polygon points="60,150 66,148 90,60 150,58 148,64 210,150 130,180 68,152" fill="none" stroke="var(--ink-muted)" stroke-width="1.4" stroke-dasharray="3 3"></polygon>
-              <circle cx="60" cy="150" r="3" fill="var(--ink)"></circle><circle cx="66" cy="148" r="3" fill="var(--ink)"></circle>
-              <circle cx="90" cy="60" r="3" fill="var(--ink)"></circle><circle cx="150" cy="58" r="3" fill="var(--ink)"></circle>
-              <circle cx="148" cy="64" r="3" fill="var(--ink)"></circle><circle cx="210" cy="150" r="3" fill="var(--ink)"></circle>
-              <circle cx="130" cy="180" r="3" fill="var(--ink)"></circle><circle cx="68" cy="152" r="3" fill="var(--ink)"></circle>
-              <text x="135" y="205" text-anchor="middle" fill="var(--ink-muted)">Duplikate &amp; Fast-Kollinearpunkte</text>
-            </g>
-            <g stroke="var(--ink-muted)" stroke-width="1.6" fill="none">
-              <line x1="255" y1="115" x2="305" y2="115"></line>
-              <path d="M 297 108 L 305 115 L 297 122"></path>
+              <polygon points="60,150 60,60 230,60 230,150" fill="var(--wall-soft)" stroke="var(--wall)" stroke-width="1.6"></polygon>
+              <circle cx="60" cy="150" r="3.5" fill="var(--ink)"></circle><circle cx="60" cy="60" r="3.5" fill="var(--ink)"></circle>
+              <circle cx="230" cy="60" r="3.5" fill="var(--ink)"></circle><circle cx="230" cy="150" r="3.5" fill="var(--ink)"></circle>
+              <text x="145" y="30" text-anchor="middle" fill="var(--ink-muted)">Fläche A: 4 Eckpunkte</text>
             </g>
             <g font-family="ui-monospace, monospace" font-size="10">
-              <polygon points="345,148 375,58 440,58 470,148" fill="var(--roof-soft)" stroke="var(--accent)" stroke-width="1.8"></polygon>
-              <circle cx="345" cy="148" r="3.5" fill="var(--accent)"></circle><circle cx="375" cy="58" r="3.5" fill="var(--accent)"></circle>
-              <circle cx="440" cy="58" r="3.5" fill="var(--accent)"></circle><circle cx="470" cy="148" r="3.5" fill="var(--accent)"></circle>
-              <text x="407" y="205" text-anchor="middle" fill="var(--ink-muted)">Segment-Schnittpunkte = neue Ecken</text>
+              <polygon points="230,150 230,60 400,60 400,110 340,150" fill="var(--roof-soft)" stroke="var(--roof)" stroke-width="1.6"></polygon>
+              <circle cx="230" cy="150" r="3.5" fill="var(--ink)"></circle><circle cx="230" cy="60" r="3.5" fill="var(--ink)"></circle>
+              <circle cx="400" cy="60" r="3.5" fill="var(--ink)"></circle>
+              <circle cx="400" cy="110" r="4.5" fill="none" stroke="var(--accent)" stroke-width="2"></circle>
+              <circle cx="340" cy="150" r="3.5" fill="var(--ink)"></circle>
+              <text x="315" y="30" text-anchor="middle" fill="var(--ink-muted)">Fläche B: eigener Eckpunkt bei (400,110)</text>
             </g>
+            <text x="230" y="175" text-anchor="middle" fill="var(--ink-muted)">gemeinsame Kante A↔B</text>
+            <g stroke="var(--ink-muted)" stroke-width="1.2" fill="none">
+              <line x1="230" y1="60" x2="230" y2="150" stroke-dasharray="2 2"></line>
+            </g>
+            <text x="500" y="90" fill="var(--ink-muted)" font-family="ui-monospace, monospace" font-size="10">Ohne T-Stoß-Auflösung liefe</text>
+            <text x="500" y="108" fill="var(--ink-muted)" font-family="ui-monospace, monospace" font-size="10">die geteilte Kante A↔B für</text>
+            <text x="500" y="126" fill="var(--ink-muted)" font-family="ui-monospace, monospace" font-size="10">A durchgehend, für B aber</text>
+            <text x="500" y="144" fill="var(--ink-muted)" font-family="ui-monospace, monospace" font-size="10">an (400,110) gesplittet.</text>
           </svg>
         </div>
-        <figcaption>Der Nahtpunkt bei Ring-Index&nbsp;0 wird per Nachlauf-Check gesondert behandelt, damit der willkürliche Startpunkt keine echte Kante künstlich in zwei Segmente zerschneidet.</figcaption>
+        <figcaption>Fläche B hat an der gemeinsamen Kante einen eigenen Zwischenpunkt (Kreis), den
+          Fläche A dort nicht kennt. Die T-Stoß-Auflösung trägt ihn in Fläche&nbsp;A ebenfalls nach
+          (nur unverpaarte Kanten werden gesplittet), sodass beide Flächen dieselbe geteilte Kante von
+          Anfang an identisch zerlegt sehen — statt es nach der Reparatur mühsam wieder abgleichen zu
+          müssen.</figcaption>
       </figure>
 
       <div class="prose">
         <p>
-          Die bereinigten Randkanten aller Ringe einer Surface fließen anschließend als feste
-          Randbedingungen in eine Triangulation auf einem <strong>Ganzzahlraster</strong> ein (dazu mehr
+          Die so aus dem Mesh entnommene, konforme Randfolge aller Ringe einer Surface fließt
+          anschließend als feste Randbedingung in eine Triangulation auf einem
+          <strong>Ganzzahlraster</strong> ein (dazu mehr
           in Kapitel&nbsp;05): Zuerst entsteht eine freie Triangulation aller Punkte, dann werden die
           Randkanten als fixierte Kanten eingefügt. Was danach als «innen» und was als «außen» gilt,
           entscheidet keine gesonderte Punkt-in-Polygon-Prüfung, sondern eine <strong>Windingnumber</strong>,
@@ -1271,29 +1330,44 @@
                 <line x1="160" y1="210" x2="160" y2="220" stroke-dasharray="2 2"></line>
                 <line x1="360" y1="210" x2="360" y2="220" stroke-dasharray="2 2"></line>
               </g>
-              <text x="260" y="252" text-anchor="middle" fill="var(--ink-muted)">gemeinsame Kanten werden abgeglichen (Wall ↔ Ground, Wall ↔ Roof)</text>
+              <text x="260" y="252" text-anchor="middle" fill="var(--ink-muted)">gemeinsame Kanten fallen im Halbkantenmesh automatisch zusammen (Wall ↔ Ground, Wall ↔ Roof)</text>
               <text x="30" y="150" fill="var(--ink-muted)" transform="rotate(-90 30 150)">shared edges</text>
             </g>
           </svg>
         </div>
-        <figcaption>Der Aufbau beginnt bei einer Ground-Fläche, sucht dann Walls (Grounds sind nur über Walls erreichbar), dann restliche Grounds, zuletzt Roofs. Jede neu angehängte Fläche konsumiert passende Kanten aus der noch offenen Randkantenliste — passt eine Kante nur umgekehrt, wird die Fläche (samt ihrer Ebene) geflippt, um konsistent zu bleiben.</figcaption>
+        <figcaption>Aus den reparierten Konturen aller Flächen entsteht ein zweites Halbkantenmesh
+          (unabhängig vom frühen Rohring-Mesh aus Kapitel&nbsp;04): jede Kante mit genau zwei Ownern
+          wird direkt als Twin-Paar erkannt, unabhängig davon, in welcher Richtung beide Seiten sie
+          führen — welche der beiden Flächen dabei tatsächlich geflippt werden muss, entscheidet erst
+          die anschließende Orientierungsprüfung.</figcaption>
       </figure>
 
       <div class="prose">
         <p>
-          Vorher werden T-Stöße ausgeglichen: liegt ein Eckpunkt einer Nachbarfläche exakt auf einer
-          Kante der aktuellen Kontur, wird diese Kante dort gesplittet — sonst könnten zwei eigentlich
-          zusammenpassende Ränder nie Kante-für-Kante übereinstimmen.
+          Weil die surface-lokale Reparatur trotz des frühen, gemeinsamen Rohring-Meshes noch einzelne,
+          nur einer Fläche bekannte Randpunkte einführen kann (etwa durch das Runden von
+          Kantenschnittpunkten auf das Triangulations-Raster aus Kapitel&nbsp;05), werden kollineare
+          Randpunkte zwischen allen beteiligten Flächen vor dem zweiten Mesh-Aufbau noch einmal
+          synchronisiert — ein bewusst schmales Sicherheitsnetz gegen genau diese, seit dem frühen Mesh
+          deutlich seltener gewordene Restdivergenz.
         </p>
         <p>
-          Was am Ende übrig bleibt, sind Randkanten, die keine Gegenkante gefunden haben — echte Lücken.
-          Diese werden zu geschlossenen Ringen zusammengesetzt, aber <em>nur</em> dort, wo jeder
-          durchlaufene Vertex höchstens einen ein- und einen ausgehenden Kandidaten hat; an
-          nicht-mannigfaltigen Verzweigungen bleiben die Kanten bewusst unangetastet, statt eine
-          möglicherweise falsche Ringzuordnung zu raten. Jeder gefundene Ring wird entweder als inneres
-          Loch einer bestehenden Fläche erkannt (liegt er innerhalb der Ebenentoleranz auf ihr) oder als
-          <strong>neue Roof-Fläche</strong> angelegt — eine tatsächliche Lücke, die geschlossen werden
-          musste.
+          Auf dem zweiten Halbkantenmesh entscheidet dann eine <strong>Breitensuche mit
+          Paritätspropagation</strong>, beginnend bei einer Ground-Fläche, welche Flächen umgedreht
+          werden müssen, damit alle Normalen konsistent nach außen zeigen: Für jede über eine
+          gemeinsame Kante erreichte Nachbarfläche legt die Richtung dieser einen Kante fest, ob sie
+          gegenüber der aktuellen Fläche geflippt werden muss oder nicht; wird eine Fläche über zwei
+          unterschiedliche Pfade erreicht, die sich in dieser Frage widersprechen, liegt ein echter
+          Orientierungskonflikt vor und die Fläche gilt als nicht heilbar. Kanten mit mehr als zwei
+          Ownern (nicht-mannigfaltig — z. B. First oder Grat zweier Dachflächen über einer
+          Wand-Traufe) werden dabei separat erkannt und, wo geometrisch eindeutig lösbar, über den
+          Schnittpunkt der drei beteiligten Ebenen aufgelöst, bevor die Paritätsprüfung beginnt.
+        </p>
+        <p>
+          Was danach übrig bleibt — Halbkanten ohne Gegenkante —, sind die tatsächlich offenen
+          Randkanten; welche Flächen an einem Vertex zusammentreffen (Grundlage für
+          Kapitel&nbsp;07), ergibt sich spiegelbildlich aus den GEMATCHTEN Halbkanten. Beide Mengen
+          werden direkt aus dem Mesh gelesen, nicht durch einen erneuten Kanten-Scan ermittelt.
         </p>
       </div>
 
@@ -1304,7 +1378,7 @@
               <polygon points="70,150 210,150 260,60 130,45" fill="none" stroke="var(--ink-muted)" stroke-width="1.6" stroke-dasharray="5 4"></polygon>
               <circle cx="70" cy="150" r="3.5" fill="var(--ink)"></circle><circle cx="210" cy="150" r="3.5" fill="var(--ink)"></circle>
               <circle cx="260" cy="60" r="3.5" fill="var(--ink)"></circle><circle cx="130" cy="45" r="3.5" fill="var(--ink)"></circle>
-              <text x="165" y="180" text-anchor="middle" fill="var(--ink-muted)">übrige, nicht gematchte Kanten (Grad≤2)</text>
+              <text x="165" y="180" text-anchor="middle" fill="var(--ink-muted)">offene Randkanten (Halbkanten ohne Twin)</text>
             </g>
             <g stroke="var(--ink-muted)" stroke-width="1.6" fill="none">
               <line x1="300" y1="105" x2="350" y2="105"></line>
@@ -1319,6 +1393,34 @@
         </div>
         <figcaption>Findet sich für einen geschlossenen Restring keine passende bestehende Fläche, entsteht eine neue Fläche mit generierter GmlId und einer Korrektur-Markierung — sichtbar im Audit-Trail der geheilten Datei.</figcaption>
       </figure>
+
+      <div class="prose">
+        <p>
+          Die offenen Randkanten werden zu geschlossenen Ringen zusammengesetzt, aber <em>nur</em>
+          dort, wo jeder durchlaufene Vertex höchstens einen ein- und einen ausgehenden Kandidaten hat.
+          Trifft an einem Vertex mehr als eine sonst getrennte Randschleife zusammen — etwa eine
+          Dachgaube, die ihre Trägerfläche nur an ihren Eckpunkten berührt —, wird dieser Punkt vorher
+          je beteiligter Schleife auf einen koordinatengleichen Duplikat-Vertex aufgeteilt, damit jede
+          Schleife danach eindeutig für sich verfolgbar ist; bleibt eine Verzweigung dennoch mehrdeutig,
+          bleibt sie unangetastet, statt eine möglicherweise falsche Zuordnung zu raten. Jeder so
+          gefundene Ring wird entweder als inneres Loch einer bestehenden Fläche erkannt (liegt er
+          innerhalb der Ebenentoleranz auf ihr) oder als <strong>neue Roof-Fläche</strong> angelegt —
+          eine tatsächliche Lücke, die geschlossen werden musste.
+        </p>
+      </div>
+
+      <div class="callout">
+        <b>Architektur im Umbau:</b> Aktuell bestehen noch zwei getrennte Halbkantenmesh-Instanzen —
+        eine frühe über die Rohringe (liefert konforme Randfolgen VOR der Reparatur, Kapitel&nbsp;04)
+        und eine späte über die reparierten Konturen (treibt Orientierung und Lochbildung, dieses
+        Kapitel). Das noch nicht abgeschlossene Ziel ist eine <strong>einzige durchgehende
+        Halbkantenstruktur</strong>, die die Nachbarschaft aller Flächen bereits kennt, BEVOR eine
+        einzelne Fläche lokal repariert wird — die surface-lokale Reparatur würde dann von Anfang an
+        auf bekannter Topologie aufsetzen, statt sie erst danach über Ebenenabstand und
+        Punkttoleranz wieder mühsam zu rekonstruieren. Die weiterhin nötige Randpunkt-Synchronisation
+        vor dem zweiten Mesh-Aufbau (siehe oben) ist genau die Lücke, die dieser letzte Schritt
+        schließen soll.
+      </div>
     </section>
 
     <!-- ================= 07 PLANARITAET ================= -->
