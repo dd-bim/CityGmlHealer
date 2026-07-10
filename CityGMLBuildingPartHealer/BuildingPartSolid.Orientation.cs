@@ -335,6 +335,8 @@ public sealed partial class BuildingPartSolid
         public static int AdjacencyConflict;
         public static int PropagationConflict;
         public static int PropagationConflictResolved;
+        public static int SynchronizeCollinearPointsChanged;
+        public static int RedundantSyntheticEdgeResolved;
         public static int RingFinderFail;
         public static int PlaneFail;
         public static int LeftoverEdgesAtEnd;
@@ -361,6 +363,8 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Adjacency-Konflikt (davon Non-Manifold={NonManifoldConflicts}, PairFlip={PairFlipConflicts}): {AdjacencyConflict}");
             Console.WriteLine($"  Propagation-Konflikt (BFS-Rückkante inkonsistent): {PropagationConflict}");
             Console.WriteLine($"  Propagation-Konflikt per Synthetic-Point-Revert aufgelöst (D7): {PropagationConflictResolved}");
+            Console.WriteLine($"  SynchronizeCollinearPoints hat mind. 1x etwas geändert (Parts): {SynchronizeCollinearPointsChanged}");
+            Console.WriteLine($"  Redundante Synthetic-Edge per D2 aufgelöst (Kanten): {RedundantSyntheticEdgeResolved}");
             Console.WriteLine($"  RingFinder fehlgeschlagen: {RingFinderFail}");
             Console.WriteLine($"  Plane-Erstellung für neue Dachfläche fehlgeschlagen: {PlaneFail}");
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
@@ -641,6 +645,7 @@ public sealed partial class BuildingPartSolid
         // erreichten (in der Praxis nahezu immer bereits vollständigen) Stand weitergemacht.
         int guard = participants.Count + 4;
         bool changed;
+        bool anyChange = false;
         do
         {
             changed = false;
@@ -654,7 +659,11 @@ public sealed partial class BuildingPartSolid
                         changed = true;
                 }
             }
+            if (changed) anyChange = true;
         } while (changed && guard-- > 0);
+#if DEBUG
+        if (anyChange) Diagnostics.SynchronizeCollinearPointsChanged++;
+#endif
     }
 
     /// <summary>
@@ -746,7 +755,12 @@ public sealed partial class BuildingPartSolid
             if (syntheticEndpoint < 0)
                 continue;
 
-            minorityContour.TryRevertSyntheticPoint(syntheticEndpoint);
+            if (minorityContour.TryRevertSyntheticPoint(syntheticEndpoint))
+            {
+#if DEBUG
+                Diagnostics.RedundantSyntheticEdgeResolved++;
+#endif
+            }
         }
     }
 
