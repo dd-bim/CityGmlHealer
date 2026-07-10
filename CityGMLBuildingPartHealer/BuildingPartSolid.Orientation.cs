@@ -333,6 +333,7 @@ public sealed partial class BuildingPartSolid
         public static int LeftoverEdgesAtEnd;
         public static int SuccessViaRings;
         public static int ShortPinchEdgeCollapsed;
+        public static int ShortPinchMeshBuildFailed;
         public static int NonManifoldEdgeMergeCandidate;
         public static int NonManifoldEdgePinch;
         public static int EdgePinchLenBucket0;
@@ -359,7 +360,7 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Plane-Erstellung für neue Dachfläche fehlgeschlagen: {PlaneFail}");
             Console.WriteLine($"  Übrig gebliebene Kanten am Ende (nicht alle Ringe zugeordnet): {LeftoverEdgesAtEnd}");
             Console.WriteLine($"  Erfolgreich über Ring-Verarbeitung: {SuccessViaRings}");
-            Console.WriteLine($"  Kurze Kanten-Pinches per Punktkollaps aufgelöst (D4): {ShortPinchEdgeCollapsed}");
+            Console.WriteLine($"  Kurze Kanten-Pinches per Punktkollaps aufgelöst (D4): {ShortPinchEdgeCollapsed}, Mesh-Aufbau fehlgeschlagen: {ShortPinchMeshBuildFailed}");
             Console.WriteLine($"  Non-Manifold-Klassifikation: Kante-Merge-Kandidat={NonManifoldEdgeMergeCandidate}, Kante-Pinch={NonManifoldEdgePinch}, Vertex-Pinch={NonManifoldVertexPinch}");
             Console.WriteLine($"  Kante-Pinch Längenverteilung: <5cm={EdgePinchLenBucket0}, 5-10cm={EdgePinchLenBucket1}, 10-20cm={EdgePinchLenBucket2}, 20-50cm={EdgePinchLenBucket3}, 50cm-1m={EdgePinchLenBucket4}, >1m={EdgePinchLenBucket5}");
             Console.WriteLine($"  Vertex-Pinch-Auflösung (D3): aufgelöst={VertexPinchResolved}, nicht eindeutig auflösbar={VertexPinchUnresolved}");
@@ -896,19 +897,39 @@ public sealed partial class BuildingPartSolid
     /// zu). Nach dem Kollaps hat der kanonische Punkt alle beteiligten Flächen als Nachbarn — ein
     /// gewöhnlicher Mehrflächen-Eckpunkt, den <see cref="TryRecalculateVertex"/> bereits korrekt
     /// verarbeitet. Sicherheitsnetz: erst bei ALLEN Ownern prüfen, ob
-    /// <see cref="SurfaceContour.TryRemovePoint"/> dort strukturell möglich ist (Grad-2-
+    /// <see cref="HalfEdgeMesh.CanRemoveVertex"/> dort strukturell möglich ist (Grad-2-
     /// Vorbedingung), bevor irgendeine Mutation committet wird — scheitert es für auch nur einen
     /// Owner, bleibt die Kante komplett unangetastet.
+    /// <para>
+    /// Design Break „Vollständige Halbkantenumstellung" Schritt N3: baut ein eigenes, frühes
+    /// <see cref="HalfEdgeMesh"/> (statt <see cref="BuildEdgeOwnerMap"/> auf
+    /// <c>SurfaceContours[s].Edges</c>), nutzt dessen <see cref="HalfEdgeMesh.NonManifoldGroups"/>
+    /// zur Kandidatensuche und die N1-Mutationsprimitive (<see cref="HalfEdgeMesh.CanRemoveVertex"/>/
+    /// <see cref="HalfEdgeMesh.TryRemoveVertex"/>) zur Mutation; am Ende wird die neue Ringtopologie
+    /// je betroffener Surface über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben.
+    /// Scheitert der Mesh-Aufbau (Sicherheitsnetz — an dieser Pipeline-Stelle, vor D6, theoretisch
+    /// nicht für jede Kontur garantiert), bleibt diese Methode für den Durchlauf ein No-Op, exakt
+    /// wie heute, wenn sie schlicht keine passende Kante findet.
+    /// </para>
     /// </summary>
     private void TryCollapseShortPinchEdges(BitSet participants)
     {
-        var edgeOwners = BuildEdgeOwnerMap(participants);
+        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        {
+#if DEBUG
+            Diagnostics.ShortPinchMeshBuildFailed++;
+#endif
+            return;
+        }
 
         var pointSpan = CollectionsMarshal.AsSpan(Points);
-        foreach (var ((a, b), owners) in edgeOwners)
+        var touchedSurfaces = new BitSet();
+
+        foreach (var group in mesh.NonManifoldGroups)
         {
-            if (owners.Count <= 2)
-                continue;
+            int a = group.VertexA;
+            int b = group.VertexB;
+            var owners = group.OwnerSurfaces;
 
             bool coplanarPairFound = false;
             for (int i = 0; i < owners.Count && !coplanarPairFound; i++)
@@ -931,12 +952,13 @@ public sealed partial class BuildingPartSolid
             if (lengthSquared >= Precision.PinchEdgeThreshold * Precision.PinchEdgeThreshold)
                 continue;
 
-            // a < b (Schlüssel-Normalisierung oben) — a als kanonischen Punkt behalten, b entfernen.
-            // Erst bei ALLEN Ownern die Machbarkeit prüfen, bevor irgendeine Mutation committet wird.
+            // a < b (Schlüssel-Normalisierung in AssignTwinsAndVertexRefs) — a als kanonischen
+            // Punkt behalten, b entfernen. Erst bei ALLEN Ownern die Machbarkeit prüfen, bevor
+            // irgendeine Mutation committet wird.
             bool allRemovable = true;
             foreach (int s in owners)
             {
-                if (!SurfaceContours[s].CanRemovePoint(b))
+                if (!mesh.CanRemoveVertex(s, b))
                 {
                     allRemovable = false;
                     break;
@@ -947,18 +969,34 @@ public sealed partial class BuildingPartSolid
 
             foreach (int s in owners)
             {
-#if DEBUG
-                int crossCheckSurfaceD4 = s;
-                var crossCheckMeshD4 = BeginCrossCheck(crossCheckSurfaceD4, m => m.TryRemoveVertex(crossCheckSurfaceD4, b));
-#endif
-                SurfaceContours[s].TryRemovePoint(b);
-#if DEBUG
-                EndCrossCheck("D4-RemoveVertex", crossCheckMeshD4, crossCheckSurfaceD4);
-#endif
+                mesh.TryRemoveVertex(s, b);
+                touchedSurfaces.Add(s);
             }
 #if DEBUG
             Diagnostics.ShortPinchEdgeCollapsed++;
 #endif
+        }
+
+        foreach (int s in touchedSurfaces)
+        {
+            if (!mesh.TryGetSurfaceRings(s, out var globalIndices, out var ringOffsets))
+                continue;
+
+            var edges = new HashSet<OrientedEdge>(globalIndices.Count);
+            var points = new BitSet();
+            for (int r = 0; r < ringOffsets.Count - 1; r++)
+            {
+                int start = ringOffsets[r];
+                int end = ringOffsets[r + 1];
+                for (int i = start; i < end; i++)
+                {
+                    int src = globalIndices[i];
+                    int tgt = globalIndices[i + 1 == end ? start : i + 1];
+                    edges.Add(new OrientedEdge(src, tgt));
+                    points.Add(src);
+                }
+            }
+            SurfaceContours[s].ReplaceTopology(points, edges);
         }
     }
 

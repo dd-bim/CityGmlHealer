@@ -60,6 +60,19 @@ public sealed class SurfaceContour
         SyntheticPointOrigins = [];
     }
 
+    /// <summary>
+    /// Ersetzt <see cref="Edges"/>/<see cref="PointIndices"/> in-place (Objektidentität bleibt
+    /// erhalten, <see cref="Area"/>/<see cref="SyntheticPointOrigins"/> unangetastet) — für Aufrufer,
+    /// die die Ringtopologie aus einer anderen Quelle (z. B. einem <see cref="HalfEdgeMesh"/> nach
+    /// einer dortigen Mutation, Design Break „Vollständige Halbkantenumstellung" Schritt N3)
+    /// zurückschreiben, ohne die private-set-Beschränkung der beiden Properties zu umgehen.
+    /// </summary>
+    public void ReplaceTopology(BitSet pointIndices, HashSet<OrientedEdge> edges)
+    {
+        PointIndices = pointIndices;
+        Edges = edges;
+    }
+
     public bool IsInValid => PointIndices.Count < 3 || Edges.Count < 3;
 
     public bool IsTriangle => PointIndices.Count == 3;

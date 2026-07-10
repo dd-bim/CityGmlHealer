@@ -139,21 +139,7 @@ public sealed class HalfEdgeMesh
     /// </summary>
     public bool TryRemoveVertex(int surface, int vertex)
     {
-        int incomingHe = -1, outgoingHe = -1;
-        foreach (int he in HalfEdgesOfSurface(surface))
-        {
-            if (_origin[he] == vertex)
-            {
-                if (outgoingHe >= 0) return false;
-                outgoingHe = he;
-            }
-            if (_origin[_next[he]] == vertex)
-            {
-                if (incomingHe >= 0) return false;
-                incomingHe = he;
-            }
-        }
-        if (incomingHe < 0 || outgoingHe < 0 || incomingHe == outgoingHe)
+        if (!TryFindIncidentHalfEdges(surface, vertex, out int incomingHe, out int outgoingHe))
             return false;
 
         int outgoingRingIndex = _surfaceRingOffset[surface] + _ring[outgoingHe];
@@ -162,6 +148,36 @@ public sealed class HalfEdgeMesh
 
         _next[incomingHe] = _next[outgoingHe];
         return true;
+    }
+
+    /// <summary>
+    /// Prüft ohne Mutation, ob <see cref="TryRemoveVertex"/> für diesen Vertex gelingen würde (genau
+    /// eine ein- und eine ausgehende Halbkante innerhalb <paramref name="surface"/>). Spiegelt
+    /// <see cref="SurfaceContour.CanRemovePoint"/> — für Aufrufer, die erst bei ALLEN beteiligten
+    /// Surfaces die Machbarkeit sicherstellen müssen, bevor irgendeine Mutation committet wird.
+    /// </summary>
+    public bool CanRemoveVertex(int surface, int vertex)
+        => TryFindIncidentHalfEdges(surface, vertex, out _, out _);
+
+    /// <summary>Sucht die (genau) eine eingehende und eine ausgehende Halbkante an <paramref name="vertex"/> innerhalb <paramref name="surface"/>. Liefert <c>false</c> bei Grad ≠ 2.</summary>
+    private bool TryFindIncidentHalfEdges(int surface, int vertex, out int incoming, out int outgoing)
+    {
+        incoming = -1;
+        outgoing = -1;
+        foreach (int he in HalfEdgesOfSurface(surface))
+        {
+            if (_origin[he] == vertex)
+            {
+                if (outgoing >= 0) return false;
+                outgoing = he;
+            }
+            if (_origin[_next[he]] == vertex)
+            {
+                if (incoming >= 0) return false;
+                incoming = he;
+            }
+        }
+        return incoming >= 0 && outgoing >= 0 && incoming != outgoing;
     }
 
     /// <summary>
