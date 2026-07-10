@@ -465,6 +465,57 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Vollständige Halbkantenumstellung", Schritt N2): vergleicht
+    /// <see cref="HalfEdgeMesh.NonManifoldGroups"/> (bereits beim Mesh-Aufbau ermittelt) mit den
+    /// &gt;2-Owner-Einträgen aus <see cref="BuildEdgeOwnerMap"/> (unabhängig aus
+    /// <c>SurfaceContours[s].Edges</c> ermittelt) — beide MÜSSEN dieselben Vertex-Paare mit
+    /// derselben Owner-Menge liefern, da sie dieselbe zugrunde liegende Datenquelle beschreiben.
+    /// </summary>
+    public static class NonManifoldGroupDiagnostics
+    {
+        public static int Compared, Identical, Mismatch;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== HalfEdgeMesh.NonManifoldGroups Cross-Check (Design Break N2) ===");
+            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
+        }
+    }
+
+    private void CrossCheckNonManifoldGroups(HalfEdgeMesh mesh, BitSet participants)
+    {
+        var edgeOwners = BuildEdgeOwnerMap(participants);
+        var expected = new Dictionary<(int, int), HashSet<int>>();
+        foreach (var (key, owners) in edgeOwners)
+        {
+            if (owners.Count > 2)
+                expected[key] = [.. owners];
+        }
+
+        var actual = new Dictionary<(int, int), HashSet<int>>();
+        foreach (var group in mesh.NonManifoldGroups)
+            actual[(group.VertexA, group.VertexB)] = [.. group.OwnerSurfaces];
+
+        NonManifoldGroupDiagnostics.Compared++;
+        bool identical = expected.Count == actual.Count;
+        if (identical)
+        {
+            foreach (var (key, owners) in expected)
+            {
+                if (!actual.TryGetValue(key, out var actualOwners) || !owners.SetEquals(actualOwners))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+        }
+        if (identical)
+            NonManifoldGroupDiagnostics.Identical++;
+        else
+            NonManifoldGroupDiagnostics.Mismatch++;
+    }
+
+    /// <summary>
     /// Klassifiziert, bei einer Kante mit mehr als zwei Ownern (echter Non-Manifold-Fund, von
     /// <see cref="HalfEdgeMesh.TryBuild"/> als Non-Manifold-Halbkante erkannt), ob unter den Ownern
     /// ein koplanares Paar existiert (Diederwinkel-Cosinus ≥ 0.7071, dieselbe Schwelle wie
@@ -1107,6 +1158,7 @@ public sealed partial class BuildingPartSolid
         }
 #if DEBUG
         HalfEdgeMesh.Diagnostics.Accumulate(stats);
+        CrossCheckNonManifoldGroups(mesh, participants);
 #endif
 
         if (stats.NonManifoldEdges > 0)

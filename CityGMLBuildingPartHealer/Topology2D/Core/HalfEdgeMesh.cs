@@ -32,6 +32,20 @@ public sealed class HalfEdgeMesh
     private int[] _surfaceRingOffset = [];
     private int[] _ringStartHalfEdge = [];
     private int[] _vertexFirstHalfEdge = [];
+    private List<NonManifoldGroup>? _nonManifoldGroups;
+
+    /// <summary>
+    /// Eine Kante (ungerichtetes Vertex-Paar) mit mehr als zwei Ownern, samt der Surfaces, die sie
+    /// sich teilen — Design Break „Vollständige Halbkantenumstellung", Schritt N2: exponiert, was
+    /// <see cref="AssignTwinsAndVertexRefs"/> ohnehin schon berechnet (bisher nur gezählt, siehe
+    /// <see cref="BuildStats.NonManifoldEdges"/>), damit ein künftiger Aufrufer nicht mehr
+    /// unabhängig aus <c>SurfaceContours[s].Edges</c> neu ermitteln muss
+    /// (<c>BuildingPartSolid.BuildEdgeOwnerMap</c>).
+    /// </summary>
+    public readonly record struct NonManifoldGroup(int VertexA, int VertexB, IReadOnlyList<int> OwnerSurfaces);
+
+    /// <summary>Alle Non-Manifold-Gruppen (≥3 Owner) dieses Meshs — leer, falls keine gefunden wurden.</summary>
+    public IReadOnlyList<NonManifoldGroup> NonManifoldGroups => (IReadOnlyList<NonManifoldGroup>?)_nonManifoldGroups ?? [];
 
     public int HalfEdgeCount => _origin.Count;
 
@@ -534,7 +548,7 @@ public sealed class HalfEdgeMesh
         }
 
         int boundary = 0, nonManifold = 0;
-        foreach (var halfEdges in keyToHalfEdges.Values)
+        foreach (var (key, halfEdges) in keyToHalfEdges)
         {
             if (halfEdges.Count == 1)
             {
@@ -546,6 +560,10 @@ public sealed class HalfEdgeMesh
                 // Echter Non-Manifold-Fund (>=3 Owner derselben Kante) — bleibt unverpaart
                 // (Twin=-1), analog zum heutigen NonManifoldConflicts-Fall.
                 nonManifold++;
+                var owners = new List<int>(halfEdges.Count);
+                foreach (int he in halfEdges)
+                    owners.Add(_surface[he]);
+                (_nonManifoldGroups ??= []).Add(new NonManifoldGroup(key.Item1, key.Item2, owners));
                 continue;
             }
 
