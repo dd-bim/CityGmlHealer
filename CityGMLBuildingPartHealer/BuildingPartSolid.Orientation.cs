@@ -142,8 +142,11 @@ public sealed partial class BuildingPartSolid
         // Offene Randkantenmenge + PointSurfaces direkt aus dem bereits gebauten HalfEdgeMesh
         // ableiten (Design Break M5) — statt eines erneuten Scans über SurfaceContours[s].Edges.
         // Das Mesh wurde VOR Anwendung von flipOf gebaut (Adjazenz/Twins sind flip-invariant), die
-        // Richtung einer offenen Kante hängt aber von flipOf[Surface(he)] ab, s. u.
-        var edges = new Dictionary<OrientedEdge, int>();
+        // Richtung einer offenen Kante hängt aber von flipOf[Surface(he)] ab, s. u. Die offene
+        // Randkantenmenge lebt seit Design Break Schritt 7 in einem gemeinsamen BoundaryGraph statt
+        // einem losen Dictionary — D3 (TrySeparatePinchLoops) und RingFinder lesen/mutieren
+        // denselben Graphen direkt, statt je eigenständig ihre Adjazenz neu aufzubauen.
+        var boundary = new BoundaryGraph();
         var usedVertices = new BitSet[VertexCount];
         for (int i = 0; i < usedVertices.Length; i++)
         {
@@ -169,12 +172,12 @@ public sealed partial class BuildingPartSolid
             int surface = mesh.Surface(he);
             if (flipOf[surface])
                 (src, tgt) = (tgt, src);
-            edges[new OrientedEdge(src, tgt)] = surface;
+            boundary.Add(src, tgt, surface);
         }
 
         PointSurfaces.AddRange(usedVertices);
 
-        if (edges.Count == 0)
+        if (boundary.Count == 0)
         {
             // All edges are connected, so the mesh is closed
             return true;
@@ -185,14 +188,14 @@ public sealed partial class BuildingPartSolid
         // auflösen, BEVOR RingFinder sie mangels eindeutiger Fortsetzung unangetastet lässt. Rein
         // additiv/opportunistisch: bleibt danach dennoch ein Grad->2-Knoten übrig, greift unten
         // exakt der bisherige Fehlerpfad.
-        TrySeparatePinchLoops(edges);
+        TrySeparatePinchLoops(boundary);
         // TrySeparatePinchLoops kann Points.Add(...) auslösen (Pinch-Vertex-Duplizierung); die davor
         // erfasste pointSpan kann dadurch auf ein reallozierte, veraltetes Backing-Array zeigen —
         // vor jeder weiteren Verwendung neu erfassen.
         pointSpan = CollectionsMarshal.AsSpan(Points);
 
         // Schließe Ringe
-        if (!RingFinder.TryExtractSafeRings(edges, out var rings))
+        if (!RingFinder.TryExtractSafeRings(boundary, out var rings))
         {
 #if DEBUG
             Diagnostics.RingFinderFail++;
@@ -304,15 +307,15 @@ public sealed partial class BuildingPartSolid
         }
 
 #if DEBUG
-        if (edges.Count != 0)
+        if (boundary.Count != 0)
         {
             Diagnostics.LeftoverEdgesAtEnd++;
-            ClassifyNonManifoldVertices(edges);
+            ClassifyNonManifoldVertices(boundary);
         }
         else
             Diagnostics.SuccessViaRings++;
 #endif
-        return edges.Count == 0;
+        return boundary.Count == 0;
     }
 
 #if DEBUG
@@ -433,25 +436,16 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Klassifiziert übrig gebliebene, von <see cref="RingFinder.TryExtractSafeRings"/> bewusst nicht
-    /// extrahierte Randkanten (<paramref name="leftoverEdges"/>): ein Vertex, an dem mehr als zwei
+    /// extrahierte Randkanten (<paramref name="leftoverBoundary"/>): ein Vertex, an dem mehr als zwei
     /// dieser Kanten enden bzw. beginnen, ist ein Berührpunkt zweier sonst getrennter Randschleifen
     /// (Vertex-Pinch) — <see cref="RingFinder"/> lehnt das korrekt ab, statt eine der beiden
     /// Schleifen zu erraten. Rein additive Diagnose-Zählung, kein Zustand wird verändert.
     /// </summary>
-    private void ClassifyNonManifoldVertices(Dictionary<OrientedEdge, int> leftoverEdges)
+    private void ClassifyNonManifoldVertices(BoundaryGraph leftoverBoundary)
     {
-        var incidence = new Dictionary<int, int>();
-        foreach (var edge in leftoverEdges.Keys)
+        foreach (int vertex in leftoverBoundary.TouchedVertices)
         {
-            incidence.TryGetValue(edge.Source, out int sourceCount);
-            incidence[edge.Source] = sourceCount + 1;
-            incidence.TryGetValue(edge.Target, out int targetCount);
-            incidence[edge.Target] = targetCount + 1;
-        }
-
-        foreach (int count in incidence.Values)
-        {
-            if (count > 2)
+            if (leftoverBoundary.Degree(vertex) > 2)
                 Diagnostics.NonManifoldVertexPinch++;
         }
     }
@@ -469,41 +463,45 @@ public sealed partial class BuildingPartSolid
     /// aufgelöst (monoton sinkende Zahl verbleibender Pinch-Vertices); <c>guard</c> ist reine
     /// Sicherheitsobergrenze.
     /// </summary>
-    private void TrySeparatePinchLoops(Dictionary<OrientedEdge, int> edges)
+    private void TrySeparatePinchLoops(BoundaryGraph boundary)
     {
-        int guard = edges.Count + 4;
-        while (TrySeparatePinchLoopsPass(edges) && guard-- > 0)
+        int guard = boundary.Count + 4;
+        while (TrySeparatePinchLoopsPass(boundary) && guard-- > 0)
         {
             // Nächster Durchlauf: TrySeparatePinchLoopsPass baut degree/outBySource aus dem jetzt
-            // bereits mutierten edges-Stand neu auf — vormals blockierte Vertices (deren
+            // bereits mutierten Boundary-Stand neu auf — vormals blockierte Vertices (deren
             // blockierender Nachbar inzwischen aufgelöst wurde) können jetzt gelingen.
         }
     }
 
     /// <summary>
     /// Ein einzelner Durchlauf: löst Vertex-Pinches in den übrig gebliebenen Randkanten
-    /// <paramref name="edges"/> auf, bevor <see cref="RingFinder.TryExtractSafeRings"/> aufgerufen
-    /// wird: an einem Vertex mit Grad > 2 berühren sich mehrere sonst getrennte Randschleifen im
-    /// selben 3D-Punkt (z. B. eine Dachgaube, die nur an ihren Eckpunkten die Hauptdachfläche
-    /// berührt) — <see cref="RingFinder"/> lehnt das dort korrekt ab, statt eine der Schleifen zu
-    /// erraten. Für jede so beteiligte Schleife außer einer wird der Pinch-Vertex auf einen neuen,
-    /// koordinatengleichen Punkt dupliziert (reine Index-Duplizierung, keine neue Geometrie); danach
-    /// hat der ursprüngliche Vertex überall Grad ≤ 2, und die nachfolgende, unveränderte
-    /// Ring-zu-Fläche-Zuordnung (inkl. Loch-Bildung in der Trägerfläche, siehe unten) kann jede
-    /// Schleife eigenständig verarbeiten. Rein additiv/opportunistisch: kann eine Schleife nicht
-    /// eindeutig verfolgt werden (z. B. weil sie durch einen weiteren, noch unbehandelten
+    /// (<paramref name="boundary"/>) auf, bevor <see cref="RingFinder.TryExtractSafeRings"/>
+    /// aufgerufen wird: an einem Vertex mit Grad > 2 berühren sich mehrere sonst getrennte
+    /// Randschleifen im selben 3D-Punkt (z. B. eine Dachgaube, die nur an ihren Eckpunkten die
+    /// Hauptdachfläche berührt) — <see cref="RingFinder"/> lehnt das dort korrekt ab, statt eine der
+    /// Schleifen zu erraten. Für jede so beteiligte Schleife außer einer wird der Pinch-Vertex auf
+    /// einen neuen, koordinatengleichen Punkt dupliziert (reine Index-Duplizierung, keine neue
+    /// Geometrie); danach hat der ursprüngliche Vertex überall Grad ≤ 2, und die nachfolgende,
+    /// unveränderte Ring-zu-Fläche-Zuordnung (inkl. Loch-Bildung in der Trägerfläche, siehe unten)
+    /// kann jede Schleife eigenständig verarbeiten. Rein additiv/opportunistisch: kann eine Schleife
+    /// nicht eindeutig verfolgt werden (z. B. weil sie durch einen weiteren, noch unbehandelten
     /// Pinch-Vertex läuft), bleibt der betroffene Vertex in DIESEM Durchlauf unangetastet — ein
     /// Folgedurchlauf (<see cref="TrySeparatePinchLoops"/>) kann ihn lösen, sobald der blockierende
     /// Nachbar aufgelöst ist; bleibt er auch dann blockiert, greift der bisherige Fehlerpfad
     /// (<c>LeftoverEdgesAtEnd</c>) unverändert, kein Korrektheitsrisiko gegenüber dem Verhalten vor
     /// diesem Schritt. Liefert <c>true</c>, wenn in diesem Durchlauf mindestens ein Vertex aufgelöst
     /// wurde (Signal für <see cref="TrySeparatePinchLoops"/>, einen weiteren Durchlauf zu versuchen).
+    /// Baut dazu weiterhin einen EIGENEN, für diesen Durchlauf eingefrorenen Grad-Snapshot
+    /// (<c>degree</c>/<c>outBySource</c>) — bewusst unverändert gegenüber vor Design Break Schritt 7
+    /// (siehe Doc-Kommentar oben): nur die Quelle (<paramref name="boundary"/> statt einem losen
+    /// Dictionary) und das Mutationsziel ändern sich, nicht diese Snapshot-Semantik.
     /// </summary>
-    private bool TrySeparatePinchLoopsPass(Dictionary<OrientedEdge, int> edges)
+    private bool TrySeparatePinchLoopsPass(BoundaryGraph boundary)
     {
         var degree = new Dictionary<int, int>();
         var outBySource = new Dictionary<int, List<OrientedEdge>>();
-        foreach (var edge in edges.Keys)
+        foreach (var edge in boundary.Entries.Keys)
         {
             degree.TryGetValue(edge.Source, out int s);
             degree[edge.Source] = s + 1;
@@ -568,20 +566,20 @@ public sealed partial class BuildingPartSolid
                 PointSurfaces.Add(new BitSet());
 
                 var firstOld = loopEdges[0];
-                edges.Remove(firstOld, out int ownerFirst);
+                boundary.Remove(firstOld, out int ownerFirst);
                 var lastOld = loopEdges[^1];
 
                 if (lastOld == firstOld)
                 {
                     // Einzelne Kante bildet die gesamte Schleife (Vertex -> Vertex direkt, ein
                     // theoretischer Grenzfall): beide Enden auf den neuen Punkt umschreiben.
-                    edges[new OrientedEdge(newIndex, newIndex)] = ownerFirst;
+                    boundary.Add(newIndex, newIndex, ownerFirst);
                     continue;
                 }
 
-                edges[new OrientedEdge(newIndex, firstOld.Target)] = ownerFirst;
-                edges.Remove(lastOld, out int ownerLast);
-                edges[new OrientedEdge(lastOld.Source, newIndex)] = ownerLast;
+                boundary.Add(newIndex, firstOld.Target, ownerFirst);
+                boundary.Remove(lastOld, out int ownerLast);
+                boundary.Add(lastOld.Source, newIndex, ownerLast);
             }
         }
 
