@@ -386,18 +386,18 @@ public static class SurfaceCheck
     /// </param>
     /// <summary>
     /// Design Break „Solid-weite Dreiecksstruktur" Stufe 6 (produktive Nutzung von
-    /// <see cref="GlobalTriangleMesh"/>/<see cref="TriangulationTopology"/>): versucht ZUERST, die
-    /// bereits vorhandene, laufend synchron gehaltene <paramref name="storedTopology"/>
-    /// (<c>BuildingPartSolid.SurfaceTopologies</c>, durch <c>RefreshSurfaceGlobalStructures</c> nach
-    /// jeder Kontur-Mutation aktuell gehalten) per <see cref="Triangulation.TryRehost"/> wieder in
-    /// eine benutzbare Triangulation zu verwandeln (nur Neu-Projektion der Ganzzahl-Koordinaten aus
-    /// den AKTUELLEN 3D-Punkten, KEINE erneute Bowyer-Watson-Einfügung/Constraint-Suche) statt bei
-    /// jedem Export komplett neu von Grund auf zu triangulieren
-    /// (<see cref="TryFastTriangles"/>/<see cref="Triangulation.TryCreate"/>). Schlägt das aus
-    /// irgendeinem Grund fehl (keine Topologie vorhanden, Rehost scheitert, Interior-Extraktion
-    /// scheitert), fällt diese Methode vollständig auf den bisherigen, komplett unabhängig von
-    /// <paramref name="storedTopology"/> arbeitenden Dynamisch-Pfad zurück -- identisches Verhalten
-    /// zu vorher, kein Korrektheitsrisiko.
+    /// <see cref="GlobalTriangleMesh"/>/<see cref="TriangulationTopology"/>), Stufe 6b (Fallback
+    /// entfernt): nutzt AUSSCHLIESSLICH die bereits vorhandene, laufend synchron gehaltene
+    /// <paramref name="storedTopology"/> (<c>BuildingPartSolid.SurfaceTopologies</c>, durch
+    /// <c>RefreshSurfaceGlobalStructures</c> nach jeder Kontur-Mutation aktuell gehalten) per
+    /// <see cref="Triangulation.TryRehost"/> (nur Neu-Projektion der Ganzzahl-Koordinaten aus den
+    /// AKTUELLEN 3D-Punkten, KEINE erneute Bowyer-Watson-Einfügung/Constraint-Suche). Der frühere,
+    /// komplett unabhängige Dynamisch-Pfad (<see cref="GetTrianglesDynamic"/>, weiterhin im Code
+    /// vorhanden, aber NICHT mehr aufgerufen) ist bewusst nicht mehr Teil dieser Kette — bewusst in
+    /// Kauf genommener Rückschritt für die zuvor per Fallback abgefangenen ~0,4% der Fälle (DDn), bis
+    /// dafür ein eigener, auf der gespeicherten Topologie aufbauender Lösungsweg existiert. Ziel:
+    /// ein sauberer, einspuriger Pfad als Vorbereitung für das spätere Aufräumen des inzwischen toten
+    /// Dynamisch-Codes (siehe <c>plan_iplane_diagnostics_cleanup</c>-Notiz).
     /// </summary>
     internal static bool GetTriangles(
         string surfaceId,
@@ -409,6 +409,9 @@ public static class SurfaceCheck
         out int[] triangles,
         out bool degenerateContour)
     {
+        triangles = [];
+        degenerateContour = false;
+
         if (storedTopology is not null
             && TryGetTrianglesFromStoredTopology(storedTopology, surfacePlane, precision, inputPoints3d,
                 out triangles, out degenerateContour))
@@ -418,10 +421,11 @@ public static class SurfaceCheck
 #endif
             return true;
         }
+
 #if DEBUG
-        ExportViaStoredTopologyDiagnostics.FallbackToDynamic++;
+        ExportViaStoredTopologyDiagnostics.Failed++;
 #endif
-        return GetTrianglesDynamic(precision, surfacePlane, surfaceContour, inputPoints3d, out triangles, out degenerateContour);
+        return false;
     }
 
     /// <summary>Siehe <see cref="GetTriangles"/>-Doku. Rein lesend, mutiert <paramref name="storedTopology"/> nicht.</summary>
@@ -457,16 +461,16 @@ public static class SurfaceCheck
     }
 
 #if DEBUG
-    /// <summary>Batch-Diagnose für <see cref="GetTriangles"/> (Design Break „Solid-weite Dreiecksstruktur" Stufe 6).</summary>
+    /// <summary>Batch-Diagnose für <see cref="GetTriangles"/> (Design Break „Solid-weite Dreiecksstruktur" Stufe 6b, kein Fallback mehr).</summary>
     public static class ExportViaStoredTopologyDiagnostics
     {
         public static int Success;
-        public static int FallbackToDynamic;
+        public static int Failed;
 
         public static void PrintSummary()
         {
-            Console.WriteLine("=== SurfaceCheck.GetTriangles ueber gespeicherte Topologie (Design Break Stufe 6) ===");
-            Console.WriteLine($"  Erfolgreich via GlobalMesh/SurfaceTopologies: {Success}, Fallback auf dynamischen Neuaufbau: {FallbackToDynamic}");
+            Console.WriteLine("=== SurfaceCheck.GetTriangles ueber gespeicherte Topologie (Design Break Stufe 6b, kein Fallback) ===");
+            Console.WriteLine($"  Erfolgreich via GlobalMesh/SurfaceTopologies: {Success}, fehlgeschlagen (kein Fallback mehr): {Failed}");
         }
     }
 #endif
