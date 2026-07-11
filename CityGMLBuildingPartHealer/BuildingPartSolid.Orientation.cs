@@ -206,6 +206,18 @@ public sealed partial class BuildingPartSolid
         int t6NewSurfaceIndexBaseline = SurfaceContours.Count;
 #endif
 
+#if DEBUG
+        // Design Break „Triangulations-Endspiel" T6c: A/B-Messung, ob D3 (TrySeparatePinchLoops) für
+        // RingFinder nach T5d überhaupt noch notwendig ist -- Klon des Boundary-Zustands VOR D3 bauen,
+        // RingFinder DIREKT (ohne D3) darauf laufen lassen, Ergebnis unten mit dem produktiven (MIT D3)
+        // Ergebnis vergleichen. Rein additiv/lesend (eigener Klon, keine Auswirkung auf `boundary`).
+        var t6cCloneBoundary = new BoundaryGraph();
+        foreach (var (edge, surface) in boundary.Entries)
+            t6cCloneBoundary.Add(edge.Source, edge.Target, surface);
+        bool t6cCloneRingFinderOk = RingFinder.TryExtractSafeRings(t6cCloneBoundary, out _);
+        bool t6cCloneFullyResolved = t6cCloneRingFinderOk && t6cCloneBoundary.Count == 0;
+#endif
+
         // Vertex-Pinches (Grad > 2: mehrere sonst getrennte Randschleifen berühren sich im selben
         // Punkt, z. B. eine Dachgaube, die nur an ihren Eckpunkten die Hauptdachfläche berührt)
         // auflösen, BEVOR RingFinder sie mangels eindeutiger Fortsetzung unangetastet lässt. Rein
@@ -218,7 +230,11 @@ public sealed partial class BuildingPartSolid
         pointSpan = CollectionsMarshal.AsSpan(Points);
 
         // Schließe Ringe
-        if (!RingFinder.TryExtractSafeRings(boundary, out var rings))
+        bool t6cRingFinderOk = RingFinder.TryExtractSafeRings(boundary, out var rings);
+#if DEBUG
+        T6cDiagnostics.Record(t6cCloneFullyResolved, t6cRingFinderOk && boundary.Count == 0);
+#endif
+        if (!t6cRingFinderOk)
         {
 #if DEBUG
             Diagnostics.RingFinderFail++;
@@ -799,6 +815,42 @@ public sealed partial class BuildingPartSolid
     /// Vorab-Trennung korrekt trägt (direkter Test der T3-Lektion: Winding-Number klassifiziert
     /// Grad-4-Hubs bereits selbstständig). Rein additiv/lesend bzgl. der produktiven Heilung.
     /// </summary>
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T6c): vergleicht, ob
+    /// <see cref="RingFinder.TryExtractSafeRings"/> die nach T5d verbleibende offene Randkantenmenge
+    /// bereits OHNE D3-Vorbehandlung (<see cref="TrySeparatePinchLoops"/>) vollständig auflösen kann
+    /// (Klon-Lauf VOR D3, siehe Aufrufstelle) gegen das tatsächliche produktive Ergebnis MIT D3. Ein
+    /// Aufruf, bei dem der Klon (ohne D3) NICHT vollständig auflöst, aber die Produktion (mit D3) DOCH,
+    /// ist der direkte Beleg, dass D3 noch echte Arbeit leistet. Rein additiv/lesend.
+    /// </summary>
+    public static class T6cDiagnostics
+    {
+        public static int Compared;
+        public static int D3Unnecessary;
+        public static int D3Necessary;
+        public static int NeitherResolved;
+        public static int CloneResolvedButProductionDidNot;
+
+        public static void Record(bool cloneFullyResolved, bool productionFullyResolved)
+        {
+            Compared++;
+            if (cloneFullyResolved && productionFullyResolved) D3Unnecessary++;
+            else if (!cloneFullyResolved && productionFullyResolved) D3Necessary++;
+            else if (!cloneFullyResolved && !productionFullyResolved) NeitherResolved++;
+            else CloneResolvedButProductionDidNot++;
+        }
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T6c, D3-Notwendigkeit fuer RingFinder) ===");
+            Console.WriteLine($"  Verglichen={Compared}");
+            Console.WriteLine($"  D3 unnoetig (RingFinder loest auch ohne D3 vollstaendig auf)={D3Unnecessary}");
+            Console.WriteLine($"  D3 noetig (nur MIT D3 vollstaendig aufgeloest)={D3Necessary}");
+            Console.WriteLine($"  Weder mit noch ohne D3 vollstaendig aufgeloest={NeitherResolved}");
+            Console.WriteLine($"  Unerwartet: ohne D3 aufgeloest, MIT D3 nicht (sollte nie auftreten)={CloneResolvedButProductionDidNot}");
+        }
+    }
+
     public static class T6EndgameDiagnostics
     {
         public static int ComponentsConsidered;
