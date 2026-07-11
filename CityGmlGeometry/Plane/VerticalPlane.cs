@@ -342,16 +342,6 @@ public sealed class VerticalPlane : IPlane
         => new VerticalPlane(_mean, -Normal, -_axisX, PointIndices, OutlierIndices);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)
-    {
-        var pxy = point.GetLower();
-        var d = pxy - _meanXY;
-        double dist = Vector128.Dot(d, _normalXY);
-        differenceSquared = dist * dist;
-        return Vector256.Create(Vector128.FusedMultiplyAdd(_normalXY, Vector128.Create(-dist), pxy), point.GetUpper());
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector128<double> ProjectToLocal(in Vector256<double> point3d)
     {
         double px = Vector128.Dot(point3d.GetLower() - _meanXY, _axisXy);

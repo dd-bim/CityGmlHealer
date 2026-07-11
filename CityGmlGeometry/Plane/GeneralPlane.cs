@@ -68,15 +68,6 @@ public sealed class GeneralPlane : IPlane
         => new GeneralPlane(_mean, -Normal, _axisX, -_axisY, PointIndices, OutlierIndices);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)
-    {
-        var d = point - _mean;
-        double dist = Vector256.Dot(d, Normal);
-        differenceSquared = dist * dist;
-        return Vector256.FusedMultiplyAdd(Normal, Vector256.Create(-dist), point);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector128<double> ProjectToLocal(in Vector256<double> point3d)
     {
         var d = point3d - _mean;

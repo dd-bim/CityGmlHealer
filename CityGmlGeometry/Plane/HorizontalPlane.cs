@@ -36,14 +36,6 @@ public sealed class HorizontalPlane : IPlane
     public IPlane Flipped() => this;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)
-    {
-        double difference = point[2] - _meanZ;
-        differenceSquared = difference * difference;
-        return point.WithElement(2, _meanZ);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector128<double> ProjectToLocal(in Vector256<double> point3d)
         => Vector128.Create(point3d[0] - _meanX, _meanY - point3d[1]);
 

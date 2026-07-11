@@ -25,7 +25,6 @@ public interface IPlane
     double D { get; }
 
     IPlane Flipped();
-    Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared);
     Vector128<double> ProjectToLocal(in Vector256<double> point3d);
     Vector256<double> ProjectToGlobal(in Vector128<double> point2d);
 
@@ -42,16 +41,6 @@ public interface IPlane
             points2d[i] = ProjectToLocal(points3d[i]);
         }
         return points2d;
-    }
-
-    Vector256<double>[] ProjectToGlobal(ReadOnlySpan<Vector128<double>> points2d)
-    {
-        var points3d = new Vector256<double>[points2d.Length];
-        for (int i = 0; i < points2d.Length; i++)
-        {
-            points3d[i] = ProjectToGlobal(points2d[i]);
-        }
-        return points3d;
     }
 
     /// <summary>
