@@ -222,6 +222,7 @@ internal class Program
                 BuildingPartSolid.Stufe2PersistenceDiagnostics.PrintSummary();
                 BuildingPartSolid.GlobalMeshDiagnostics.PrintSummary();
                 BuildingPartSolid.GhostStitchDiagnostics.PrintSummary();
+                BuildingPartSolid.Stufe5RefreshDiagnostics.PrintSummary();
 #endif
             }
             catch (Exception ex)

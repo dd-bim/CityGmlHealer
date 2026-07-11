@@ -321,6 +321,9 @@ public sealed partial class BuildingPartSolid
                 if (allMapped)
                 {
                     SurfaceContours[minSurfaceIndex].ReplaceTopology(newContourPoints, newContourEdges);
+                    // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: GlobalMesh/SurfaceTopologies/
+                    // SurfaceLocalCoords2D nach jeder Kontur-Mutation synchron halten.
+                    RefreshSurfaceGlobalStructures(minSurfaceIndex, pointSpan);
                     usedTriangulation = true;
 #if DEBUG
                     Diagnostics.RingAssignmentViaTriangulation++;
@@ -557,6 +560,8 @@ public sealed partial class BuildingPartSolid
             }
 
             SurfaceContours[surfaceIndex].ReplaceTopology(newContourPoints, newContourEdges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle oben.
+            RefreshSurfaceGlobalStructures(surfaceIndex, pointSpan);
             foreach (var edge in edges)
                 boundary.Remove(edge, out _);
 #if DEBUG
@@ -1043,6 +1048,174 @@ public sealed partial class BuildingPartSolid
         return result;
     }
 
+    /// <summary>
+    /// Baut aus bereits projizierten lokalen 2D-Punkten (<paramref name="local2d"/>, indiziert über
+    /// <paramref name="globalToLocal"/>) und der TATSÄCHLICHEN Randkantenmenge einer Fläche
+    /// (<paramref name="globalEdges"/>) über den produktiven Dedup+Sort+Constrain-Pfad (identisch zu
+    /// <c>SurfaceCheck.TryFastPath</c>) eine frische Triangulation und liest deren Randkontur aus
+    /// (zurückübersetzt in globale Punktindizes) -- wahlweise mit dynamischer
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/>) oder fester
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) Skala.
+    /// </summary>
+    private bool TryRebuildContourFromScratch(ReadOnlySpan<Vector128<double>> local2d,
+        Dictionary<int, int> globalToLocal, HashSet<OrientedEdge> globalEdges, Vector128<double> origin,
+        bool useFixed, out HashSet<OrientedEdge> edgesGlobal)
+    {
+        return TryRebuildContourFromScratch(local2d, globalToLocal, globalEdges, origin, useFixed,
+            out edgesGlobal, out _, out _);
+    }
+
+    /// <summary>
+    /// Wie die Kurzform oben, liefert zusätzlich die aufgebaute <see cref="Topology2D.Indexed.Triangulation"/>
+    /// selbst und die Lokal→Global-Abbildung (für <see cref="Topology2D.Indexed.Triangulation.ExportTopology"/>,
+    /// siehe Design Break „Solid-weite Dreiecksstruktur" Stufe 5: <c>RefreshSurfaceGlobalStructures</c>
+    /// nutzt exakt denselben, bereits seit Stufe 1 verifizierten Dedup+Sort+Constrain-Pfad). Bewusst NICHT
+    /// DEBUG-only (anders als die Kurzform-Aufrufer aus Stufe 1/1b): Stufe 5 ruft diese Methode PRODUKTIV auf.
+    /// </summary>
+    private bool TryRebuildContourFromScratch(ReadOnlySpan<Vector128<double>> local2d,
+        Dictionary<int, int> globalToLocal, HashSet<OrientedEdge> globalEdges, Vector128<double> origin,
+        bool useFixed, out HashSet<OrientedEdge> edgesGlobal,
+        out Topology2D.Indexed.Triangulation? triangulation, out int[] vertexToGlobal)
+    {
+        edgesGlobal = [];
+        triangulation = null;
+        vertexToGlobal = [];
+
+        Vector128<double> scaleToInteger;
+        double deduplicationTolerance;
+        if (useFixed)
+        {
+            Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2d, origin, Precision.Decimals,
+                out scaleToInteger, out _, out deduplicationTolerance, Precision.PointThreshold);
+        }
+        else
+        {
+            var max = Vector128.Create(double.MinValue);
+            foreach (var p in local2d) max = Vector128.Max(max, p);
+            if (!Topology2D.Indexed.Triangulation.TryDetermineGridScale(origin, max, Precision.PointThreshold,
+                    out scaleToInteger, out _, out deduplicationTolerance))
+                return false;
+        }
+
+        if (!Topology2D.Indexed.Triangulation.DeduplicateAndSortFirstFace(local2d, origin, scaleToInteger,
+                deduplicationTolerance, out var uniqueGridPoints, out var mapping))
+            return false;
+
+        if (!Topology2D.Indexed.Triangulation.TryCreate(uniqueGridPoints, out var t) || t is null)
+            return false;
+
+        foreach (var edge in globalEdges)
+        {
+            if (!globalToLocal.TryGetValue(edge.Source, out int posSrc)
+                || !globalToLocal.TryGetValue(edge.Target, out int posTgt))
+                return false; // Kante referenziert einen Punkt ausserhalb PointIndices -- inkonsistent, abbrechen.
+            if (!t.TryConstrainSegmentSnapped(mapping[posSrc], mapping[posTgt]))
+                return false;
+        }
+
+        if (!t.TryGetBoundaryContour(Precision, Vector128<double>.Zero, Vector128<double>.Zero,
+                requireUniformWinding: false, out _, out var boundaryEdges, out _))
+            return false;
+
+        // Lokal->global zurückuebersetzen: mapping[i] ist der finale Triangulation-Vertex fuer die
+        // i-te Position in local2d -- den Rueckweg braucht ein Array, da mapping nur global->local geht.
+        var localToGlobal = new int[uniqueGridPoints.Length];
+        Array.Fill(localToGlobal, -1);
+        foreach (var (gi, pos) in globalToLocal)
+            localToGlobal[mapping[pos]] = gi;
+
+        foreach (var edge in boundaryEdges)
+        {
+            int gs = localToGlobal[edge.Source];
+            int gt = localToGlobal[edge.Target];
+            if (gs < 0 || gt < 0) return false;
+            edgesGlobal.Add(new OrientedEdge(gs, gt));
+        }
+
+        triangulation = t;
+        vertexToGlobal = localToGlobal;
+        return true;
+    }
+
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 5: hält <see cref="SurfaceTopologies"/>/
+    /// <see cref="SurfaceLocalCoords2D"/>/<see cref="GlobalMesh"/> nach einer Kontur-Mutation
+    /// (<see cref="SurfaceContour.ReplaceTopology"/>) synchron -- Aufrufstelle nach JEDER
+    /// ReplaceTopology-Stelle (D2/D4/D6/T3/T5d). Baut die Fläche komplett neu über den bereits
+    /// verifizierten festen Dedup+Sort+Constrain-Pfad (identisch zu <see cref="BuildFixedLocalCoords2D"/>/
+    /// <see cref="CrossCheckFixedGridScale"/>), hängt das Ergebnis als NEUEN Block an
+    /// <see cref="GlobalMesh"/> an — der alte Block bleibt als toter, unreferenzierter Rest im Array
+    /// stehen (unschädlich: <see cref="GlobalMesh"/> wird ausschließlich über
+    /// <see cref="SurfaceGlobalMeshStartTriangle"/> je Fläche adressiert, kein Scan über das
+    /// Gesamtarray). Bei Fehlschlag (Überlauf/Dedup/Constrain) bleiben alle drei Strukturen
+    /// UNVERÄNDERT (alter, ggf. veralteter Schnappschuss) — kein Korrektheitsrisiko, da noch kein
+    /// produktiver Leser existiert (Stufe 4s Cross-Check zeigte bereits, dass genau diese Staleness
+    /// die Stitching-Erfolgsquote begrenzt — dieser Schritt behebt das für zukünftige Leser).
+    /// </summary>
+    private void RefreshSurfaceGlobalStructures(int surfaceIndex, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        var contour = SurfaceContours[surfaceIndex];
+        var plane = SurfacePlanes[surfaceIndex];
+        var pointIndices = contour.PointIndices;
+        var edges = contour.Edges;
+
+        if (pointIndices.Count < 3 || edges.Count < 3)
+            return;
+
+        bool flipAxisY = CalibrateAxisYFlip(plane, Centroid, plane.Normal);
+
+        var globalToLocal = new Dictionary<int, int>(pointIndices.Count);
+        var local2d = new List<Vector128<double>>(pointIndices.Count);
+        foreach (int gi in pointIndices)
+        {
+            globalToLocal[gi] = local2d.Count;
+            local2d.Add(ProjectToLocalFixedAxis(pointSpan[gi], Centroid, plane.Normal, GlobalAxis, flipAxisY));
+        }
+
+        if (!TryRebuildContourFromScratch(CollectionsMarshal.AsSpan(local2d), globalToLocal, edges,
+                Vector128<double>.Zero, useFixed: true, out _, out var triangulation, out var vertexToGlobal)
+            || triangulation is null)
+        {
+#if DEBUG
+            Stufe5RefreshDiagnostics.RefreshFailed++;
+#endif
+            return;
+        }
+
+        var topology = triangulation.ExportTopology(vertexToGlobal);
+        SurfaceTopologies[surfaceIndex] = topology;
+        SurfaceGlobalMeshStartTriangle[surfaceIndex] = GlobalMesh.AppendTopology(topology);
+
+        var coords = new Dictionary<int, Vector128<long>>(vertexToGlobal.Length);
+        var triPoints = triangulation.Points;
+        for (int i = 0; i < vertexToGlobal.Length; i++)
+        {
+            if (vertexToGlobal[i] >= 0)
+                coords[vertexToGlobal[i]] = triPoints[i];
+        }
+        SurfaceLocalCoords2D[surfaceIndex] = coords;
+        DebugEarlyNormal[surfaceIndex] = plane.Normal;
+
+#if DEBUG
+        Stufe5RefreshDiagnostics.RefreshSucceeded++;
+#endif
+    }
+
+#if DEBUG
+    /// <summary>Batch-Diagnose für <see cref="RefreshSurfaceGlobalStructures"/> (Design Break „Solid-weite Dreiecksstruktur" Stufe 5).</summary>
+    public static class Stufe5RefreshDiagnostics
+    {
+        public static int RefreshSucceeded;
+        public static int RefreshFailed;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 5 (GlobalMesh-Pflege bei Kontur-Mutation) ===");
+            Console.WriteLine($"  Erfolgreich aktualisiert={RefreshSucceeded}, fehlgeschlagen (alter Stand bleibt)={RefreshFailed}");
+        }
+    }
+#endif
+
 #if DEBUG
     private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
     {
@@ -1465,74 +1638,6 @@ public sealed partial class BuildingPartSolid
             else
                 GhostStitchDiagnostics.SymmetryBroken++;
         }
-    }
-
-    /// <summary>
-    /// Baut aus bereits projizierten lokalen 2D-Punkten (<paramref name="local2d"/>, indiziert über
-    /// <paramref name="globalToLocal"/>) und der TATSÄCHLICHEN Randkantenmenge einer Fläche
-    /// (<paramref name="globalEdges"/>) über den produktiven Dedup+Sort+Constrain-Pfad (identisch zu
-    /// <c>SurfaceCheck.TryFastPath</c>) eine frische Triangulation und liest deren Randkontur aus
-    /// (zurückübersetzt in globale Punktindizes) -- wahlweise mit dynamischer
-    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/>) oder fester
-    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) Skala.
-    /// </summary>
-    private bool TryRebuildContourFromScratch(ReadOnlySpan<Vector128<double>> local2d,
-        Dictionary<int, int> globalToLocal, HashSet<OrientedEdge> globalEdges, Vector128<double> origin,
-        bool useFixed, out HashSet<OrientedEdge> edgesGlobal)
-    {
-        edgesGlobal = [];
-
-        Vector128<double> scaleToInteger;
-        double deduplicationTolerance;
-        if (useFixed)
-        {
-            Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2d, origin, Precision.Decimals,
-                out scaleToInteger, out _, out deduplicationTolerance, Precision.PointThreshold);
-        }
-        else
-        {
-            var max = Vector128.Create(double.MinValue);
-            foreach (var p in local2d) max = Vector128.Max(max, p);
-            if (!Topology2D.Indexed.Triangulation.TryDetermineGridScale(origin, max, Precision.PointThreshold,
-                    out scaleToInteger, out _, out deduplicationTolerance))
-                return false;
-        }
-
-        if (!Topology2D.Indexed.Triangulation.DeduplicateAndSortFirstFace(local2d, origin, scaleToInteger,
-                deduplicationTolerance, out var uniqueGridPoints, out var mapping))
-            return false;
-
-        if (!Topology2D.Indexed.Triangulation.TryCreate(uniqueGridPoints, out var t) || t is null)
-            return false;
-
-        foreach (var edge in globalEdges)
-        {
-            if (!globalToLocal.TryGetValue(edge.Source, out int posSrc)
-                || !globalToLocal.TryGetValue(edge.Target, out int posTgt))
-                return false; // Kante referenziert einen Punkt ausserhalb PointIndices -- inkonsistent, abbrechen.
-            if (!t.TryConstrainSegmentSnapped(mapping[posSrc], mapping[posTgt]))
-                return false;
-        }
-
-        if (!t.TryGetBoundaryContour(Precision, Vector128<double>.Zero, Vector128<double>.Zero,
-                requireUniformWinding: false, out _, out var boundaryEdges, out _))
-            return false;
-
-        // Lokal->global zurückuebersetzen: mapping[i] ist der finale Triangulation-Vertex fuer die
-        // i-te Position in local2d -- den Rueckweg braucht ein Array, da mapping nur global->local geht.
-        var localToGlobal = new int[uniqueGridPoints.Length];
-        Array.Fill(localToGlobal, -1);
-        foreach (var (gi, pos) in globalToLocal)
-            localToGlobal[mapping[pos]] = gi;
-
-        foreach (var edge in boundaryEdges)
-        {
-            int gs = localToGlobal[edge.Source];
-            int gt = localToGlobal[edge.Target];
-            if (gs < 0 || gt < 0) return false;
-            edgesGlobal.Add(new OrientedEdge(gs, gt));
-        }
-        return true;
     }
 
     /// <summary>Temporäre Batch-Diagnose zur Kategorisierung der Fehlschlagsursachen in <see cref="FindHolesAndOrientSurfaces"/>.</summary>
@@ -1999,6 +2104,7 @@ public sealed partial class BuildingPartSolid
         int guard = participants.Count + 4;
         bool changed;
         bool anyChange = false;
+        var touchedSurfaces = new BitSet();
         do
         {
             changed = false;
@@ -2009,7 +2115,10 @@ public sealed partial class BuildingPartSolid
                 {
                     if (si == sj) continue;
                     if (contourI.AddCollinearPoints(Precision, pointSpan, SurfaceContours[sj].PointIndices))
+                    {
                         changed = true;
+                        touchedSurfaces.Add(si);
+                    }
                 }
             }
             if (changed) anyChange = true;
@@ -2017,6 +2126,13 @@ public sealed partial class BuildingPartSolid
 #if DEBUG
         if (anyChange) Diagnostics.SynchronizeCollinearPointsChanged++;
 #endif
+        // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: AddCollinearPoints mutiert die Kontur
+        // DIREKT (SplitEdge), nicht über ReplaceTopology -- GlobalMesh/SurfaceTopologies/
+        // SurfaceLocalCoords2D müssen daher hier separat aufgefrischt werden. Einmal je betroffener
+        // Fläche NACH dem gesamten Fixpunkt-Durchlauf (nicht pro Einzelpunkt), um redundante
+        // Neutriangulierung zu vermeiden.
+        foreach (int s in touchedSurfaces)
+            RefreshSurfaceGlobalStructures(s, pointSpan);
     }
 
     /// <summary>
@@ -2152,6 +2268,8 @@ public sealed partial class BuildingPartSolid
                 }
             }
             SurfaceContours[s].ReplaceTopology(points, edges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle.
+            RefreshSurfaceGlobalStructures(s, CollectionsMarshal.AsSpan(Points));
         }
     }
 
@@ -2267,6 +2385,8 @@ public sealed partial class BuildingPartSolid
                 }
             }
             SurfaceContours[s].ReplaceTopology(points, edges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle.
+            RefreshSurfaceGlobalStructures(s, CollectionsMarshal.AsSpan(Points));
         }
     }
 
@@ -2428,6 +2548,8 @@ public sealed partial class BuildingPartSolid
                 }
             }
             SurfaceContours[s].ReplaceTopology(points, edges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle.
+            RefreshSurfaceGlobalStructures(s, CollectionsMarshal.AsSpan(Points));
         }
     }
 
