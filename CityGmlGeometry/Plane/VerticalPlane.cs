@@ -80,8 +80,12 @@ public sealed class VerticalPlane : IPlane
 
         edgeX /= lenX; // Normalisieren der lokalen X-Achse
 
-        // 3. Die Normale steht senkrecht auf der Wandrichtung: (-y, x)
-        var normalXY = Vector128.Create(-edgeX[1], edgeX[0]);
+        // 3. Die Normale steht senkrecht auf der Wandrichtung: (y, -x) -- Konvention muss mit
+        // CalculatePlane (>=4 Punkte, axisX = (-ny, nx), also normal = -R90(axisX)) uebereinstimmen;
+        // vorher wurde hier +R90(axisX) verwendet, ein tatsaechlich entgegengesetztes Vorzeichen
+        // (Root-Cause der seit Stufe-1b unerklaerten Haendigkeits-Restinkonsistenz bei Waenden,
+        // die aus genau 3 Punkten gefittet werden).
+        var normalXY = Vector128.Create(edgeX[1], -edgeX[0]);
         var normal = Vector256.Create(normalXY, Vector128<double>.Zero);
 
         // 4. Schwerpunkt (Mean) berechnen (3D)
