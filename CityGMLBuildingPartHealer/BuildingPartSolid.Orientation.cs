@@ -197,6 +197,15 @@ public sealed partial class BuildingPartSolid
             return true;
         }
 
+#if DEBUG
+        // Design Break „Triangulations-Endspiel" T6a: Baseline VOR D3/RingFinder/T3/T4 -- jede Surface
+        // mit Index >= dieser Baseline wird ausschließlich vom T4-Neue-Surface-Block weiter unten in
+        // DIESEM Aufruf angelegt (einzige Stelle in dieser Methode, die SurfaceContours erweitert).
+        // Grundlage für den T6a-Cross-Check, der den Komponenten-basierten Neue-Surface-Ansatz gegen
+        // das tatsächliche, produktive D3+RingFinder+T4-Ergebnis vergleicht.
+        int t6NewSurfaceIndexBaseline = SurfaceContours.Count;
+#endif
+
         // Vertex-Pinches (Grad > 2: mehrere sonst getrennte Randschleifen berühren sich im selben
         // Punkt, z. B. eine Dachgaube, die nur an ihren Eckpunkten die Hauptdachfläche berührt)
         // auflösen, BEVOR RingFinder sie mangels eindeutiger Fortsetzung unangetastet lässt. Rein
@@ -453,6 +462,7 @@ public sealed partial class BuildingPartSolid
             Diagnostics.SuccessViaRings++;
 
         CrossCheckTriangulationEndgame(participants, pointSpan);
+        CrossCheckComponentBasedNewSurfaces(participants, pointSpan, boundarySnapshot, t6NewSurfaceIndexBaseline);
 #endif
         return boundary.Count == 0;
     }
@@ -682,6 +692,186 @@ public sealed partial class BuildingPartSolid
         assignedSurfacePerComponent = [.. assignedList];
         return result;
     }
+
+    /// <summary>
+    /// Design Break „Triangulations-Endspiel" T6a: baut aus einer Komponenten-Kantenliste (roh, aus
+    /// <see cref="AssignBoundaryComponentsToNearestSurface"/>s <c>componentEdgeGroups</c>) genau wie
+    /// der bestehende, produktive T4-Block „Offene Ringe werden neues Surface" eine eigenständige neue
+    /// Surface: eigener Ebenen-Fit (<see cref="IPlane.TryCreate"/>) + Triangulation-Patch
+    /// (<see cref="Topology2D.SurfaceCheck.TryCreatePolygonPatch"/>). Randkanten-Richtungskonvention
+    /// (<c>edge.Flipped</c>) identisch zu T4 — dort wird pro Ring-Walk-Schritt <c>(tgt, src)</c> aus
+    /// den ORIGINAL-Randkanten <c>(src, tgt)</c> gebildet, hier äquivalent pro Kante direkt geflippt,
+    /// da eine Komponente (anders als ein <see cref="RingFinder"/>-Ring) keine zyklische Walk-Reihenfolge
+    /// hat/braucht — die resultierende Kanten-/Punktmenge ist dieselbe (identisch zum bereits per DDn
+    /// verifizierten T5c-Baustein, hier für T6a wiederhergestellt). Bei Erfolg werden neue Punkte
+    /// (Snap-Rounding) exakt wie in T4 an <see cref="Points"/>/<see cref="PointSurfaces"/> angehängt
+    /// (leere <see cref="BitSet"/> je neuem Punkt — von <see cref="Surface.RecalculatePoints"/> wegen
+    /// <c>incidentSurfaces.Count == 0</c> übersprungen, daher auch nach Abschluss der produktiven
+    /// Heilung als reiner DEBUG-Cross-Check gefahrlos aufrufbar).
+    /// </summary>
+    private bool TryBuildComponentSurface(List<OrientedEdge> componentEdges, ref ReadOnlySpan<Vector256<double>> pointSpan,
+        out IPlane? plane, out SurfaceContour? contour)
+    {
+        plane = null;
+        contour = null;
+
+        var contourPoints = new BitSet();
+        foreach (var edge in componentEdges)
+        {
+            contourPoints.Add(edge.Source);
+            contourPoints.Add(edge.Target);
+        }
+
+        if (!IPlane.TryCreate(PlaneKind.General, Precision, pointSpan, contourPoints, out var fittedPlane) || fittedPlane is null)
+        {
+#if DEBUG
+            T6EndgameDiagnostics.PlaneFitFail++;
+#endif
+            return false;
+        }
+
+        var localPoints2d = new List<Vector128<double>>(componentEdges.Count);
+        var globalToLocal = new Dictionary<int, int>(componentEdges.Count);
+        var localEdges = new List<OrientedEdge>(componentEdges.Count);
+        var localMin = Vector128.Create(double.MaxValue);
+        var localMax = Vector128.Create(double.MinValue);
+
+        // Lokale Funktion nimmt pointSpan explizit als Parameter entgegen -- ref-ähnliche Typen dürfen
+        // sonst nicht implizit eingefangen werden (CS9108, gleiche Lektion wie im T4-Block).
+        int LocalIndexOf(int globalIndex, ReadOnlySpan<Vector256<double>> points3d)
+        {
+            if (globalToLocal.TryGetValue(globalIndex, out int li))
+                return li;
+            li = localPoints2d.Count;
+            var p2d = fittedPlane.ProjectToLocal(points3d[globalIndex]);
+            localPoints2d.Add(p2d);
+            globalToLocal[globalIndex] = li;
+            localMin = Vector128.Min(localMin, p2d);
+            localMax = Vector128.Max(localMax, p2d);
+            return li;
+        }
+
+        foreach (var edge in componentEdges)
+        {
+            localEdges.Add(new OrientedEdge(LocalIndexOf(edge.Target, pointSpan), LocalIndexOf(edge.Source, pointSpan)));
+        }
+
+        if (!Topology2D.SurfaceCheck.TryCreatePolygonPatch("T6CrossCheck", Precision, fittedPlane, pointSpan,
+                localMin, localMax, CollectionsMarshal.AsSpan(localPoints2d), CollectionsMarshal.AsSpan(localEdges),
+                out var newPoints3d, out var patchedContour, out _, out _)
+            || patchedContour is null)
+        {
+#if DEBUG
+            T6EndgameDiagnostics.PatchFail++;
+#endif
+            return false;
+        }
+
+        if (newPoints3d.Length > 0)
+        {
+            Points.AddRange(newPoints3d);
+            for (int newIdx = 0; newIdx < newPoints3d.Length; newIdx++)
+                PointSurfaces.Add(new BitSet());
+            pointSpan = CollectionsMarshal.AsSpan(Points);
+        }
+
+        plane = fittedPlane;
+        contour = patchedContour;
+        return true;
+    }
+
+#if DEBUG
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T6a): misst, ob der
+    /// Komponenten-basierte Neue-Surface-Ansatz (<see cref="TryBuildComponentSurface"/>, identischer
+    /// Ebenen-Fit+Patch-Mechanismus wie T4, nur auf per Union-Find gebildeten Komponenten statt
+    /// <see cref="RingFinder"/>-Ringen) den heute produktiven D3+RingFinder+T4-Pfad ersetzen könnte —
+    /// OHNE die vorherige Zuordnungsentscheidung zu bestehenden Flächen (T5d) zu wiederholen: nur
+    /// Komponenten, für die <see cref="AssignBoundaryComponentsToNearestSurface"/> überhaupt KEINEN
+    /// Kandidaten fand (<c>bestSurface == -1</c> — strukturell garantiert dieselbe Menge, die auch
+    /// nach T5d noch in <c>boundary</c> verbleibt), werden betrachtet. Vergleicht zusätzlich
+    /// aggregiert (pro Aufruf von <see cref="FindHolesAndOrientSurfaces"/>) die Anzahl so gebauter
+    /// Surfaces gegen die tatsächlich vom produktiven T4-Block neu angelegten (Surfaces mit Index
+    /// &gt;= der vor D3/RingFinder erfassten Baseline — <see cref="TryBuildComponentSurface"/>s eigene
+    /// <see cref="Points"/>/<see cref="PointSurfaces"/>-Mutationen sind dabei inert, siehe dessen
+    /// Doc-Kommentar). Misst außerdem separat, wie viele Komponenten INTERN einen Pinch-Vertex (Grad
+    /// &gt; 2 innerhalb der Komponente selbst) enthalten und ob der Patch sie OHNE jede D3-artige
+    /// Vorab-Trennung korrekt trägt (direkter Test der T3-Lektion: Winding-Number klassifiziert
+    /// Grad-4-Hubs bereits selbstständig). Rein additiv/lesend bzgl. der produktiven Heilung.
+    /// </summary>
+    public static class T6EndgameDiagnostics
+    {
+        public static int ComponentsConsidered;
+        public static int PlaneFitFail;
+        public static int PatchFail;
+        public static int BuildSucceeded;
+        public static int ComponentsWithInternalPinch;
+        public static int InternalPinchBuildSucceeded;
+        public static int CallsCompared;
+        public static int CallsCountMatch;
+        public static int CallsCountMismatch;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T6a, Komponente->neue Flaeche ohne D3/RingFinder) ===");
+            Console.WriteLine($"  Betrachtete Komponenten (kein Kandidat fuer bestehende Flaeche)={ComponentsConsidered}");
+            Console.WriteLine($"  Ebenen-Fit fehlgeschlagen={PlaneFitFail}, Patch fehlgeschlagen={PatchFail}, erfolgreich gebaut={BuildSucceeded}");
+            Console.WriteLine($"  Komponenten mit internem Pinch-Vertex={ComponentsWithInternalPinch}, davon ohne D3 erfolgreich gebaut={InternalPinchBuildSucceeded}");
+            Console.WriteLine($"  Aufrufe verglichen={CallsCompared}, Anzahl neuer Flaechen stimmt ueberein={CallsCountMatch}, weicht ab={CallsCountMismatch}");
+        }
+    }
+
+    /// <summary>Siehe <see cref="T6EndgameDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>, wenn <see cref="SurfaceContours"/> bereits final mutiert ist.</summary>
+    private void CrossCheckComponentBasedNewSurfaces(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan,
+        List<OrientedEdge> boundarySnapshot, int newSurfaceIndexBaseline)
+    {
+        if (boundarySnapshot.Count == 0) return;
+
+        AssignBoundaryComponentsToNearestSurface(boundarySnapshot, participants, pointSpan,
+            out var componentEdgeGroups, out var assignedSurfacePerComponent);
+
+        int builtThisCall = 0;
+        for (int i = 0; i < componentEdgeGroups.Count; i++)
+        {
+            if (assignedSurfacePerComponent[i] >= 0)
+                continue; // hat einen Kandidaten -- gehoert strukturell zu T5d, nicht zum Neue-Surface-Fall.
+
+            var componentEdges = componentEdgeGroups[i];
+            T6EndgameDiagnostics.ComponentsConsidered++;
+
+            var degree = new Dictionary<int, int>();
+            foreach (var edge in componentEdges)
+            {
+                degree.TryGetValue(edge.Source, out int ds);
+                degree[edge.Source] = ds + 1;
+                degree.TryGetValue(edge.Target, out int dt);
+                degree[edge.Target] = dt + 1;
+            }
+            bool hasInternalPinch = false;
+            foreach (var d in degree.Values)
+            {
+                if (d > 2) { hasInternalPinch = true; break; }
+            }
+            if (hasInternalPinch)
+                T6EndgameDiagnostics.ComponentsWithInternalPinch++;
+
+            if (!TryBuildComponentSurface(componentEdges, ref pointSpan, out _, out _))
+                continue;
+
+            T6EndgameDiagnostics.BuildSucceeded++;
+            builtThisCall++;
+            if (hasInternalPinch)
+                T6EndgameDiagnostics.InternalPinchBuildSucceeded++;
+        }
+
+        int producedByProduction = SurfaceContours.Count - newSurfaceIndexBaseline;
+        T6EndgameDiagnostics.CallsCompared++;
+        if (builtThisCall == producedByProduction)
+            T6EndgameDiagnostics.CallsCountMatch++;
+        else
+            T6EndgameDiagnostics.CallsCountMismatch++;
+    }
+#endif
 
 #if DEBUG
     private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
