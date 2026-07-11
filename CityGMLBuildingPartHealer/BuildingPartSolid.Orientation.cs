@@ -1521,6 +1521,8 @@ public sealed partial class BuildingPartSolid
         public static int Stitched;
         public static int SymmetryOk;
         public static int SymmetryBroken;
+        public static int OwnContourEdgesChecked;
+        public static int OwnContourEdgesFoundAsBoundary;
 
         public static void PrintSummary()
         {
@@ -1528,19 +1530,35 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Uebersprungen (Flaeche ohne Topologie): {SurfacePairsSkippedNoTopology}");
             Console.WriteLine($"  Physische Randkanten betrachtet={PhysicalEdgesConsidered}, Lookup fehlgeschlagen={LookupFailed}, bereits verknuepft={AlreadyStitched}, erfolgreich verknuepft={Stitched}");
             Console.WriteLine($"  Symmetrie nach Verknuepfung: OK={SymmetryOk}, gebrochen={SymmetryBroken}");
+            Console.WriteLine($"  Eigene Kontur-Kanten in Lookup gefunden: {OwnContourEdgesFoundAsBoundary}/{OwnContourEdgesChecked}");
         }
     }
 
     /// <summary>
     /// Baut eine Nachschlagetabelle „(globaler Ursprung, globales Ziel) → Halbkanten-Index" für alle
-    /// ECHTEN Randkanten (Twin zeigt auf ein Geister-Dreieck) im <see cref="GlobalMesh"/>-Block einer
+    /// ECHTEN Randkanten (fixierte Kontur-Kanten, siehe unten) im <see cref="GlobalMesh"/>-Block einer
     /// Fläche. Siehe <see cref="GhostStitchDiagnostics"/> für den Zweck.
+    /// <para>
+    /// Root-Cause-Korrektur (Stufe 5 Teil 2): ursprünglich wurde „Twin zeigt auf ein Geister-Dreieck"
+    /// als Kriterium genutzt — das erkennt aber NUR den äußeren, an den unbeschränkten Rand grenzenden
+    /// Perimeter, NICHT Loch-Ränder (T3/T5d fügen innere Ringe als Kontur-Bestandteil ein — deren Twin
+    /// ist ein ECHTES Dreieck mit Winding-Number 0, kein Geister-Dreieck). Isolierter Test (ohne jeden
+    /// Flächen-übergreifenden Vergleich) zeigte dadurch nur 63,8 % Trefferquote für die EIGENEN,
+    /// aktuellen Kontur-Kanten einer Fläche — die eigentliche Ursache für Stufe 4s begrenzte
+    /// Stitching-Quote, nicht primär GlobalMesh-Staleness. Korrektes, vollständiges Kriterium: JEDE
+    /// fixierte Kante (<see cref="Topology2D.Indexed.GlobalTriangleMesh.FixedEdges"/>, in irgendeiner
+    /// der beiden Richtungen — <c>TryConstrainSegmentSnapped</c> markiert nur EINE Richtung, siehe
+    /// <c>Triangulation.MarkFixed</c>) ist eine Kontur-Kante, unabhängig davon ob äußerer Rand oder
+    /// Loch — genau die Kanten, die ursprünglich über <c>contourEdges</c>/<c>candidateEdges</c>
+    /// constraint wurden, nie eine interne Delaunay-Kante.
+    /// </para>
     /// </summary>
     private Dictionary<(int, int), int> BuildBoundaryEdgeLookup(int blockStart, int triangleCount)
     {
         var result = new Dictionary<(int, int), int>();
         var triVerts = GlobalMesh.TriVerts;
         var triOpp = GlobalMesh.TriOpp;
+        var fixedEdges = GlobalMesh.FixedEdges;
         int[] nextCorner = [1, 2, 0];
 
         int lastTriangle = blockStart + triangleCount;
@@ -1554,9 +1572,8 @@ public sealed partial class BuildingPartSolid
             {
                 int e = tb + c;
                 int twin = triOpp[e];
-                int twinTb = (twin / 3) * 3;
-                bool twinIsGhost = triVerts[twinTb] < 0 || triVerts[twinTb + 1] < 0 || triVerts[twinTb + 2] < 0;
-                if (!twinIsGhost) continue;
+                if (!fixedEdges.Contains(e) && !fixedEdges.Contains(twin))
+                    continue; // interne Delaunay-Kante, keine Kontur-Kante
 
                 int origin = triVerts[e];
                 int dest = triVerts[tb + nextCorner[c]];
@@ -1587,6 +1604,17 @@ public sealed partial class BuildingPartSolid
                 continue;
             }
             lookups[s] = BuildBoundaryEdgeLookup(start, topo.TriangleCount);
+
+            // TEMPORAER (Stufe-5-Teil-2-Root-Cause, wieder entfernen): deckt die Lookup-Tabelle dieser
+            // Flaeche ALLE ihre AKTUELLEN Kontur-Kanten ab? Testet isoliert (ohne HalfEdgeMesh), ob
+            // GlobalMesh/BuildBoundaryEdgeLookup selbst hinter SurfaceContours[s].Edges zurueckbleibt.
+            var ownEdges = SurfaceContours[s].Edges;
+            foreach (var edge in ownEdges)
+            {
+                GhostStitchDiagnostics.OwnContourEdgesChecked++;
+                if (TryFindBoundaryEdge(lookups[s], edge.Source, edge.Target, out _))
+                    GhostStitchDiagnostics.OwnContourEdgesFoundAsBoundary++;
+            }
         }
 
         var triOppCopy = new List<int>(GlobalMesh.TriOpp);
