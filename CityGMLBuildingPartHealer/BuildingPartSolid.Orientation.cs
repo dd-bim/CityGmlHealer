@@ -493,6 +493,7 @@ public sealed partial class BuildingPartSolid
         CrossCheckFixedLocalCoordsPersistence(participants, pointSpan);
         CrossCheckGlobalTriangleMesh(participants);
         CrossCheckGhostStitching(participants, mesh!);
+        CrossCheckIndependentAdjacency(participants, mesh!);
 #endif
         return boundary.Count == 0;
     }
@@ -1665,6 +1666,159 @@ public sealed partial class BuildingPartSolid
                 GhostStitchDiagnostics.SymmetryOk++;
             else
                 GhostStitchDiagnostics.SymmetryBroken++;
+        }
+    }
+
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 5, Vorstufe): berechnet
+    /// die Flächen-Adjazenz UNABHÄNGIG von <see cref="HalfEdgeMesh"/> — direkt aus den globalen
+    /// Randkanten-Vertex-Paaren im gemeinsamen <see cref="GlobalMesh"/> (dasselbe Gruppierungsprinzip
+    /// wie <c>HalfEdgeMesh.AssignTwinsAndVertexRefs</c>: Kanten nach ungeordnetem globalen Vertex-Paar
+    /// gruppiert, 1 Eigentümer = offener Rand, 2 Eigentümer = Twin-Kandidat, ≥3 = Non-Manifold-Fund).
+    /// Anders als <see cref="CrossCheckGhostStitching"/>, das seine Stitch-Kandidaten AUS
+    /// <c>mesh.Twin()</c> ableitet (also nur spiegelt), ist dies die erste wirklich UNABHÄNGIGE
+    /// Berechnung — Voraussetzung, um <see cref="HalfEdgeMesh"/> in Stufe 5 produktiv zu ersetzen.
+    /// Bekannte Erwartungsabweichung: <see cref="HalfEdgeMesh"/> arbeitet auf dem Zustand VOR der
+    /// D1-D7-Synchronisation dieses Laufs, während <see cref="GlobalMesh"/> (via
+    /// <see cref="RefreshSurfaceGlobalStructures"/>) den Zustand NACH jeder Mutation widerspiegelt —
+    /// Abweichungen sind daher zu erwarten und werden gezählt, nicht als Fehler behandelt.
+    /// </summary>
+    public static class IndependentAdjacencyDiagnostics
+    {
+        public static int SurfacesSkippedNoTopology;
+        public static int Keys;
+        public static int BoundaryOnly;
+        public static int TwoOwners;
+        public static int NonManifold;
+        public static int TwoOwnersMatchingMesh;
+        public static int TwoOwnersMismatch;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 5 Cross-Check (unabhaengige Adjazenz) ===");
+            Console.WriteLine($"  Uebersprungen (Flaeche ohne Topologie): {SurfacesSkippedNoTopology}");
+            Console.WriteLine($"  Schluessel gesamt={Keys}, nur Rand(1)={BoundaryOnly}, Twin-Kandidat(2)={TwoOwners}, Non-Manifold(>=3)={NonManifold}");
+            Console.WriteLine($"  Twin-Kandidaten vs. HalfEdgeMesh: uebereinstimmend={TwoOwnersMatchingMesh}, abweichend={TwoOwnersMismatch}");
+        }
+    }
+
+    /// <summary>Gruppiert alle fixierten Randkanten aller <paramref name="participants"/>-Flächen im
+    /// gemeinsamen <see cref="GlobalMesh"/> nach ungeordnetem globalen Vertex-Paar. Siehe
+    /// <see cref="IndependentAdjacencyDiagnostics"/> für den Zweck.</summary>
+    private Dictionary<(int, int), List<(int Surface, int Edge)>> BuildIndependentAdjacency(BitSet participants, out int skippedSurfaces)
+    {
+        var keyToOwners = new Dictionary<(int, int), List<(int Surface, int Edge)>>();
+        skippedSurfaces = 0;
+        var triVerts = GlobalMesh.TriVerts;
+        var triOpp = GlobalMesh.TriOpp;
+        var fixedEdges = GlobalMesh.FixedEdges;
+        int[] nextCorner = [1, 2, 0];
+
+        foreach (int s in participants)
+        {
+            int start = SurfaceGlobalMeshStartTriangle[s];
+            var topo = SurfaceTopologies[s];
+            if (start < 0 || topo is null)
+            {
+                skippedSurfaces++;
+                continue;
+            }
+
+            int lastTriangle = start + topo.TriangleCount;
+            for (int t = start; t < lastTriangle; t++)
+            {
+                int tb = t * 3;
+                bool tIsGhost = triVerts[tb] < 0 || triVerts[tb + 1] < 0 || triVerts[tb + 2] < 0;
+                if (tIsGhost) continue;
+
+                for (int c = 0; c < 3; c++)
+                {
+                    int e = tb + c;
+                    int twin = triOpp[e];
+                    if (!fixedEdges.Contains(e) && !fixedEdges.Contains(twin))
+                        continue; // interne Delaunay-Kante, keine Kontur-Kante
+
+                    // Loch-Ränder haben ZWEI reale (nicht-Geister-) Dreiecke, die dieselbe physische
+                    // Kante von beiden Seiten sehen (Außen- und Loch-Innenseite, siehe
+                    // BuildBoundaryEdgeLookup-Doku) — ohne Dedup würde das dieselbe physische Kante
+                    // doppelt als "Eigentümer" zählen und fälschlich Non-Manifold vortäuschen. Am
+                    // unbeschränkten Rand dagegen ist die Gegenseite ein echtes Geister-Dreieck, das
+                    // nie separat iteriert wird — dort greift KEIN Dedup (sonst ginge die einzige
+                    // Randkanten-Angabe je nach zufälliger Slot-Reihenfolge verloren).
+                    int twinTriangle = twin / 3;
+                    int twb = twinTriangle * 3;
+                    bool twinIsGhost = triVerts[twb] < 0 || triVerts[twb + 1] < 0 || triVerts[twb + 2] < 0;
+                    if (!twinIsGhost && twin < e)
+                        continue;
+
+                    int a = triVerts[e];
+                    int b = triVerts[tb + nextCorner[c]];
+                    var key = a < b ? (a, b) : (b, a);
+                    if (!keyToOwners.TryGetValue(key, out var list))
+                    {
+                        list = [];
+                        keyToOwners[key] = list;
+                    }
+                    list.Add((s, e));
+                }
+            }
+        }
+        return keyToOwners;
+    }
+
+    /// <summary>Siehe <see cref="IndependentAdjacencyDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
+    private void CrossCheckIndependentAdjacency(BitSet participants, HalfEdgeMesh mesh)
+    {
+        var independent = BuildIndependentAdjacency(participants, out int skipped);
+        IndependentAdjacencyDiagnostics.SurfacesSkippedNoTopology += skipped;
+
+        // Referenz-Gruppierung direkt aus HalfEdgeMesh, nach demselben Prinzip wie dessen eigene
+        // AssignTwinsAndVertexRefs (privat) — hier unabhaengig ueber die oeffentliche API nachgebaut,
+        // rein zu Vergleichszwecken (mutiert mesh nicht).
+        var meshKeyToOwners = new Dictionary<(int, int), List<int>>();
+        int heCount = mesh.HalfEdgeCount;
+        for (int he = 0; he < heCount; he++)
+        {
+            int a = mesh.Origin(he);
+            int b = mesh.Origin(mesh.Next(he));
+            var key = a < b ? (a, b) : (b, a);
+            if (!meshKeyToOwners.TryGetValue(key, out var list))
+            {
+                list = [];
+                meshKeyToOwners[key] = list;
+            }
+            list.Add(mesh.Surface(he));
+        }
+
+        foreach (var (key, owners) in independent)
+        {
+            IndependentAdjacencyDiagnostics.Keys++;
+            if (owners.Count == 1)
+            {
+                IndependentAdjacencyDiagnostics.BoundaryOnly++;
+                continue;
+            }
+            if (owners.Count >= 3)
+            {
+                IndependentAdjacencyDiagnostics.NonManifold++;
+                continue;
+            }
+
+            IndependentAdjacencyDiagnostics.TwoOwners++;
+            if (meshKeyToOwners.TryGetValue(key, out var meshOwners) && meshOwners.Count == 2)
+            {
+                var a1 = owners[0].Surface;
+                var a2 = owners[1].Surface;
+                bool matches = (meshOwners[0] == a1 && meshOwners[1] == a2) || (meshOwners[0] == a2 && meshOwners[1] == a1);
+                if (matches)
+                    IndependentAdjacencyDiagnostics.TwoOwnersMatchingMesh++;
+                else
+                    IndependentAdjacencyDiagnostics.TwoOwnersMismatch++;
+            }
+            else
+            {
+                IndependentAdjacencyDiagnostics.TwoOwnersMismatch++;
+            }
         }
     }
 
