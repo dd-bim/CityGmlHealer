@@ -283,6 +283,10 @@ public static class SurfaceBuilder
             buildingPartSolid.SurfaceLocalCoords2D.Add(buildingPartSolid.BuildFixedLocalCoords2D(
                 surfaceContour.PointIndices, plane, CollectionsMarshal.AsSpan(buildingPartSolid.Points)));
             buildingPartSolid.DebugEarlyNormal.Add(plane.Normal);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 3: Dreiecke in den gemeinsamen,
+            // global indizierten Speicher uebernehmen, siehe GlobalTriangleMesh-Doku.
+            buildingPartSolid.SurfaceGlobalMeshStartTriangle.Add(
+                topology is null ? -1 : buildingPartSolid.GlobalMesh.AppendTopology(topology));
         }
         finally
         {

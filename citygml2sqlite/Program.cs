@@ -220,6 +220,7 @@ internal class Program
                 BuildingPartSolid.FixedScaleEndgameDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.FixedGridScaleDiagnostics.PrintSummary();
                 BuildingPartSolid.Stufe2PersistenceDiagnostics.PrintSummary();
+                BuildingPartSolid.GlobalMeshDiagnostics.PrintSummary();
 #endif
             }
             catch (Exception ex)

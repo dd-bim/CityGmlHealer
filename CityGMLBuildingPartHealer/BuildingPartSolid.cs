@@ -106,6 +106,22 @@ public sealed partial class BuildingPartSolid
     internal readonly List<Dictionary<int, Vector128<long>>?> SurfaceLocalCoords2D;
 
     /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 3: EINE gemeinsame, global vertex-indizierte
+    /// Dreiecks-Adjazenz für alle Flächen dieses Solids (Ersatz-Kandidat für N separate
+    /// <see cref="Topology2D.Indexed.TriangulationTopology"/>-Schnappschüsse, siehe
+    /// <see cref="Topology2D.Indexed.GlobalTriangleMesh"/>-Doku für den Zweck).
+    /// </summary>
+    internal readonly Topology2D.Indexed.GlobalTriangleMesh GlobalMesh;
+
+    /// <summary>
+    /// Start-Dreiecksindex des Blocks jeder Fläche in <see cref="GlobalMesh"/> (parallel zu
+    /// <see cref="SurfaceTopologies"/>), <c>-1</c> wenn keine Topologie verfügbar ist (identische
+    /// Bedingung wie <see cref="SurfaceTopologies"/>[s] == null). Dreiecksanzahl des Blocks ergibt
+    /// sich aus <see cref="SurfaceTopologies"/>[s]<c>.TriangleCount</c>.
+    /// </summary>
+    internal readonly List<int> SurfaceGlobalMeshStartTriangle;
+
+    /// <summary>
     /// Ebenen-Normale zum Zeitpunkt der initialen <see cref="SurfaceLocalCoords2D"/>-Befüllung, parallel
     /// dazu geführt (Design Break „Solid-weite Dreiecksstruktur" Stufe 2). Ausschließlich für den
     /// DEBUG-Cross-Check <c>CrossCheckFixedLocalCoordsPersistence</c>: erlaubt, eine spätere
@@ -165,6 +181,8 @@ public sealed partial class BuildingPartSolid
         SurfaceTopologies = new List<Topology2D.Indexed.TriangulationTopology?>(surfaceCapacity);
         SurfaceLocalCoords2D = new List<Dictionary<int, Vector128<long>>?>(surfaceCapacity);
         DebugEarlyNormal = new List<Vector256<double>>(surfaceCapacity);
+        GlobalMesh = new Topology2D.Indexed.GlobalTriangleMesh();
+        SurfaceGlobalMeshStartTriangle = new List<int>(surfaceCapacity);
         TriangleMeshSurfaces = new BitSet();
 
         PointSurfaces = [];

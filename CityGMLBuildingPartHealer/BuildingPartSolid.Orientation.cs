@@ -470,6 +470,9 @@ public sealed partial class BuildingPartSolid
             // auch fuer neu angelegte Roof-Surfaces befuellen (Listen muessen parallel bleiben).
             SurfaceLocalCoords2D.Add(BuildFixedLocalCoords2D(contour.PointIndices, plane!, pointSpan));
             DebugEarlyNormal.Add(plane!.Normal);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 3: Dreiecke in den gemeinsamen,
+            // global indizierten Speicher uebernehmen, siehe GlobalTriangleMesh-Doku.
+            SurfaceGlobalMeshStartTriangle.Add(topology is null ? -1 : GlobalMesh.AppendTopology(topology));
         }
 
 #if DEBUG
@@ -485,6 +488,7 @@ public sealed partial class BuildingPartSolid
         CrossCheckComponentBasedNewSurfaces(participants, pointSpan, boundarySnapshot, t6NewSurfaceIndexBaseline);
         CrossCheckFixedGridScale(participants, pointSpan);
         CrossCheckFixedLocalCoordsPersistence(participants, pointSpan);
+        CrossCheckGlobalTriangleMesh(participants);
 #endif
         return boundary.Count == 0;
     }
@@ -1244,6 +1248,81 @@ public sealed partial class BuildingPartSolid
                         Stufe2PersistenceDiagnostics.ChangedNormalDiffers++;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 3): verifiziert für
+    /// jede Fläche mit Topologie, dass ihr Block in <see cref="GlobalMesh"/> exakt der mechanischen
+    /// Übersetzung von <see cref="SurfaceTopologies"/>[s] entspricht (lokale Vertex-Indizes → global
+    /// via <c>VertexToGlobal</c>, Halbkanten-/Dreiecks-Referenzen um den Block-Offset verschoben) --
+    /// reiner Selbstkonsistenz-Test von <see cref="Topology2D.Indexed.GlobalTriangleMesh.AppendTopology"/>,
+    /// kein Vergleich gegen eine unabhängige zweite Quelle (die Übersetzung IST die einzige Quelle für
+    /// den globalen Speicher). Rein additiv/lesend, kein Einfluss auf die Heilung.
+    /// </summary>
+    public static class GlobalMeshDiagnostics
+    {
+        public static int SurfacesCompared;
+        public static int SurfacesIdentical;
+        public static int SurfacesMismatch;
+        public static int SurfacesWithoutTopology;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 3 Cross-Check (GlobalTriangleMesh) ===");
+            Console.WriteLine($"  Flaechen ohne Topologie (uebersprungen): {SurfacesWithoutTopology}");
+            Console.WriteLine($"  Flaechen verglichen={SurfacesCompared}, identisch={SurfacesIdentical}, abweichend={SurfacesMismatch}");
+        }
+    }
+
+    /// <summary>Siehe <see cref="GlobalMeshDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
+    private void CrossCheckGlobalTriangleMesh(BitSet participants)
+    {
+        foreach (int s in participants)
+        {
+            var topo = SurfaceTopologies[s];
+            int start = SurfaceGlobalMeshStartTriangle[s];
+            if (topo is null || start < 0)
+            {
+                GlobalMeshDiagnostics.SurfacesWithoutTopology++;
+                continue;
+            }
+
+            bool ok = true;
+            int edgeOffset = start * 3;
+
+            for (int i = 0; i < topo.TriVerts.Length && ok; i++)
+            {
+                int localVertex = topo.TriVerts[i];
+                int expectedGlobal = localVertex < 0 ? Topology2D.Indexed.GlobalTriangleMesh.GhostVertex : topo.VertexToGlobal[localVertex];
+                if (GlobalMesh.TriVerts[edgeOffset + i] != expectedGlobal)
+                    ok = false;
+            }
+            for (int i = 0; i < topo.TriOpp.Length && ok; i++)
+            {
+                if (GlobalMesh.TriOpp[edgeOffset + i] != topo.TriOpp[i] + edgeOffset)
+                    ok = false;
+            }
+            if (ok)
+            {
+                foreach (int localFixedEdge in topo.FixedEdges)
+                {
+                    if (!GlobalMesh.FixedEdges.Contains(localFixedEdge + edgeOffset)) { ok = false; break; }
+                }
+            }
+            if (ok)
+            {
+                foreach (int localDeletedTriangle in topo.DeletedTriangles)
+                {
+                    if (!GlobalMesh.DeletedTriangles.Contains(localDeletedTriangle + start)) { ok = false; break; }
+                }
+            }
+
+            GlobalMeshDiagnostics.SurfacesCompared++;
+            if (ok)
+                GlobalMeshDiagnostics.SurfacesIdentical++;
+            else
+                GlobalMeshDiagnostics.SurfacesMismatch++;
         }
     }
 
