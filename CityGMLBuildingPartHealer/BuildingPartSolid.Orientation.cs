@@ -728,6 +728,17 @@ public sealed partial class BuildingPartSolid
         // Kalibrierung jetzt noch noetig, oder liefert sie durchgehend denselben (dann ueberfluessigen)
         // Wert? Aufgeschluesselt nach Plane-Typ, um auch Teil-Redundanz zu erkennen.
         CalibrateAxisYFlipDiagnostics.Record(plane, result);
+
+        // TEMPORAER (Degenerations-Hypothese, wieder entfernen): normierte "Konfidenz" des
+        // Vorzeichentests -- |det2d| / (|u1|*|u2|) ist der Sinus des Winkels zwischen u1/u2 in der
+        // Ebene, nahe 0 sowohl bei fast-paralleler Ausrichtung als auch (dominant hier) wenn normal
+        // nahe an v1 oder v2 liegt (u1 bzw. u2 dann selbst nahe 0 -- v1/v2 fast parallel zu normal,
+        // also fast kein In-Plane-Anteil). Testet, ob "flip=true" mit Entartung korreliert statt mit
+        // einer echten Haendigkeits-Inkonsistenz.
+        double u1Len = Math.Sqrt(Vector128.Dot(u1, u1));
+        double u2Len = Math.Sqrt(Vector128.Dot(u2, u2));
+        double confidence = (u1Len > 1e-12 && u2Len > 1e-12) ? Math.Abs(det2d) / (u1Len * u2Len) : 0.0;
+        CalibrateAxisYFlipDiagnostics.RecordConfidence(plane, result, confidence);
 #endif
         return result;
     }
@@ -739,6 +750,12 @@ public sealed partial class BuildingPartSolid
         public static int GeneralTrue, GeneralFalse;
         public static int VerticalTrue, VerticalFalse;
         public static int HorizontalTrue, HorizontalFalse;
+
+        // Konfidenz-Buckets (|det2d|/(|u1|*|u2|), 0=vollstaendig entartet, 1=optimal konditioniert),
+        // getrennt fuer flip=true/false, je Plane-Typ -- testet die Entartungs-Hypothese.
+        public static int GeneralTrueLowConf, GeneralTrueHighConf, GeneralFalseLowConf, GeneralFalseHighConf;
+        public static int VerticalTrueLowConf, VerticalTrueHighConf, VerticalFalseLowConf, VerticalFalseHighConf;
+        private const double LowConfThreshold = 0.1;
 
         public static void Record(IPlane plane, bool flip)
         {
@@ -756,12 +773,32 @@ public sealed partial class BuildingPartSolid
             }
         }
 
+        public static void RecordConfidence(IPlane plane, bool flip, double confidence)
+        {
+            bool lowConf = confidence < LowConfThreshold;
+            if (plane is CityGmlGeometry.Plane.GeneralPlane)
+            {
+                if (flip) { if (lowConf) GeneralTrueLowConf++; else GeneralTrueHighConf++; }
+                else { if (lowConf) GeneralFalseLowConf++; else GeneralFalseHighConf++; }
+            }
+            else if (plane is CityGmlGeometry.Plane.VerticalPlane)
+            {
+                if (flip) { if (lowConf) VerticalTrueLowConf++; else VerticalTrueHighConf++; }
+                else { if (lowConf) VerticalFalseLowConf++; else VerticalFalseHighConf++; }
+            }
+        }
+
         public static void PrintSummary()
         {
             Console.WriteLine("=== CalibrateAxisYFlip Diagnostics (Test: noch noetig nach Ground-Fix?) ===");
             Console.WriteLine($"  GeneralPlane: flip=true={GeneralTrue}, flip=false={GeneralFalse}");
             Console.WriteLine($"  VerticalPlane: flip=true={VerticalTrue}, flip=false={VerticalFalse}");
             Console.WriteLine($"  HorizontalPlane: flip=true={HorizontalTrue}, flip=false={HorizontalFalse}");
+            Console.WriteLine("=== CalibrateAxisYFlip Konfidenz (Entartungs-Hypothese, Schwelle 0.1) ===");
+            Console.WriteLine($"  GeneralPlane flip=true: niedrige Konfidenz={GeneralTrueLowConf}, hohe Konfidenz={GeneralTrueHighConf}");
+            Console.WriteLine($"  GeneralPlane flip=false: niedrige Konfidenz={GeneralFalseLowConf}, hohe Konfidenz={GeneralFalseHighConf}");
+            Console.WriteLine($"  VerticalPlane flip=true: niedrige Konfidenz={VerticalTrueLowConf}, hohe Konfidenz={VerticalTrueHighConf}");
+            Console.WriteLine($"  VerticalPlane flip=false: niedrige Konfidenz={VerticalFalseLowConf}, hohe Konfidenz={VerticalFalseHighConf}");
         }
     }
 #endif
