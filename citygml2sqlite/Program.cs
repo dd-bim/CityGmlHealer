@@ -221,6 +221,7 @@ internal class Program
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.FixedGridScaleDiagnostics.PrintSummary();
                 BuildingPartSolid.Stufe2PersistenceDiagnostics.PrintSummary();
                 BuildingPartSolid.GlobalMeshDiagnostics.PrintSummary();
+                BuildingPartSolid.GhostStitchDiagnostics.PrintSummary();
 #endif
             }
             catch (Exception ex)

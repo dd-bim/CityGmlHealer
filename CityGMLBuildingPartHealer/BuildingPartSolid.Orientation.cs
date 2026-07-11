@@ -489,6 +489,7 @@ public sealed partial class BuildingPartSolid
         CrossCheckFixedGridScale(participants, pointSpan);
         CrossCheckFixedLocalCoordsPersistence(participants, pointSpan);
         CrossCheckGlobalTriangleMesh(participants);
+        CrossCheckGhostStitching(participants, mesh!);
 #endif
         return boundary.Count == 0;
     }
@@ -1323,6 +1324,146 @@ public sealed partial class BuildingPartSolid
                 GlobalMeshDiagnostics.SurfacesIdentical++;
             else
                 GlobalMeshDiagnostics.SurfacesMismatch++;
+        }
+    }
+
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 4): prüft die
+    /// mechanische Machbarkeit, Geisterdreieck-<see cref="Topology2D.Indexed.GlobalTriangleMesh.TriOpp"/>-
+    /// Einträge an Flächengrenzen durch echte Cross-Surface-Twin-Verweise zu ersetzen — als Ersatz-
+    /// Kandidat für die separate, koordinatenfreie <see cref="HalfEdgeMesh"/>-Struktur. Nutzt die
+    /// BEREITS von <see cref="HalfEdgeMesh"/> etabliert-korrekte Nachbarschaft (<paramref name="mesh"/>,
+    /// nach D1-D7-Synchronisation und Orientierungspropagation) als vertrauenswürdige Quelle "welche
+    /// zwei physischen Kanten gehören zusammen" — Stufe 4 ERSETZT diese Synchronisationslogik NICHT
+    /// (das bleibt Stufe 5), sondern testet nur, ob ihr ERGEBNIS sich auf die Geisterdreieck-Grenzen
+    /// im gemeinsamen <see cref="GlobalMesh"/> abbilden lässt. Arbeitet auf einer KOPIE von
+    /// <see cref="GlobalTriangleMesh.TriOpp"/> (rein additiv, keine Mutation des echten Speichers).
+    /// </summary>
+    public static class GhostStitchDiagnostics
+    {
+        public static int SurfacePairsSkippedNoTopology;
+        public static int PhysicalEdgesConsidered;
+        public static int LookupFailed;
+        public static int AlreadyStitched;
+        public static int Stitched;
+        public static int SymmetryOk;
+        public static int SymmetryBroken;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 4 Cross-Check (Geisterdreieck-Stitching) ===");
+            Console.WriteLine($"  Uebersprungen (Flaeche ohne Topologie): {SurfacePairsSkippedNoTopology}");
+            Console.WriteLine($"  Physische Randkanten betrachtet={PhysicalEdgesConsidered}, Lookup fehlgeschlagen={LookupFailed}, bereits verknuepft={AlreadyStitched}, erfolgreich verknuepft={Stitched}");
+            Console.WriteLine($"  Symmetrie nach Verknuepfung: OK={SymmetryOk}, gebrochen={SymmetryBroken}");
+        }
+    }
+
+    /// <summary>
+    /// Baut eine Nachschlagetabelle „(globaler Ursprung, globales Ziel) → Halbkanten-Index" für alle
+    /// ECHTEN Randkanten (Twin zeigt auf ein Geister-Dreieck) im <see cref="GlobalMesh"/>-Block einer
+    /// Fläche. Siehe <see cref="GhostStitchDiagnostics"/> für den Zweck.
+    /// </summary>
+    private Dictionary<(int, int), int> BuildBoundaryEdgeLookup(int blockStart, int triangleCount)
+    {
+        var result = new Dictionary<(int, int), int>();
+        var triVerts = GlobalMesh.TriVerts;
+        var triOpp = GlobalMesh.TriOpp;
+        int[] nextCorner = [1, 2, 0];
+
+        int lastTriangle = blockStart + triangleCount;
+        for (int t = blockStart; t < lastTriangle; t++)
+        {
+            int tb = t * 3;
+            bool tIsGhost = triVerts[tb] < 0 || triVerts[tb + 1] < 0 || triVerts[tb + 2] < 0;
+            if (tIsGhost) continue;
+
+            for (int c = 0; c < 3; c++)
+            {
+                int e = tb + c;
+                int twin = triOpp[e];
+                int twinTb = (twin / 3) * 3;
+                bool twinIsGhost = triVerts[twinTb] < 0 || triVerts[twinTb + 1] < 0 || triVerts[twinTb + 2] < 0;
+                if (!twinIsGhost) continue;
+
+                int origin = triVerts[e];
+                int dest = triVerts[tb + nextCorner[c]];
+                result[(origin, dest)] = e;
+            }
+        }
+        return result;
+    }
+
+    private static bool TryFindBoundaryEdge(Dictionary<(int, int), int> lookup, int a, int b, out int edge)
+    {
+        if (lookup.TryGetValue((a, b), out edge)) return true;
+        if (lookup.TryGetValue((b, a), out edge)) return true;
+        return false;
+    }
+
+    /// <summary>Siehe <see cref="GhostStitchDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
+    private void CrossCheckGhostStitching(BitSet participants, HalfEdgeMesh mesh)
+    {
+        var lookups = new Dictionary<int, Dictionary<(int, int), int>>();
+        foreach (int s in participants)
+        {
+            int start = SurfaceGlobalMeshStartTriangle[s];
+            var topo = SurfaceTopologies[s];
+            if (start < 0 || topo is null)
+            {
+                GhostStitchDiagnostics.SurfacePairsSkippedNoTopology++;
+                continue;
+            }
+            lookups[s] = BuildBoundaryEdgeLookup(start, topo.TriangleCount);
+        }
+
+        var triOppCopy = new List<int>(GlobalMesh.TriOpp);
+        var stitchedEdges = new BitSet();
+
+        int heCount = mesh.HalfEdgeCount;
+        for (int he = 0; he < heCount; he++)
+        {
+            int twin = mesh.Twin(he);
+            if (twin < 0 || twin < he) continue; // nur einmal pro physischer Kante (deterministisch he < twin)
+
+            int s1 = mesh.Surface(he);
+            int s2 = mesh.Surface(twin);
+            if (!lookups.TryGetValue(s1, out var lookup1) || !lookups.TryGetValue(s2, out var lookup2))
+                continue;
+
+            int src = mesh.Origin(he);
+            int tgt = mesh.Origin(mesh.Next(he));
+
+            if (!TryFindBoundaryEdge(lookup1, src, tgt, out int edge1) || !TryFindBoundaryEdge(lookup2, tgt, src, out int edge2))
+            {
+                GhostStitchDiagnostics.LookupFailed++;
+                continue;
+            }
+
+            GhostStitchDiagnostics.PhysicalEdgesConsidered++;
+            if (stitchedEdges.Contains(edge1) || stitchedEdges.Contains(edge2))
+            {
+                GhostStitchDiagnostics.AlreadyStitched++;
+                continue;
+            }
+
+            triOppCopy[edge1] = edge2;
+            triOppCopy[edge2] = edge1;
+            stitchedEdges.Add(edge1);
+            stitchedEdges.Add(edge2);
+            GhostStitchDiagnostics.Stitched++;
+        }
+
+        bool allSymmetric = true;
+        foreach (int e in stitchedEdges)
+        {
+            if (triOppCopy[triOppCopy[e]] != e) { allSymmetric = false; break; }
+        }
+        if (stitchedEdges.Count > 0)
+        {
+            if (allSymmetric)
+                GhostStitchDiagnostics.SymmetryOk++;
+            else
+                GhostStitchDiagnostics.SymmetryBroken++;
         }
     }
 
