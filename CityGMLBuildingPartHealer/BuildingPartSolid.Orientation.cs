@@ -107,7 +107,7 @@ public sealed partial class BuildingPartSolid
         // wird (Sicherheitsnetz — dann greift der bisherige Fehlerpfad unverändert).
         int propagationGuard = participants.Count + 4;
         int conflictA, conflictB;
-        HalfEdgeMesh? mesh;
+        Topology2D.Indexed.GlobalTriangleMesh? mesh;
         bool[] flipOf;
         while (true)
         {
@@ -1509,8 +1509,8 @@ public sealed partial class BuildingPartSolid
     /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 4): prüft die
     /// mechanische Machbarkeit, Geisterdreieck-<see cref="Topology2D.Indexed.GlobalTriangleMesh.TriOpp"/>-
     /// Einträge an Flächengrenzen durch echte Cross-Surface-Twin-Verweise zu ersetzen — als Ersatz-
-    /// Kandidat für die separate, koordinatenfreie <see cref="HalfEdgeMesh"/>-Struktur. Nutzt die
-    /// BEREITS von <see cref="HalfEdgeMesh"/> etabliert-korrekte Nachbarschaft (<paramref name="mesh"/>,
+    /// Kandidat für die separate, koordinatenfreie <see cref="GlobalTriangleMesh"/>-Struktur. Nutzt die
+    /// BEREITS von <see cref="GlobalTriangleMesh"/> etabliert-korrekte Nachbarschaft (<paramref name="mesh"/>,
     /// nach D1-D7-Synchronisation und Orientierungspropagation) als vertrauenswürdige Quelle "welche
     /// zwei physischen Kanten gehören zusammen" — Stufe 4 ERSETZT diese Synchronisationslogik NICHT
     /// (das bleibt Stufe 5), sondern testet nur, ob ihr ERGEBNIS sich auf die Geisterdreieck-Grenzen
@@ -1596,7 +1596,7 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>Siehe <see cref="GhostStitchDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
-    private void CrossCheckGhostStitching(BitSet participants, HalfEdgeMesh mesh)
+    private void CrossCheckGhostStitching(BitSet participants, Topology2D.Indexed.GlobalTriangleMesh mesh)
     {
         var lookups = new Dictionary<int, Dictionary<(int, int), int>>();
         foreach (int s in participants)
@@ -1675,14 +1675,14 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 5, Vorstufe): berechnet
-    /// die Flächen-Adjazenz UNABHÄNGIG von <see cref="HalfEdgeMesh"/> — direkt aus den globalen
+    /// die Flächen-Adjazenz UNABHÄNGIG von <see cref="GlobalTriangleMesh"/> — direkt aus den globalen
     /// Randkanten-Vertex-Paaren im gemeinsamen <see cref="GlobalMesh"/> (dasselbe Gruppierungsprinzip
     /// wie <c>HalfEdgeMesh.AssignTwinsAndVertexRefs</c>: Kanten nach ungeordnetem globalen Vertex-Paar
     /// gruppiert, 1 Eigentümer = offener Rand, 2 Eigentümer = Twin-Kandidat, ≥3 = Non-Manifold-Fund).
     /// Anders als <see cref="CrossCheckGhostStitching"/>, das seine Stitch-Kandidaten AUS
     /// <c>mesh.Twin()</c> ableitet (also nur spiegelt), ist dies die erste wirklich UNABHÄNGIGE
-    /// Berechnung — Voraussetzung, um <see cref="HalfEdgeMesh"/> in Stufe 5 produktiv zu ersetzen.
-    /// Bekannte Erwartungsabweichung: <see cref="HalfEdgeMesh"/> arbeitet auf dem Zustand VOR der
+    /// Berechnung — Voraussetzung, um <see cref="GlobalTriangleMesh"/> in Stufe 5 produktiv zu ersetzen.
+    /// Bekannte Erwartungsabweichung: <see cref="GlobalTriangleMesh"/> arbeitet auf dem Zustand VOR der
     /// D1-D7-Synchronisation dieses Laufs, während <see cref="GlobalMesh"/> (via
     /// <see cref="RefreshSurfaceGlobalStructures"/>) den Zustand NACH jeder Mutation widerspiegelt —
     /// Abweichungen sind daher zu erwarten und werden gezählt, nicht als Fehler behandelt.
@@ -1709,7 +1709,7 @@ public sealed partial class BuildingPartSolid
     /// <summary>
     /// Zielgerichteter Cross-Check (Design Break „Solid-weite Dreiecksstruktur" Stufe 5): vergleicht
     /// die Anzahl echter offener Randkanten (nach D1-D7-Synchronisation und Orientierungspropagation)
-    /// zwischen dem heutigen produktiven Pfad (<c>boundary.Count</c>, aus <see cref="HalfEdgeMesh"/>
+    /// zwischen dem heutigen produktiven Pfad (<c>boundary.Count</c>, aus <see cref="GlobalTriangleMesh"/>
     /// abgeleitet, siehe Aufrufstelle) und der unabhängigen <see cref="GlobalMesh"/>-Berechnung
     /// (Schlüssel mit genau einem Eigentümer in <see cref="BuildIndependentAdjacency"/>). Näher am
     /// tatsächlichen produktiven Konsumenten als <see cref="IndependentAdjacencyDiagnostics"/> (das
@@ -1816,7 +1816,7 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>Siehe <see cref="IndependentAdjacencyDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
-    private void CrossCheckIndependentAdjacency(BitSet participants, HalfEdgeMesh mesh)
+    private void CrossCheckIndependentAdjacency(BitSet participants, Topology2D.Indexed.GlobalTriangleMesh mesh)
     {
         var independent = BuildIndependentAdjacency(participants, out int skipped);
         IndependentAdjacencyDiagnostics.SurfacesSkippedNoTopology += skipped;
@@ -1966,7 +1966,7 @@ public sealed partial class BuildingPartSolid
     /// <summary>
     /// Cross-Check-Diagnose (Design Break „Vollständige Halbkantenumstellung", Schritt N1): führt
     /// dieselbe Mutation PARALLEL auf einem frisch aus der aktuellen <see cref="SurfaceContour"/>
-    /// gebauten Ein-Surface-<see cref="HalfEdgeMesh"/> aus (über <see cref="BeginCrossCheck"/>, VOR
+    /// gebauten Ein-Surface-<see cref="GlobalTriangleMesh"/> aus (über <see cref="BeginCrossCheck"/>, VOR
     /// der produktiven Mutation) und vergleicht danach (<see cref="EndCrossCheck"/>) das Mesh-Ergebnis
     /// mit dem tatsächlichen, von D2/D4/D6 produzierten <see cref="SurfaceContour.Edges"/>. Rein
     /// additiv/lesend, kein Einfluss auf die produktive Heilung.
@@ -1994,12 +1994,12 @@ public sealed partial class BuildingPartSolid
         }
     }
 
-    /// <summary>Baut ein Ein-Surface-<see cref="HalfEdgeMesh"/> aus dem AKTUELLEN (Vor-Mutations-)Zustand von <paramref name="surfaceIndex"/> und wendet <paramref name="mutate"/> darauf an.</summary>
-    private HalfEdgeMesh? BeginCrossCheck(int surfaceIndex, Action<HalfEdgeMesh> mutate)
+    /// <summary>Baut ein Ein-Surface-<see cref="GlobalTriangleMesh"/> aus dem AKTUELLEN (Vor-Mutations-)Zustand von <paramref name="surfaceIndex"/> und wendet <paramref name="mutate"/> darauf an.</summary>
+    private Topology2D.Indexed.GlobalTriangleMesh? BeginCrossCheck(int surfaceIndex, Action<Topology2D.Indexed.GlobalTriangleMesh> mutate)
     {
         var participants = new BitSet();
         participants.Add(surfaceIndex);
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
             HalfEdgeMeshMutationDiagnostics.BuildFailed++;
             return null;
@@ -2009,7 +2009,7 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>Vergleicht das mutierte Mesh (aus <see cref="BeginCrossCheck"/>) mit dem inzwischen produktiv mutierten <see cref="SurfaceContour.Edges"/> derselben Surface.</summary>
-    private void EndCrossCheck(string kind, HalfEdgeMesh? mesh, int surfaceIndex)
+    private void EndCrossCheck(string kind, Topology2D.Indexed.GlobalTriangleMesh? mesh, int surfaceIndex)
     {
         if (mesh is null)
             return;
@@ -2030,7 +2030,7 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Cross-Check-Diagnose (Design Break „Vollständige Halbkantenumstellung", Schritt N2): vergleicht
-    /// <see cref="HalfEdgeMesh.NonManifoldGroups"/> (bereits beim Mesh-Aufbau ermittelt) mit den
+    /// <see cref="GlobalTriangleMesh.NonManifoldGroups"/> (bereits beim Mesh-Aufbau ermittelt) mit den
     /// &gt;2-Owner-Einträgen aus <see cref="BuildEdgeOwnerMap"/> (unabhängig aus
     /// <c>SurfaceContours[s].Edges</c> ermittelt) — beide MÜSSEN dieselben Vertex-Paare mit
     /// derselben Owner-Menge liefern, da sie dieselbe zugrunde liegende Datenquelle beschreiben.
@@ -2046,7 +2046,7 @@ public sealed partial class BuildingPartSolid
         }
     }
 
-    private void CrossCheckNonManifoldGroups(HalfEdgeMesh mesh, BitSet participants)
+    private void CrossCheckNonManifoldGroups(Topology2D.Indexed.GlobalTriangleMesh mesh, BitSet participants)
     {
         var edgeOwners = BuildEdgeOwnerMap(participants);
         var expected = new Dictionary<(int, int), HashSet<int>>();
@@ -2081,7 +2081,7 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Klassifiziert, bei einer Kante mit mehr als zwei Ownern (echter Non-Manifold-Fund, von
-    /// <see cref="HalfEdgeMesh.TryBuild"/> als Non-Manifold-Halbkante erkannt), ob unter den Ownern
+    /// <see cref="GlobalTriangleMesh.TryBuild"/> als Non-Manifold-Halbkante erkannt), ob unter den Ownern
     /// ein koplanares Paar existiert (Diederwinkel-Cosinus ≥ 0.7071, dieselbe Schwelle wie
     /// <see cref="MergeSurfaces"/>) — dann wäre die Kante durch Verschmelzen der beiden Flächen
     /// interior zu machen (Merge-Kandidat) — oder ob alle Owner-Paare echt verschieden orientiert
@@ -2381,12 +2381,12 @@ public sealed partial class BuildingPartSolid
     /// Korrektheitsrisiko.
     /// <para>
     /// Design Break „Vollständige Halbkantenumstellung" Schritt N4: baut ein eigenes, frühes
-    /// <see cref="HalfEdgeMesh"/> und nutzt <see cref="HalfEdgeMesh.TryRemoveVertex"/> zur Mutation
+    /// <see cref="GlobalTriangleMesh"/> und nutzt <see cref="GlobalTriangleMesh.TryRemoveVertex"/> zur Mutation
     /// (die <see cref="SurfaceContour.SyntheticPointOrigins"/>-Pflege bleibt reine
     /// Kontur-Metadaten-Arbeit und unverändert); am Ende wird die neue Ringtopologie je betroffener
     /// Surface über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben. Die
     /// Kandidatenkanten UND ihre Bearbeitungsreihenfolge kommen bewusst weiterhin aus
-    /// <see cref="BuildEdgeOwnerMap"/> statt aus <see cref="HalfEdgeMesh.NonManifoldGroups"/>:
+    /// <see cref="BuildEdgeOwnerMap"/> statt aus <see cref="GlobalTriangleMesh.NonManifoldGroups"/>:
     /// empirisch (DDn) zeigte sich, dass D2 — anders als D4 (N3) — von der Bearbeitungsreihenfolge
     /// mehrerer Non-Manifold-Gruppen abhängt (eine frühere Auflösung kann via
     /// <see cref="SurfaceContour.SyntheticPointOrigins"/> die Mehrheitsbildung einer späteren
@@ -2399,7 +2399,7 @@ public sealed partial class BuildingPartSolid
     /// </summary>
     private void TryResolveRedundantSyntheticEdges(BitSet participants)
     {
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
 #if DEBUG
             Diagnostics.RedundantSyntheticEdgeMeshBuildFailed++;
@@ -2516,15 +2516,15 @@ public sealed partial class BuildingPartSolid
     /// zu). Nach dem Kollaps hat der kanonische Punkt alle beteiligten Flächen als Nachbarn — ein
     /// gewöhnlicher Mehrflächen-Eckpunkt, den <see cref="TryRecalculateVertex"/> bereits korrekt
     /// verarbeitet. Sicherheitsnetz: erst bei ALLEN Ownern prüfen, ob
-    /// <see cref="HalfEdgeMesh.CanRemoveVertex"/> dort strukturell möglich ist (Grad-2-
+    /// <see cref="GlobalTriangleMesh.CanRemoveVertex"/> dort strukturell möglich ist (Grad-2-
     /// Vorbedingung), bevor irgendeine Mutation committet wird — scheitert es für auch nur einen
     /// Owner, bleibt die Kante komplett unangetastet.
     /// <para>
     /// Design Break „Vollständige Halbkantenumstellung" Schritt N3: baut ein eigenes, frühes
-    /// <see cref="HalfEdgeMesh"/> (statt <see cref="BuildEdgeOwnerMap"/> auf
-    /// <c>SurfaceContours[s].Edges</c>), nutzt dessen <see cref="HalfEdgeMesh.NonManifoldGroups"/>
-    /// zur Kandidatensuche und die N1-Mutationsprimitive (<see cref="HalfEdgeMesh.CanRemoveVertex"/>/
-    /// <see cref="HalfEdgeMesh.TryRemoveVertex"/>) zur Mutation; am Ende wird die neue Ringtopologie
+    /// <see cref="GlobalTriangleMesh"/> (statt <see cref="BuildEdgeOwnerMap"/> auf
+    /// <c>SurfaceContours[s].Edges</c>), nutzt dessen <see cref="GlobalTriangleMesh.NonManifoldGroups"/>
+    /// zur Kandidatensuche und die N1-Mutationsprimitive (<see cref="GlobalTriangleMesh.CanRemoveVertex"/>/
+    /// <see cref="GlobalTriangleMesh.TryRemoveVertex"/>) zur Mutation; am Ende wird die neue Ringtopologie
     /// je betroffener Surface über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben.
     /// Scheitert der Mesh-Aufbau (Sicherheitsnetz — an dieser Pipeline-Stelle, vor D6, theoretisch
     /// nicht für jede Kontur garantiert), bleibt diese Methode für den Durchlauf ein No-Op, exakt
@@ -2533,7 +2533,7 @@ public sealed partial class BuildingPartSolid
     /// </summary>
     private void TryCollapseShortPinchEdges(BitSet participants)
     {
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
 #if DEBUG
             Diagnostics.ShortPinchMeshBuildFailed++;
@@ -2638,19 +2638,19 @@ public sealed partial class BuildingPartSolid
     /// <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad greift wie bisher.
     /// <para>
     /// Design Break „Vollständige Halbkantenumstellung" Schritt N5: baut ein eigenes, frühes
-    /// <see cref="HalfEdgeMesh"/> und mutiert über <see cref="HalfEdgeMesh.TrySplitEdgeAt"/>/
-    /// <see cref="HalfEdgeMesh.TryRenameVertex"/> statt direkt auf
+    /// <see cref="GlobalTriangleMesh"/> und mutiert über <see cref="GlobalTriangleMesh.TrySplitEdgeAt"/>/
+    /// <see cref="GlobalTriangleMesh.TryRenameVertex"/> statt direkt auf
     /// <c>SurfaceContours[s].Edges</c>; am Ende wird die neue Ringtopologie je betroffener Surface
     /// über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben. Kandidatenerkennung UND
     /// Bearbeitungsreihenfolge bleiben bewusst bei <see cref="BuildEdgeOwnerMap"/> statt
-    /// <see cref="HalfEdgeMesh.NonManifoldGroups"/> — Schritt N4 (D2) zeigte, dass diese Codebasis
+    /// <see cref="GlobalTriangleMesh.NonManifoldGroups"/> — Schritt N4 (D2) zeigte, dass diese Codebasis
     /// order-sensitive Sicherheitsnetze enthalten kann; ohne konkreten Bedarf wird deshalb die
     /// historisch bewährte Reihenfolge beibehalten, nur das Mutations-Backend wechselt.
     /// </para>
     /// </summary>
     private void TryResolveLongPinchEdges(BitSet participants)
     {
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
 #if DEBUG
             Diagnostics.LongPinchMeshBuildFailed++;
@@ -2820,9 +2820,9 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Design Break M4: baut die Halbkantenstruktur aus den (bereits kollinear-synchronisierten und
-    /// D2/D4/D6-bereinigten) Konturen der teilnehmenden Flächen auf (<see cref="HalfEdgeMesh.TryBuild"/>)
+    /// D2/D4/D6-bereinigten) Konturen der teilnehmenden Flächen auf (<see cref="GlobalTriangleMesh.TryBuild"/>)
     /// und legt bei Erfolg deren Orientierung konsistent fest
-    /// (<see cref="HalfEdgeMesh.TryPropagateOrientation"/>) — ersetzt die frühere dictionary-basierte
+    /// (<see cref="GlobalTriangleMesh.TryPropagateOrientation"/>) — ersetzt die frühere dictionary-basierte
     /// <c>TryBuildAdjacency</c>+<c>TryPropagateOrientation</c>-Kombination vollständig (identische
     /// Datenquelle: <c>SurfaceContours[s].Edges</c>). Non-Manifold-Kanten (≥3 Owner, oder der noch
     /// seltenere Fall einer nicht sauber geschlossenen Kontur) führen — wie zuvor — zu einem
@@ -2836,14 +2836,14 @@ public sealed partial class BuildingPartSolid
     private bool TryBuildAdjacencyAndOrientViaMesh(
         BitSet participants, BitSet grounds,
         out int conflictA, out int conflictB, out bool isNonManifold,
-        out HalfEdgeMesh? mesh, out bool[] flipOf)
+        out Topology2D.Indexed.GlobalTriangleMesh? mesh, out bool[] flipOf)
     {
         conflictA = -1;
         conflictB = -1;
         isNonManifold = false;
         flipOf = [];
 
-        if (!HalfEdgeMesh.TryBuild(this, participants, out mesh, out var stats) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out mesh, out var stats) || mesh is null)
         {
             isNonManifold = true;
             TryFindNonManifoldPair(participants, out conflictA, out conflictB);
@@ -2851,7 +2851,7 @@ public sealed partial class BuildingPartSolid
             return false;
         }
 #if DEBUG
-        HalfEdgeMesh.Diagnostics.Accumulate(stats);
+        Topology2D.Indexed.GlobalTriangleMesh.Diagnostics.Accumulate(stats);
         CrossCheckNonManifoldGroups(mesh, participants);
 #endif
 

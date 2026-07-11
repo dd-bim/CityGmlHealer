@@ -201,8 +201,8 @@ internal class Program
                 }
 #if DEBUG
                 BuildingPartSolid.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Core.HalfEdgeMesh.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Core.HalfEdgeMesh.RawMeshDiagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.Diagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.RawMeshDiagnostics.PrintSummary();
                 BuildingPartSolid.RepairDivergenceDiagnostics.PrintSummary();
                 BuildingPartSolid.HalfEdgeMeshMutationDiagnostics.PrintSummary();
                 BuildingPartSolid.NonManifoldGroupDiagnostics.PrintSummary();

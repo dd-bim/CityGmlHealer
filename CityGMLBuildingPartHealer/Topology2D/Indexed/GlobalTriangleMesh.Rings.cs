@@ -1,16 +1,22 @@
+using CityGMLBuildingPartHealer.Topology2D.Core;
+
 using CityGmlGeometry;
 
 using System.Buffers;
 using System.Runtime.Intrinsics;
 
-namespace CityGMLBuildingPartHealer.Topology2D.Core;
+namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 
 /// <summary>
-/// Bidirektionale, array-basierte Halbkantenstruktur über alle an einer Heilung teilnehmenden
-/// Surfaces eines <see cref="BuildingPartSolid"/>. Seit Design Break M4 die produktive Grundlage
-/// der Adjazenz-/Orientierungsphase in <c>BuildingPartSolid.Orientation.cs</c>
-/// (<see cref="TryPropagateOrientation"/> ersetzt die frühere dictionary-basierte
-/// <c>TryBuildAdjacency</c>/<c>TryPropagateOrientation</c>-Pipeline vollständig).
+/// Design Break „Solid-weite Dreiecksstruktur" Stufe 5 (Klassenverschmelzung): der ehemals
+/// eigenständige Typ <c>HalfEdgeMesh</c> ist hier vollständig in <see cref="GlobalTriangleMesh"/>
+/// aufgegangen — als triangulationsUNABHÄNGIGE Betriebsart derselben Klasse. Bidirektionale,
+/// array-basierte Halbkantenstruktur über alle an einer Heilung teilnehmenden Surfaces eines
+/// <see cref="BuildingPartSolid"/>, produktive Grundlage der Adjazenz-/Orientierungsphase in
+/// <c>BuildingPartSolid.Orientation.cs</c> (<see cref="TryPropagateOrientation"/>) sowie des frühen,
+/// noch vor jeder Triangulation gebauten Rohring-Meshs (<see cref="TryBuildFromRawRings"/> — DESHALB
+/// bewusst nicht auf die <see cref="TriVerts"/>/<see cref="TriOpp"/>-Dreiecksfelder dieser Klasse
+/// angewiesen, die erst NACH einer erfolgreichen Triangulation existieren können).
 /// Manifold-Solid-Annahme direkt in der Array-Form kodiert: <see cref="Twin"/> und
 /// <see cref="Surface"/> liefern je Halbkante einen einzelnen Wert (kein Set/List) — jede Halbkante
 /// gehört genau einer Fläche und hat höchstens ein Twin. Polygone mit Löchern sind über mehrere,
@@ -19,9 +25,14 @@ namespace CityGMLBuildingPartHealer.Topology2D.Core;
 /// Halbkanten (<see cref="RingCount"/>/<see cref="RingStart"/> plus Ringlauf über <see cref="Next"/>);
 /// jeder Vertex kennt mindestens eine ausgehende Halbkante (<see cref="VertexHalfEdge"/>), volle
 /// Zirkulation um den Vertex ist über <c>Next(Twin(he))</c> ableitbar (Standard-Halbkanten-Idiom),
-/// ein separates Prev-Array ist für dieses Fundament nicht nötig.
+/// ein separates Prev-Array ist für dieses Fundament nicht nötig. Instanzen dieser Betriebsart werden
+/// (wie zuvor bei <c>HalfEdgeMesh</c>) i. d. R. PRO AUFRUF FRISCH aufgebaut (<see cref="TryBuild"/>/
+/// <see cref="TryBuildFromRawRings"/> sind statische Fabrikmethoden, die eine neue Instanz liefern) —
+/// eine andere Lebensdauer als die EINE, solid-weit persistente <see cref="GlobalTriangleMesh"/>-
+/// Instanz (<c>BuildingPartSolid.GlobalMesh</c>), die ausschließlich über <see cref="AppendTopology"/>
+/// wächst und nie neu aufgebaut wird.
 /// </summary>
-public sealed class HalfEdgeMesh
+public sealed partial class GlobalTriangleMesh
 {
     private readonly List<int> _origin = [];
     private readonly List<int> _next = [];
@@ -254,9 +265,9 @@ public sealed class HalfEdgeMesh
     /// (dieselbe Logik wird auch von <see cref="SurfaceContour.TryBuildRingArrays"/> genutzt) —
     /// dieser Aufbau übersetzt nur noch deren lokale Halbkanten-Indizes in die globalen Mesh-Arrays.
     /// </summary>
-    public static bool TryBuild(BuildingPartSolid solid, BitSet participants, out HalfEdgeMesh? mesh, out BuildStats stats)
+    public static bool TryBuild(BuildingPartSolid solid, BitSet participants, out GlobalTriangleMesh? mesh, out BuildStats stats)
     {
-        var m = new HalfEdgeMesh();
+        var m = new GlobalTriangleMesh();
         int surfaceCount = solid.SurfaceCount;
         m._surfaceRingOffset = new int[surfaceCount + 1];
         var ringStarts = new List<int>();
@@ -339,11 +350,11 @@ public sealed class HalfEdgeMesh
         IReadOnlyList<SurfaceBuilder.RawSurfaceData?> rawSurfaceData,
         ReadOnlySpan<Vector256<double>> points,
         in Precision precision,
-        out HalfEdgeMesh mesh,
+        out GlobalTriangleMesh mesh,
         out RawBuildStats stats)
     {
         int vertexCount = points.Length;
-        var m = new HalfEdgeMesh();
+        var m = new GlobalTriangleMesh();
         int surfaceCount = rawSurfaceData.Count;
         m._surfaceRingOffset = new int[surfaceCount + 1];
         var ringStarts = new List<int>();

@@ -355,7 +355,7 @@ public sealed partial class BuildingPartSolid
                 }
             }
 
-            if (!HalfEdgeMesh.TryBuildFromRawRings(
+            if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuildFromRawRings(
                     rawSurfaceData, CollectionsMarshal.AsSpan(buildingPartSolid.Points),
                     buildingPartSolid.Precision, out var rawMesh, out var rawMeshStats))
             {
@@ -363,7 +363,7 @@ public sealed partial class BuildingPartSolid
                 goto Failed;
             }
 #if DEBUG
-            HalfEdgeMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
+            Topology2D.Indexed.GlobalTriangleMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
 #endif
 
             // Konformer Ring-Feed: die Randfolgen jeder Surface kommen ab hier aus dem Mesh

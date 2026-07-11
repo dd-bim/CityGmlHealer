@@ -63,7 +63,7 @@ public sealed class SurfaceContour
     /// <summary>
     /// Ersetzt <see cref="Edges"/>/<see cref="PointIndices"/> in-place (Objektidentität bleibt
     /// erhalten, <see cref="Area"/>/<see cref="SyntheticPointOrigins"/> unangetastet) — für Aufrufer,
-    /// die die Ringtopologie aus einer anderen Quelle (z. B. einem <see cref="HalfEdgeMesh"/> nach
+    /// die die Ringtopologie aus einer anderen Quelle (z. B. einem <see cref="GlobalTriangleMesh"/> nach
     /// einer dortigen Mutation, Design Break „Vollständige Halbkantenumstellung" Schritt N3)
     /// zurückschreiben, ohne die private-set-Beschränkung der beiden Properties zu umgehen.
     /// </summary>
@@ -378,7 +378,7 @@ public sealed class SurfaceContour
     /// produktiven Aufrufer. Im Unterschied zu <see cref="GetSurfacePolygon"/>s eigenem, flachen
     /// <c>Dictionary&lt;int,int&gt;</c>-Ringwalk (dort kann ein Hub-Vertex — Out-Degree &gt; 1
     /// innerhalb dieser Kontur — eine Kante stillschweigend überschreiben) verwendet diese Methode
-    /// dieselbe Hub-Erkennung wie <see cref="HalfEdgeMesh.TryBuild"/> (M4).
+    /// dieselbe Hub-Erkennung wie <see cref="GlobalTriangleMesh.TryBuild"/> (M4).
     /// </summary>
     public bool TryBuildRingArrays(out int[] origin, out int[] next, out int[] ringStart)
         => RingBuilder.TryBuildRings(Edges, out origin, out next, out ringStart);

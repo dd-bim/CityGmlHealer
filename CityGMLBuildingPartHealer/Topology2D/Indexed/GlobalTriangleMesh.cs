@@ -15,7 +15,7 @@ namespace CityGMLBuildingPartHealer.Topology2D.Indexed;
 /// auskommt. <see cref="TriVerts"/> enthält bewusst KEINE Koordinaten (wie <see cref="TriangulationTopology"/>) —
 /// nur globale <see cref="BuildingPartSolid.Points"/>-Indizes bzw. den Geister-Sentinel.
 /// </summary>
-public sealed class GlobalTriangleMesh
+public sealed partial class GlobalTriangleMesh
 {
     /// <summary>Sentinel für den Geister-Vertex im globalen Array (identisch zu <see cref="Triangulation"/>s privatem Pendant).</summary>
     public const int GhostVertex = -1;

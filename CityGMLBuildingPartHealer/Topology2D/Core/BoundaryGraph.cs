@@ -4,7 +4,7 @@ namespace CityGMLBuildingPartHealer.Topology2D.Core;
 /// Gemeinsame, inkrementell gepflegte Sicht auf die offene Randkantenmenge eines <c>BuildingPart</c>
 /// (aus <c>BuildingPartSolid.FindHolesAndOrientSurfaces</c>, Design Break Schritt 7) — ersetzt das
 /// frühere lose <c>Dictionary&lt;OrientedEdge,int&gt; edges</c> als gemeinsames Austauschformat
-/// zwischen dem initialen Befüllen aus dem <see cref="HalfEdgeMesh"/> (Design Break M5), der
+/// zwischen dem initialen Befüllen aus dem <see cref="Indexed.GlobalTriangleMesh"/> (Design Break M5), der
 /// Pinch-Vertex-Trennung (D3, <c>BuildingPartSolid.TrySeparatePinchLoops</c>) und der
 /// Ring-Extraktion (<see cref="RingFinder"/>). Intern weiterhin ein
 /// <c>Dictionary&lt;OrientedEdge,int&gt;</c> als Speicher (identischer Inhalt zum früheren
