@@ -384,8 +384,95 @@ public static class SurfaceCheck
     /// <see cref="Triangulation.TryGetInteriorTriangles"/>) — der Aufrufer kann die Surface dann
     /// leer exportieren statt die Heilung des gesamten BuildingParts abzubrechen.
     /// </param>
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 6 (produktive Nutzung von
+    /// <see cref="GlobalTriangleMesh"/>/<see cref="TriangulationTopology"/>): versucht ZUERST, die
+    /// bereits vorhandene, laufend synchron gehaltene <paramref name="storedTopology"/>
+    /// (<c>BuildingPartSolid.SurfaceTopologies</c>, durch <c>RefreshSurfaceGlobalStructures</c> nach
+    /// jeder Kontur-Mutation aktuell gehalten) per <see cref="Triangulation.TryRehost"/> wieder in
+    /// eine benutzbare Triangulation zu verwandeln (nur Neu-Projektion der Ganzzahl-Koordinaten aus
+    /// den AKTUELLEN 3D-Punkten, KEINE erneute Bowyer-Watson-Einfügung/Constraint-Suche) statt bei
+    /// jedem Export komplett neu von Grund auf zu triangulieren
+    /// (<see cref="TryFastTriangles"/>/<see cref="Triangulation.TryCreate"/>). Schlägt das aus
+    /// irgendeinem Grund fehl (keine Topologie vorhanden, Rehost scheitert, Interior-Extraktion
+    /// scheitert), fällt diese Methode vollständig auf den bisherigen, komplett unabhängig von
+    /// <paramref name="storedTopology"/> arbeitenden Dynamisch-Pfad zurück -- identisches Verhalten
+    /// zu vorher, kein Korrektheitsrisiko.
+    /// </summary>
     internal static bool GetTriangles(
         string surfaceId,
+        in Precision precision,
+        IPlane surfacePlane,
+        SurfaceContour surfaceContour,
+        TriangulationTopology? storedTopology,
+        ReadOnlySpan<Vector256<double>> inputPoints3d,
+        out int[] triangles,
+        out bool degenerateContour)
+    {
+        if (storedTopology is not null
+            && TryGetTrianglesFromStoredTopology(storedTopology, surfacePlane, precision, inputPoints3d,
+                out triangles, out degenerateContour))
+        {
+#if DEBUG
+            ExportViaStoredTopologyDiagnostics.Success++;
+#endif
+            return true;
+        }
+#if DEBUG
+        ExportViaStoredTopologyDiagnostics.FallbackToDynamic++;
+#endif
+        return GetTrianglesDynamic(precision, surfacePlane, surfaceContour, inputPoints3d, out triangles, out degenerateContour);
+    }
+
+    /// <summary>Siehe <see cref="GetTriangles"/>-Doku. Rein lesend, mutiert <paramref name="storedTopology"/> nicht.</summary>
+    private static bool TryGetTrianglesFromStoredTopology(
+        TriangulationTopology storedTopology,
+        IPlane surfacePlane,
+        in Precision precision,
+        ReadOnlySpan<Vector256<double>> inputPoints3d,
+        out int[] triangles,
+        out bool degenerateContour)
+    {
+        triangles = [];
+        degenerateContour = false;
+
+        if (!Triangulation.TryRehost(storedTopology, surfacePlane, precision, inputPoints3d,
+                out var rehosted, out _, out _) || rehosted is null)
+        {
+            return false;
+        }
+
+        if (!rehosted.TryGetInteriorTriangles(out var localTriangles, out degenerateContour))
+        {
+            return false;
+        }
+
+        var vertexToGlobal = storedTopology.VertexToGlobal;
+        triangles = new int[localTriangles.Length];
+        for (int i = 0; i < localTriangles.Length; i++)
+        {
+            triangles[i] = vertexToGlobal[localTriangles[i]];
+        }
+        return true;
+    }
+
+#if DEBUG
+    /// <summary>Batch-Diagnose für <see cref="GetTriangles"/> (Design Break „Solid-weite Dreiecksstruktur" Stufe 6).</summary>
+    public static class ExportViaStoredTopologyDiagnostics
+    {
+        public static int Success;
+        public static int FallbackToDynamic;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== SurfaceCheck.GetTriangles ueber gespeicherte Topologie (Design Break Stufe 6) ===");
+            Console.WriteLine($"  Erfolgreich via GlobalMesh/SurfaceTopologies: {Success}, Fallback auf dynamischen Neuaufbau: {FallbackToDynamic}");
+        }
+    }
+#endif
+
+    /// <summary>Bisheriger, von jeder gespeicherten Topologie unabhängiger Aufbau (Fallback von <see cref="GetTriangles"/>).</summary>
+    private static bool GetTrianglesDynamic(
         in Precision precision,
         IPlane surfacePlane,
         SurfaceContour surfaceContour,

@@ -44,6 +44,9 @@ public sealed partial class BuildingPartSolid
         }
         if (newPoints.Length > 0)
         {
+            // Points.AddRange kann das Backing-Array reallozieren -- der oben erfasste points3d-Span
+            // waere danach veraltet, wird hier aber nicht mehr benutzt. RefreshSurfaceGlobalStructures
+            // unten braucht zwingend einen FRISCHEN Span.
             Points.AddRange(newPoints);
         }
 
@@ -51,6 +54,13 @@ public sealed partial class BuildingPartSolid
         SurfaceContours[sourceSurfaceIndex] = SurfaceContour.Empty;
         SurfaceErrors[sourceSurfaceIndex] |= SurfaceError.RemovedDueMerging | SurfaceError.Removed;
         SurfacePlanes[targetSurfaceIndex] = mergedPlane;
+
+        // Design Break „Solid-weite Dreiecksstruktur": TryMergeSurfacePair ersetzt SurfaceContours[s]
+        // NICHT ueber ReplaceTopology, sondern direkt -- war bisher NICHT von der Stufe-5-Verdrahtung
+        // (RefreshSurfaceGlobalStructures nach jedem ReplaceTopology) abgedeckt. Ohne diesen Aufruf
+        // bliebe SurfaceTopologies[targetSurfaceIndex]/GlobalMesh nach einem Merge auf dem VORHERIGEN,
+        // nicht mehr zur Kontur passenden Stand -- kritisch fuer jeden produktiven GlobalMesh-Leser.
+        RefreshSurfaceGlobalStructures(targetSurfaceIndex, CollectionsMarshal.AsSpan(Points));
 
         return true;
     }
