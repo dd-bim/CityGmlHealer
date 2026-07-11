@@ -215,8 +215,6 @@ internal class Program
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.RehostDiagnostics.PrintSummary();
                 BuildingPartSolid.TriangulationEndgameDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.EndgameRingDiagnostics.PrintSummary();
-                BuildingPartSolid.T5bEndgameDiagnostics.PrintSummary();
-                BuildingPartSolid.T5cEndgameDiagnostics.PrintSummary();
 #endif
             }
             catch (Exception ex)
