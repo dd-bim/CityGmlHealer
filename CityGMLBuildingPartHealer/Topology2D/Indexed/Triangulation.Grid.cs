@@ -229,6 +229,75 @@ public sealed partial class Triangulation
         return true;
     }
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1: feste Rasterskala <c>10^Decimals</c> statt
+    /// der dynamisch pro Fläche berechneten <see cref="TryDetermineGridScale"/>-Skala. Semantisch
+    /// sauberer als die heutige „10× feiner als PointThreshold"-Herleitung — <c>Decimals</c> spiegelt
+    /// die tatsächliche Auflösung der Eingangsdaten wider (eine Healer-Toleranz wie
+    /// <see cref="Precision.PointThreshold"/> ist dafür kein Auflösungs-Maßstab). Ermöglicht dauerhaft
+    /// gespeicherte 2D-Koordinaten (Stufe 2): eine feste Skala macht sie stabil gegenüber wachsenden
+    /// Punktsets (kein Fremdpunkt erzwingt mehr eine Neuskalierung des Bestands, siehe
+    /// <see cref="TryRehost"/>-Doku „wächst der Punktkreis... wird automatisch neu skaliert").
+    /// <paramref name="localPoints2d"/> und <paramref name="origin"/> müssen im SELBEN, bereits
+    /// projizierten lokalen 2D-Raum liegen (z. B. <c>IPlane.ProjectToLocal</c>-Ausgabe); Validierung
+    /// prüft je Punkt <c>|point - origin| × Skala ≤ MaxCoordinate</c> -- bei Verletzung liefert diese
+    /// Methode <c>false</c> (Fallback des Aufrufers auf <see cref="TryDetermineGridScale"/>, KEIN
+    /// stiller Fehlschlag, siehe <see cref="FixedGridScaleDiagnostics"/>). In der Praxis
+    /// (<c>Decimals=3</c>, reale Gebäudeteile deutlich unter 1 km Ausdehnung) mit großem
+    /// Sicherheitsabstand nie ein Risiko -- <c>Decimals</c> ist aber bis 9 zulässig
+    /// (<see cref="Precision"/>-Konstruktor), bei sehr hoher Auflösung + sehr großer Fläche MUSS der
+    /// Fallback greifen können.
+    /// </summary>
+    internal static bool TryDetermineFixedGridScale(
+        ReadOnlySpan<Vector128<double>> localPoints2d,
+        Vector128<double> origin,
+        int decimals,
+        out Vector128<double> scaleToInteger,
+        out Vector128<double> scaleToDouble,
+        out double deduplicationTolerance,
+        double pointThreshold)
+    {
+        double fixedScaleValue = Math.Pow(10, decimals);
+        scaleToInteger = Vector128.Create(fixedScaleValue);
+        scaleToDouble = Vector128.Create(1.0 / fixedScaleValue);
+        deduplicationTolerance = pointThreshold * fixedScaleValue;
+
+        double maxAbsCoord = 0;
+        foreach (var p in localPoints2d)
+        {
+            var d = p - origin;
+            maxAbsCoord = Math.Max(maxAbsCoord, Math.Max(Math.Abs(d.GetElement(0)), Math.Abs(d.GetElement(1))));
+        }
+
+        if (maxAbsCoord * fixedScaleValue > MaxCoordinate)
+        {
+#if DEBUG
+            FixedGridScaleDiagnostics.OverflowFallback++;
+#endif
+            return false;
+        }
+#if DEBUG
+        FixedGridScaleDiagnostics.Success++;
+#endif
+        return true;
+    }
+
+#if DEBUG
+    /// <summary>Batch-Diagnose für <see cref="TryDetermineFixedGridScale"/>.</summary>
+    public static class FixedGridScaleDiagnostics
+    {
+        public static int Success;
+        public static int OverflowFallback;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Triangulation.TryDetermineFixedGridScale Diagnostics ===");
+            Console.WriteLine($"  Erfolg: {Success}");
+            Console.WriteLine($"  Ueberlauf-Fallback auf dynamische Skala noetig: {OverflowFallback}");
+        }
+    }
+#endif
+
     /// <summary>Union-Find "Find" mit Pfadkompression.</summary>
     private static int FindRoot(int[] parents, int i)
     {

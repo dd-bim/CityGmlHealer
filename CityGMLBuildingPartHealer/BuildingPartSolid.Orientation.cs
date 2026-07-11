@@ -479,6 +479,7 @@ public sealed partial class BuildingPartSolid
 
         CrossCheckTriangulationEndgame(participants, pointSpan);
         CrossCheckComponentBasedNewSurfaces(participants, pointSpan, boundarySnapshot, t6NewSurfaceIndexBaseline);
+        CrossCheckFixedGridScale(participants, pointSpan);
 #endif
         return boundary.Count == 0;
     }
@@ -963,6 +964,155 @@ public sealed partial class BuildingPartSolid
             else
                 TriangulationEndgameDiagnostics.Mismatch++;
         }
+    }
+
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 1): baut je Fläche
+    /// ZWEIMAL unabhängig aus deren aktuellen Randpunkten (<see cref="SurfaceContours"/>[s]) eine
+    /// frische Triangulation von Grund auf -- einmal mit der heutigen dynamischen
+    /// <see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/> (eigenes Minimum als
+    /// Ursprung), einmal mit der vorgeschlagenen festen Skala + globalem Schwerpunkt als Ursprung
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) -- und vergleicht,
+    /// ob beide dieselbe Randkontur liefern. Beide Aufbauten sind reine Neuaufbauten (nicht die
+    /// produktiv gepflegte Kontur selbst), daher rein additiv/lesend, kein Einfluss auf die Heilung.
+    /// </summary>
+    public static class FixedScaleEndgameDiagnostics
+    {
+        public static int Compared;
+        public static int Identical;
+        public static int Mismatch;
+        public static int DynamicFailed;
+        public static int FixedOverflowFallbackNeeded;
+        public static int FixedFailedButDynamicSucceeded;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 1 Cross-Check (feste Skala + globaler Schwerpunkt) ===");
+            Console.WriteLine($"  Verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
+            Console.WriteLine($"  Dynamischer Neuaufbau selbst fehlgeschlagen (nicht vergleichbar): {DynamicFailed}");
+            Console.WriteLine($"  Feste Skala haette Ueberlauf-Fallback gebraucht: {FixedOverflowFallbackNeeded}");
+            Console.WriteLine($"  Feste Skala fehlgeschlagen, obwohl dynamisch erfolgreich: {FixedFailedButDynamicSucceeded}");
+        }
+    }
+
+    /// <summary>Siehe <see cref="FixedScaleEndgameDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
+    private void CrossCheckFixedGridScale(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        foreach (int s in participants)
+        {
+            var plane = SurfacePlanes[s];
+            var contourPoints = SurfaceContours[s].PointIndices;
+            var contourEdges = SurfaceContours[s].Edges;
+            if (contourPoints.Count < 3 || contourEdges.Count < 3) continue;
+
+            var globalToLocal = new Dictionary<int, int>(contourPoints.Count);
+            var local2d = new List<Vector128<double>>(contourPoints.Count);
+            var localMin = Vector128.Create(double.MaxValue);
+            foreach (int gi in contourPoints)
+            {
+                var p2d = plane.ProjectToLocal(pointSpan[gi]);
+                globalToLocal[gi] = local2d.Count;
+                local2d.Add(p2d);
+                localMin = Vector128.Min(localMin, p2d);
+            }
+            var local2dSpan = CollectionsMarshal.AsSpan(local2d);
+
+            if (!TryRebuildContourFromScratch(local2dSpan, globalToLocal, contourEdges, localMin,
+                    useFixed: false, out var dynEdges))
+            {
+                FixedScaleEndgameDiagnostics.DynamicFailed++;
+                continue;
+            }
+
+            var fixedOrigin = plane.ProjectToLocal(Centroid);
+            if (!Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2dSpan, fixedOrigin,
+                    Precision.Decimals, out _, out _, out _, Precision.PointThreshold))
+            {
+                FixedScaleEndgameDiagnostics.FixedOverflowFallbackNeeded++;
+                continue;
+            }
+
+            if (!TryRebuildContourFromScratch(local2dSpan, globalToLocal, contourEdges, fixedOrigin,
+                    useFixed: true, out var fixedEdges))
+            {
+                FixedScaleEndgameDiagnostics.FixedFailedButDynamicSucceeded++;
+                continue;
+            }
+
+            FixedScaleEndgameDiagnostics.Compared++;
+            if (dynEdges.SetEquals(fixedEdges))
+                FixedScaleEndgameDiagnostics.Identical++;
+            else
+                FixedScaleEndgameDiagnostics.Mismatch++;
+        }
+    }
+
+    /// <summary>
+    /// Baut aus bereits projizierten lokalen 2D-Punkten (<paramref name="local2d"/>, indiziert über
+    /// <paramref name="globalToLocal"/>) und der TATSÄCHLICHEN Randkantenmenge einer Fläche
+    /// (<paramref name="globalEdges"/>) über den produktiven Dedup+Sort+Constrain-Pfad (identisch zu
+    /// <c>SurfaceCheck.TryFastPath</c>) eine frische Triangulation und liest deren Randkontur aus
+    /// (zurückübersetzt in globale Punktindizes) -- wahlweise mit dynamischer
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/>) oder fester
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) Skala.
+    /// </summary>
+    private bool TryRebuildContourFromScratch(ReadOnlySpan<Vector128<double>> local2d,
+        Dictionary<int, int> globalToLocal, HashSet<OrientedEdge> globalEdges, Vector128<double> origin,
+        bool useFixed, out HashSet<OrientedEdge> edgesGlobal)
+    {
+        edgesGlobal = [];
+
+        Vector128<double> scaleToInteger;
+        double deduplicationTolerance;
+        if (useFixed)
+        {
+            Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2d, origin, Precision.Decimals,
+                out scaleToInteger, out _, out deduplicationTolerance, Precision.PointThreshold);
+        }
+        else
+        {
+            var max = Vector128.Create(double.MinValue);
+            foreach (var p in local2d) max = Vector128.Max(max, p);
+            if (!Topology2D.Indexed.Triangulation.TryDetermineGridScale(origin, max, Precision.PointThreshold,
+                    out scaleToInteger, out _, out deduplicationTolerance))
+                return false;
+        }
+
+        if (!Topology2D.Indexed.Triangulation.DeduplicateAndSortFirstFace(local2d, origin, scaleToInteger,
+                deduplicationTolerance, out var uniqueGridPoints, out var mapping))
+            return false;
+
+        if (!Topology2D.Indexed.Triangulation.TryCreate(uniqueGridPoints, out var t) || t is null)
+            return false;
+
+        foreach (var edge in globalEdges)
+        {
+            if (!globalToLocal.TryGetValue(edge.Source, out int posSrc)
+                || !globalToLocal.TryGetValue(edge.Target, out int posTgt))
+                return false; // Kante referenziert einen Punkt ausserhalb PointIndices -- inkonsistent, abbrechen.
+            if (!t.TryConstrainSegmentSnapped(mapping[posSrc], mapping[posTgt]))
+                return false;
+        }
+
+        if (!t.TryGetBoundaryContour(Precision, Vector128<double>.Zero, Vector128<double>.Zero,
+                requireUniformWinding: false, out _, out var boundaryEdges, out _))
+            return false;
+
+        // Lokal->global zurückuebersetzen: mapping[i] ist der finale Triangulation-Vertex fuer die
+        // i-te Position in local2d -- den Rueckweg braucht ein Array, da mapping nur global->local geht.
+        var localToGlobal = new int[uniqueGridPoints.Length];
+        Array.Fill(localToGlobal, -1);
+        foreach (var (gi, pos) in globalToLocal)
+            localToGlobal[mapping[pos]] = gi;
+
+        foreach (var edge in boundaryEdges)
+        {
+            int gs = localToGlobal[edge.Source];
+            int gt = localToGlobal[edge.Target];
+            if (gs < 0 || gt < 0) return false;
+            edgesGlobal.Add(new OrientedEdge(gs, gt));
+        }
+        return true;
     }
 
     /// <summary>Temporäre Batch-Diagnose zur Kategorisierung der Fehlschlagsursachen in <see cref="FindHolesAndOrientSurfaces"/>.</summary>

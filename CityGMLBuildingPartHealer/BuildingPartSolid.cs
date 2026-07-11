@@ -46,6 +46,16 @@ public sealed partial class BuildingPartSolid
 
     internal readonly Vector256<double> Anchor;
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1: einmalig aus der initialen, global
+    /// deduplizierten Punktmenge berechneter echter Schwerpunkt (Mittelwert, kein Bounding-Box-Wert
+    /// wie <see cref="Anchor"/>), relativ zu <see cref="Anchor"/> gespeichert (dieselbe Konvention wie
+    /// <see cref="Points"/>). Wird NIE neu berechnet, auch wenn <see cref="Points"/> später wächst
+    /// (D3/D6/T4/T6a fügen neue Punkte hinzu) — genau diese Stabilität ist der Zweck: ein pro Fläche
+    /// fixer, vom aktuellen Punktset dieser Fläche unabhängiger 2D-Projektions-Ursprung.
+    /// </summary>
+    internal readonly Vector256<double> Centroid;
+
     internal readonly List<Vector256<double>> Points;
     internal readonly List<SurfaceType> SurfaceTypes;
     internal readonly List<string> SurfaceGmlIds;
@@ -83,7 +93,7 @@ public sealed partial class BuildingPartSolid
     /// bei der Ausgabe wird er wieder addiert.
     /// </param>
     private BuildingPartSolid(in Precision precision, int cityGmlFileSqlId, int buildingSqlId,
-        BuildingPart buildingPart, Vector256<double> anchor)
+        BuildingPart buildingPart, Vector256<double> anchor, Vector256<double> centroid)
     {
         Precision = precision;
         CityGmlFileSqlId = cityGmlFileSqlId;
@@ -97,6 +107,7 @@ public sealed partial class BuildingPartSolid
         // Anchor = globales Minimum aus der upfront-Deduplizierung (wird in TryHeal gesetzt).
         // Alle Points werden relativ dazu gespeichert; beim Export wird Anchor addiert.
         Anchor = anchor;
+        Centroid = centroid;
 
         // Capacity wird in TryHeal nach Kenntnis der tatsächlichen unique-Point-Anzahl gesetzt.
         Points = [];
@@ -205,6 +216,15 @@ public sealed partial class BuildingPartSolid
                 return false;
             }
 
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 1: echter Schwerpunkt der initialen,
+            // deduplizierten Punktmenge, einmalig hier berechnet (analog zu globalMin/Anchor, aber
+            // Mittelwert statt Minimum) -- relativ zu globalMin gespeichert, siehe Centroid-Doku.
+            Vector256<double> centroidSum = Vector256<double>.Zero;
+            foreach (var p in uniquePoints) centroidSum += p;
+            Vector256<double> centroid = uniquePoints.Length > 0
+                ? (centroidSum / Vector256.Create((double)uniquePoints.Length)) - globalMin
+                : Vector256<double>.Zero;
+
             // ----------------------------------------------------------------
             // Phase 3: BuildingPartSolid aufbauen.
             //          Points werden mit allen einzigartigen Punkten relativ zu
@@ -212,7 +232,7 @@ public sealed partial class BuildingPartSolid
             //          direkt auf diese vor-dedupizierten Punkte zu.
             // ----------------------------------------------------------------
             var buildingPartSolid = new BuildingPartSolid(
-                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin);
+                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin, centroid);
 
             // Kapazität: vorhandene unique-Punkte + geschätzte Anzahl rückprojizierter Surface-Punkte
             buildingPartSolid.Points.Capacity = uniquePoints.Length;
