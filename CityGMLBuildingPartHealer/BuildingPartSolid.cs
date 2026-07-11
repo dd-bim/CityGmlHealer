@@ -56,6 +56,18 @@ public sealed partial class BuildingPartSolid
     /// </summary>
     internal readonly Vector256<double> Centroid;
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b (Nutzer-Erweiterung): einmalig aus den
+    /// ROHEN Ground/Roof-Ringen bestimmte, normierte 2D-Richtung (Z=0) der längsten Grundriss-Kante
+    /// des Solids -- dient als solid-weit fixe Referenzrichtung für die lokale 2D-Projektionsbasis
+    /// jeder Fläche (statt der heutigen, bei jedem Ebenen-Refit potenziell rotierenden
+    /// <c>GeneralPlane</c>-eigenen Achsen). Bei rechteckigen LOD2-Gebäudegrundrissen fällt diese
+    /// Richtung typischerweise mit einer echten Wandrichtung zusammen. Einmalig aus den
+    /// UNGEHEILTEN Eingangsdaten berechnet, nie neu bestimmt -- Fallback Welt-X-Achse, falls keine
+    /// Ground/Roof-Kante gefunden wird (z. B. Gebäudeteil ohne Boden-/Dachfläche).
+    /// </summary>
+    internal readonly Vector256<double> GlobalAxis;
+
     internal readonly List<Vector256<double>> Points;
     internal readonly List<SurfaceType> SurfaceTypes;
     internal readonly List<string> SurfaceGmlIds;
@@ -93,7 +105,7 @@ public sealed partial class BuildingPartSolid
     /// bei der Ausgabe wird er wieder addiert.
     /// </param>
     private BuildingPartSolid(in Precision precision, int cityGmlFileSqlId, int buildingSqlId,
-        BuildingPart buildingPart, Vector256<double> anchor, Vector256<double> centroid)
+        BuildingPart buildingPart, Vector256<double> anchor, Vector256<double> centroid, Vector256<double> globalAxis)
     {
         Precision = precision;
         CityGmlFileSqlId = cityGmlFileSqlId;
@@ -108,6 +120,7 @@ public sealed partial class BuildingPartSolid
         // Alle Points werden relativ dazu gespeichert; beim Export wird Anchor addiert.
         Anchor = anchor;
         Centroid = centroid;
+        GlobalAxis = globalAxis;
 
         // Capacity wird in TryHeal nach Kenntnis der tatsächlichen unique-Point-Anzahl gesetzt.
         Points = [];
@@ -225,6 +238,42 @@ public sealed partial class BuildingPartSolid
                 ? (centroidSum / Vector256.Create((double)uniquePoints.Length)) - globalMin
                 : Vector256<double>.Zero;
 
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 1b: längste Grundriss-Kante (Ground/
+            // Roof, Z ignoriert) der ROHEN Eingangsringe als solid-weite Achsenrichtung, siehe
+            // GlobalAxis-Doku. Fallback Welt-X, falls keine Ground/Roof-Kante existiert.
+            Vector256<double> globalAxis = Vector256.Create(1.0, 0.0, 0.0, 0.0);
+            double bestEdgeLenSq = -1;
+            foreach (var surface in surfaces)
+            {
+                if (surface.SurfaceType != SurfaceType.Ground && surface.SurfaceType != SurfaceType.Roof)
+                    continue;
+                foreach (var polygon in surface.Polygons)
+                {
+                    foreach (var ring in polygon.LinearRings)
+                    {
+                        var ringPoints = ring.Points;
+                        for (int i = 0; i < ringPoints.Length; i++)
+                        {
+                            var a = ringPoints[i];
+                            var b = ringPoints[(i + 1) % ringPoints.Length];
+                            double dx = b.GetElement(0) - a.GetElement(0);
+                            double dy = b.GetElement(1) - a.GetElement(1);
+                            double lenSq = (dx * dx) + (dy * dy);
+                            if (lenSq > bestEdgeLenSq)
+                            {
+                                bestEdgeLenSq = lenSq;
+                                globalAxis = Vector256.Create(dx, dy, 0.0, 0.0);
+                            }
+                        }
+                    }
+                }
+            }
+            if (bestEdgeLenSq > 0)
+            {
+                double len = Math.Sqrt(bestEdgeLenSq);
+                globalAxis /= Vector256.Create(len);
+            }
+
             // ----------------------------------------------------------------
             // Phase 3: BuildingPartSolid aufbauen.
             //          Points werden mit allen einzigartigen Punkten relativ zu
@@ -232,7 +281,7 @@ public sealed partial class BuildingPartSolid
             //          direkt auf diese vor-dedupizierten Punkte zu.
             // ----------------------------------------------------------------
             var buildingPartSolid = new BuildingPartSolid(
-                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin, centroid);
+                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin, centroid, globalAxis);
 
             // Kapazität: vorhandene unique-Punkte + geschätzte Anzahl rückprojizierter Surface-Punkte
             buildingPartSolid.Points.Capacity = uniquePoints.Length;

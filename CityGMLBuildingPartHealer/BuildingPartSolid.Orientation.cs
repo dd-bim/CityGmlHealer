@@ -995,6 +995,78 @@ public sealed partial class BuildingPartSolid
         }
     }
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b (Nutzer-Erweiterung): projiziert einen
+    /// 3D-Punkt in ein lokales 2D-Koordinatensystem, dessen Ursprung UND Rotationsachsen beide
+    /// solid-weit fixiert sind (<paramref name="origin"/> = <see cref="Centroid"/>,
+    /// <paramref name="globalAxis"/> = <see cref="GlobalAxis"/>) statt der heutigen, pro Fläche bei
+    /// jedem Ebenen-Refit potenziell rotierenden <c>GeneralPlane</c>-eigenen Achsen. `axisX` ist die
+    /// Projektion von <paramref name="globalAxis"/> in die Ebene (senkrecht zu <paramref name="normal"/>,
+    /// normiert); Entartungsfall (globale Achse fast parallel zur Flächen-Normale, z. B. eine
+    /// Giebelwand bei First-orientierter globaler Achse) fängt eine feste Ausweichrichtung
+    /// (Welt-Z) ab, die ihrerseits nur entartet, wenn die Fläche selbst horizontal ist -- dann sind
+    /// `normal` und `globalAxis` beide (nahe) vertikal/horizontal-komplementär und der zweite
+    /// Ausweich (Welt-Y) greift.
+    /// </summary>
+    private static Vector128<double> ProjectToLocalFixedAxis(
+        Vector256<double> point3d, Vector256<double> origin, Vector256<double> normal, Vector256<double> globalAxis,
+        bool flipAxisY)
+    {
+        Vector256<double> axisX = ProjectPerpendicular(globalAxis, normal);
+        if (Vector256.Dot(axisX, axisX) < 1e-12)
+        {
+            axisX = ProjectPerpendicular(Vector256.Create(0.0, 0.0, 1.0, 0.0), normal);
+            if (Vector256.Dot(axisX, axisX) < 1e-12)
+                axisX = ProjectPerpendicular(Vector256.Create(0.0, 1.0, 0.0, 0.0), normal);
+        }
+        axisX /= Vector256.Create(Math.Sqrt(Vector256.Dot(axisX, axisX)));
+        var axisY = normal.CrossProduct(axisX);
+        if (flipAxisY) axisY = -axisY;
+
+        var d = point3d - origin;
+        double px = Vector256.Dot(d, axisX);
+        double py = Vector256.Dot(d, axisY);
+        return Vector128.Create(px, py);
+    }
+
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b: kalibriert EINMALIG pro Fläche, ob
+    /// <see cref="ProjectToLocalFixedAxis"/>s Formel-Konvention (<c>axisY = normal × axisX</c>,
+    /// Standard-rechtshändig) dieselbe Händigkeit hat wie <paramref name="plane"/>s EIGENES,
+    /// intern verriegeltes <c>ProjectToLocal</c> -- über zwei synthetische Testvektoren statt über
+    /// direkten Zugriff auf die (privaten) Achsen der Ebene. Notwendig, weil die tatsächliche
+    /// Händigkeit von <c>GeneralPlane</c>/<c>VerticalPlane</c>/<c>HorizontalPlane</c> nach mehreren
+    /// Flip-/Merge-Operationen entlang der Pipeline (T5c/MergeSurfaces/T3/T4/D3 usw.) empirisch nicht
+    /// zuverlässig aus der Formel allein vorhergesagt werden konnte (root-caused per Shoelace-
+    /// Handrechnung: dieselben 3 Punkte ergaben CCW in einem, CW im anderen Koordinatensystem).
+    /// </summary>
+    private static bool CalibrateAxisYFlip(IPlane plane, Vector256<double> origin, Vector256<double> normal)
+    {
+        Vector256<double> v1 = Vector256.Create(0.0, 0.0, 1.0, 0.0);
+        Vector256<double> v2 = Vector256.Create(0.0, 1.0, 0.0, 0.0);
+        var cross3d = v1.CrossProduct(v2);
+        if (Vector256.Dot(cross3d, cross3d) < 1e-9)
+        {
+            v2 = Vector256.Create(1.0, 0.0, 0.0, 0.0);
+            cross3d = v1.CrossProduct(v2);
+        }
+        double tripleProduct = Vector256.Dot(cross3d, normal);
+
+        var baseDyn = plane.ProjectToLocal(origin);
+        var u1 = plane.ProjectToLocal(origin + v1) - baseDyn;
+        var u2 = plane.ProjectToLocal(origin + v2) - baseDyn;
+        double det2d = (u1.GetElement(0) * u2.GetElement(1)) - (u1.GetElement(1) * u2.GetElement(0));
+
+        return Math.Sign(det2d) != Math.Sign(tripleProduct);
+    }
+
+    /// <summary>Projiziert <paramref name="v"/> senkrecht auf die Ebene mit Normale <paramref name="normal"/> (KEINE Normierung).</summary>
+    private static Vector256<double> ProjectPerpendicular(Vector256<double> v, Vector256<double> normal)
+    {
+        double dot = Vector256.Dot(v, normal);
+        return v - (normal * Vector256.Create(dot));
+    }
+
     /// <summary>Siehe <see cref="FixedScaleEndgameDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
     private void CrossCheckFixedGridScale(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
     {
@@ -1005,34 +1077,42 @@ public sealed partial class BuildingPartSolid
             var contourEdges = SurfaceContours[s].Edges;
             if (contourPoints.Count < 3 || contourEdges.Count < 3) continue;
 
+            bool flipAxisY = CalibrateAxisYFlip(plane, Centroid, plane.Normal);
+
             var globalToLocal = new Dictionary<int, int>(contourPoints.Count);
-            var local2d = new List<Vector128<double>>(contourPoints.Count);
+            var local2dDyn = new List<Vector128<double>>(contourPoints.Count);
+            var local2dFixed = new List<Vector128<double>>(contourPoints.Count);
             var localMin = Vector128.Create(double.MaxValue);
             foreach (int gi in contourPoints)
             {
-                var p2d = plane.ProjectToLocal(pointSpan[gi]);
-                globalToLocal[gi] = local2d.Count;
-                local2d.Add(p2d);
-                localMin = Vector128.Min(localMin, p2d);
+                var pDyn = plane.ProjectToLocal(pointSpan[gi]);
+                var pFixed = ProjectToLocalFixedAxis(pointSpan[gi], Centroid, plane.Normal, GlobalAxis, flipAxisY);
+                globalToLocal[gi] = local2dDyn.Count;
+                local2dDyn.Add(pDyn);
+                local2dFixed.Add(pFixed);
+                localMin = Vector128.Min(localMin, pDyn);
             }
-            var local2dSpan = CollectionsMarshal.AsSpan(local2d);
+            var local2dDynSpan = CollectionsMarshal.AsSpan(local2dDyn);
+            var local2dFixedSpan = CollectionsMarshal.AsSpan(local2dFixed);
 
-            if (!TryRebuildContourFromScratch(local2dSpan, globalToLocal, contourEdges, localMin,
+            if (!TryRebuildContourFromScratch(local2dDynSpan, globalToLocal, contourEdges, localMin,
                     useFixed: false, out var dynEdges))
             {
                 FixedScaleEndgameDiagnostics.DynamicFailed++;
                 continue;
             }
 
-            var fixedOrigin = plane.ProjectToLocal(Centroid);
-            if (!Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2dSpan, fixedOrigin,
+            // Fixierter Pfad projiziert bereits relativ zu Centroid+GlobalAxis -- Ursprung für die
+            // Rasterung ist daher der Nullpunkt in DIESEM (schon zentrierten) Koordinatensystem.
+            var fixedOrigin = Vector128<double>.Zero;
+            if (!Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2dFixedSpan, fixedOrigin,
                     Precision.Decimals, out _, out _, out _, Precision.PointThreshold))
             {
                 FixedScaleEndgameDiagnostics.FixedOverflowFallbackNeeded++;
                 continue;
             }
 
-            if (!TryRebuildContourFromScratch(local2dSpan, globalToLocal, contourEdges, fixedOrigin,
+            if (!TryRebuildContourFromScratch(local2dFixedSpan, globalToLocal, contourEdges, fixedOrigin,
                     useFixed: true, out var fixedEdges))
             {
                 FixedScaleEndgameDiagnostics.FixedFailedButDynamicSucceeded++;
