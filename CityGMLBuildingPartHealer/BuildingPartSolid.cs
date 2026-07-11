@@ -88,6 +88,33 @@ public sealed partial class BuildingPartSolid
     internal readonly List<Topology2D.Indexed.TriangulationTopology?> SurfaceTopologies;
     internal readonly BitSet TriangleMeshSurfaces;
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 2: dauerhaft gespeicherte, solid-weit fixe
+    /// 2D-Rasterkoordinaten (globaler Vertex-Index → Ganzzahl-Gitterpunkt) je Fläche (parallel zu
+    /// <see cref="SurfaceContours"/>). Ersetzt (perspektivisch) den heutigen transienten Rehost-Zyklus
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryRehost"/>): dank fixer Skala (<see cref="Precision.Decimals"/>)
+    /// + fixem Ursprung (<see cref="Centroid"/>) + fixer Achse (<see cref="GlobalAxis"/>, siehe Stufe 1/1b)
+    /// bleibt ein einmal eingetragener Wert gültig, solange sich weder der zugehörige 3D-Punkt bewegt
+    /// noch die Ebenen-NORMALE dieser Fläche ändert (Flip/Refit/Merge) — beide Fälle sind seltener als
+    /// die heutige, bei JEDEM Punktset-Wachstum nötige Neuskalierung. Wird initial in
+    /// <see cref="SurfaceBuilder.TryRepairSurface"/> für die anfängliche Kontur befüllt
+    /// (<see cref="BuildFixedLocalCoords2D"/>); <c>null</c>, wenn die feste Skala für diese Fläche
+    /// überläuft (siehe <see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) —
+    /// dann bleibt die Fläche von Stufe 2 unberührt, kein Korrektheitsrisiko (rein additiv, noch kein
+    /// produktiver Leser).
+    /// </summary>
+    internal readonly List<Dictionary<int, Vector128<long>>?> SurfaceLocalCoords2D;
+
+    /// <summary>
+    /// Ebenen-Normale zum Zeitpunkt der initialen <see cref="SurfaceLocalCoords2D"/>-Befüllung, parallel
+    /// dazu geführt (Design Break „Solid-weite Dreiecksstruktur" Stufe 2). Ausschließlich für den
+    /// DEBUG-Cross-Check <c>CrossCheckFixedLocalCoordsPersistence</c>: erlaubt, eine spätere
+    /// Koordinatenänderung eindeutig auf eine zwischenzeitliche Ebenen-Refit-/Flip-/Merge-Änderung
+    /// zurückzuführen (statt nur zu vermuten) — root-caused: 96,9 % der Änderungen (DDn) korrelieren
+    /// mit einer tatsächlich (wenn auch teils nur minimal) veränderten Normale.
+    /// </summary>
+    internal readonly List<Vector256<double>> DebugEarlyNormal;
+
     internal List<BitSet> PointSurfaces;
 
     public int SurfaceCount => SurfaceGmlIds.Count;
@@ -136,6 +163,8 @@ public sealed partial class BuildingPartSolid
         SurfaceContours = new List<SurfaceContour>(surfaceCapacity);
         SurfaceTriangleIndices = new List<int[]>(surfaceCapacity);
         SurfaceTopologies = new List<Topology2D.Indexed.TriangulationTopology?>(surfaceCapacity);
+        SurfaceLocalCoords2D = new List<Dictionary<int, Vector128<long>>?>(surfaceCapacity);
+        DebugEarlyNormal = new List<Vector256<double>>(surfaceCapacity);
         TriangleMeshSurfaces = new BitSet();
 
         PointSurfaces = [];

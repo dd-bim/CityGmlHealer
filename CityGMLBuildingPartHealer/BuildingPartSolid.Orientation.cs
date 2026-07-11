@@ -466,6 +466,10 @@ public sealed partial class BuildingPartSolid
             SurfacePlanes.Add(plane!);
             SurfaceContours.Add(contour);
             SurfaceTopologies.Add(topology);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 2: dauerhafte feste 2D-Koordinaten
+            // auch fuer neu angelegte Roof-Surfaces befuellen (Listen muessen parallel bleiben).
+            SurfaceLocalCoords2D.Add(BuildFixedLocalCoords2D(contour.PointIndices, plane!, pointSpan));
+            DebugEarlyNormal.Add(plane!.Normal);
         }
 
 #if DEBUG
@@ -480,6 +484,7 @@ public sealed partial class BuildingPartSolid
         CrossCheckTriangulationEndgame(participants, pointSpan);
         CrossCheckComponentBasedNewSurfaces(participants, pointSpan, boundarySnapshot, t6NewSurfaceIndexBaseline);
         CrossCheckFixedGridScale(participants, pointSpan);
+        CrossCheckFixedLocalCoordsPersistence(participants, pointSpan);
 #endif
         return boundary.Count == 0;
     }
@@ -926,75 +931,6 @@ public sealed partial class BuildingPartSolid
     }
 #endif
 
-#if DEBUG
-    private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
-    {
-        foreach (int s in participants)
-        {
-            var topo = SurfaceTopologies[s];
-            if (topo is null)
-            {
-                TriangulationEndgameDiagnostics.NoTopology++;
-                continue;
-            }
-
-            if (!Topology2D.Indexed.Triangulation.TryRehost(topo, SurfacePlanes[s], Precision, pointSpan,
-                    out var rehosted, out var min, out var scaleToDouble) || rehosted is null)
-            {
-                TriangulationEndgameDiagnostics.RehostFail++;
-                continue;
-            }
-
-            if (!rehosted.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
-                    out _, out var boundaryEdges, out _))
-            {
-                TriangulationEndgameDiagnostics.ContourFail++;
-                continue;
-            }
-
-            var rehostedEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-            foreach (var edge in boundaryEdges)
-            {
-                rehostedEdges.Add(new OrientedEdge(topo.VertexToGlobal[edge.Source], topo.VertexToGlobal[edge.Target]));
-            }
-
-            TriangulationEndgameDiagnostics.Compared++;
-            if (rehostedEdges.SetEquals(SurfaceContours[s].Edges))
-                TriangulationEndgameDiagnostics.Identical++;
-            else
-                TriangulationEndgameDiagnostics.Mismatch++;
-        }
-    }
-
-    /// <summary>
-    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 1): baut je Fläche
-    /// ZWEIMAL unabhängig aus deren aktuellen Randpunkten (<see cref="SurfaceContours"/>[s]) eine
-    /// frische Triangulation von Grund auf -- einmal mit der heutigen dynamischen
-    /// <see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/> (eigenes Minimum als
-    /// Ursprung), einmal mit der vorgeschlagenen festen Skala + globalem Schwerpunkt als Ursprung
-    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) -- und vergleicht,
-    /// ob beide dieselbe Randkontur liefern. Beide Aufbauten sind reine Neuaufbauten (nicht die
-    /// produktiv gepflegte Kontur selbst), daher rein additiv/lesend, kein Einfluss auf die Heilung.
-    /// </summary>
-    public static class FixedScaleEndgameDiagnostics
-    {
-        public static int Compared;
-        public static int Identical;
-        public static int Mismatch;
-        public static int DynamicFailed;
-        public static int FixedOverflowFallbackNeeded;
-        public static int FixedFailedButDynamicSucceeded;
-
-        public static void PrintSummary()
-        {
-            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 1 Cross-Check (feste Skala + globaler Schwerpunkt) ===");
-            Console.WriteLine($"  Verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
-            Console.WriteLine($"  Dynamischer Neuaufbau selbst fehlgeschlagen (nicht vergleichbar): {DynamicFailed}");
-            Console.WriteLine($"  Feste Skala haette Ueberlauf-Fallback gebraucht: {FixedOverflowFallbackNeeded}");
-            Console.WriteLine($"  Feste Skala fehlgeschlagen, obwohl dynamisch erfolgreich: {FixedFailedButDynamicSucceeded}");
-        }
-    }
-
     /// <summary>
     /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b (Nutzer-Erweiterung): projiziert einen
     /// 3D-Punkt in ein lokales 2D-Koordinatensystem, dessen Ursprung UND Rotationsachsen beide
@@ -1067,6 +1003,110 @@ public sealed partial class BuildingPartSolid
         return v - (normal * Vector256.Create(dot));
     }
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 2: baut die dauerhaft gespeicherten festen
+    /// 2D-Rasterkoordinaten für ALLE aktuellen <paramref name="pointIndices"/> einer Fläche
+    /// (<see cref="SurfaceLocalCoords2D"/>-Doku für den Zweck). Liefert <c>null</c>, wenn die feste
+    /// Skala für diese Fläche überläuft (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) --
+    /// die Fläche bleibt dann von Stufe 2 unberührt, bestehendes Verhalten unverändert (Aufrufer
+    /// speichert <c>null</c> statt einer unvollständigen Tabelle, kein Korrektheitsrisiko).
+    /// </summary>
+    internal Dictionary<int, Vector128<long>>? BuildFixedLocalCoords2D(
+        BitSet pointIndices, IPlane plane, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        if (pointIndices.Count == 0) return null;
+
+        bool flipAxisY = CalibrateAxisYFlip(plane, Centroid, plane.Normal);
+
+        var local2d = new Vector128<double>[pointIndices.Count];
+        var globalIdx = new int[pointIndices.Count];
+        int i = 0;
+        foreach (int gi in pointIndices)
+        {
+            globalIdx[i] = gi;
+            local2d[i] = ProjectToLocalFixedAxis(pointSpan[gi], Centroid, plane.Normal, GlobalAxis, flipAxisY);
+            i++;
+        }
+
+        if (!Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2d, Vector128<double>.Zero,
+                Precision.Decimals, out var scaleToInteger, out _, out _, Precision.PointThreshold))
+            return null;
+
+        var result = new Dictionary<int, Vector128<long>>(pointIndices.Count);
+        for (int j = 0; j < globalIdx.Length; j++)
+            result[globalIdx[j]] = local2d[j].ToIntegerGrid(Vector128<double>.Zero, scaleToInteger);
+        return result;
+    }
+
+#if DEBUG
+    private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        foreach (int s in participants)
+        {
+            var topo = SurfaceTopologies[s];
+            if (topo is null)
+            {
+                TriangulationEndgameDiagnostics.NoTopology++;
+                continue;
+            }
+
+            if (!Topology2D.Indexed.Triangulation.TryRehost(topo, SurfacePlanes[s], Precision, pointSpan,
+                    out var rehosted, out var min, out var scaleToDouble) || rehosted is null)
+            {
+                TriangulationEndgameDiagnostics.RehostFail++;
+                continue;
+            }
+
+            if (!rehosted.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
+                    out _, out var boundaryEdges, out _))
+            {
+                TriangulationEndgameDiagnostics.ContourFail++;
+                continue;
+            }
+
+            var rehostedEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
+            foreach (var edge in boundaryEdges)
+            {
+                rehostedEdges.Add(new OrientedEdge(topo.VertexToGlobal[edge.Source], topo.VertexToGlobal[edge.Target]));
+            }
+
+            TriangulationEndgameDiagnostics.Compared++;
+            if (rehostedEdges.SetEquals(SurfaceContours[s].Edges))
+                TriangulationEndgameDiagnostics.Identical++;
+            else
+                TriangulationEndgameDiagnostics.Mismatch++;
+        }
+    }
+
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 1): baut je Fläche
+    /// ZWEIMAL unabhängig aus deren aktuellen Randpunkten (<see cref="SurfaceContours"/>[s]) eine
+    /// frische Triangulation von Grund auf -- einmal mit der heutigen dynamischen
+    /// <see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/> (eigenes Minimum als
+    /// Ursprung), einmal mit der vorgeschlagenen festen Skala + globalem Schwerpunkt als Ursprung
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) -- und vergleicht,
+    /// ob beide dieselbe Randkontur liefern. Beide Aufbauten sind reine Neuaufbauten (nicht die
+    /// produktiv gepflegte Kontur selbst), daher rein additiv/lesend, kein Einfluss auf die Heilung.
+    /// </summary>
+    public static class FixedScaleEndgameDiagnostics
+    {
+        public static int Compared;
+        public static int Identical;
+        public static int Mismatch;
+        public static int DynamicFailed;
+        public static int FixedOverflowFallbackNeeded;
+        public static int FixedFailedButDynamicSucceeded;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 1 Cross-Check (feste Skala + globaler Schwerpunkt) ===");
+            Console.WriteLine($"  Verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
+            Console.WriteLine($"  Dynamischer Neuaufbau selbst fehlgeschlagen (nicht vergleichbar): {DynamicFailed}");
+            Console.WriteLine($"  Feste Skala haette Ueberlauf-Fallback gebraucht: {FixedOverflowFallbackNeeded}");
+            Console.WriteLine($"  Feste Skala fehlgeschlagen, obwohl dynamisch erfolgreich: {FixedFailedButDynamicSucceeded}");
+        }
+    }
+
     /// <summary>Siehe <see cref="FixedScaleEndgameDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
     private void CrossCheckFixedGridScale(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
     {
@@ -1124,6 +1164,86 @@ public sealed partial class BuildingPartSolid
                 FixedScaleEndgameDiagnostics.Identical++;
             else
                 FixedScaleEndgameDiagnostics.Mismatch++;
+        }
+    }
+
+    /// <summary>
+    /// Cross-Check-Diagnose (Design Break „Solid-weite Dreiecksstruktur" Stufe 2): vergleicht die
+    /// FRÜH (in <see cref="SurfaceBuilder.TryRepairSurface"/>, direkt nach dem ersten Aufbau einer
+    /// Fläche, VOR Merge/D1-D7/Orientierung) in <see cref="SurfaceLocalCoords2D"/> persistierten festen
+    /// 2D-Rasterkoordinaten gegen eine FRISCHE Neuberechnung am Ende von
+    /// <see cref="FindHolesAndOrientSurfaces"/> (nach allen Mutationen) — für jeden Vertex, der in
+    /// BEIDEN Ständen vorkommt. Stimmen beide überein, obwohl die Fläche zwischenzeitlich gemerged/
+    /// synchronisiert/durch D1-D7 verändert worden sein kann, ist das der direkte Beleg, dass feste
+    /// Skala + fixer Ursprung + fixe Achse tatsächlich KEINE erneute Projektion bei Punktset-Wachstum
+    /// erzwingen (Kernversprechen von Stufe 1/1b, hier über die reale Pipeline statt nur synthetisch
+    /// wie in Stufe 0 verifiziert). Abweichungen sind erwartbar, wenn sich die Ebenen-NORMALE der
+    /// Fläche zwischenzeitlich änderte (Flip/Refit/Merge) — das ist eine echte geometrische Änderung,
+    /// keine Instabilität von Stufe 1/1b. Rein additiv/lesend, kein Einfluss auf die Heilung.
+    /// </summary>
+    public static class Stufe2PersistenceDiagnostics
+    {
+        public static int SurfacesWithoutEarlySnapshot;
+        public static int VerticesCompared;
+        public static int VerticesStable;
+        public static int VerticesChanged;
+        public static int VerticesNewSincEarlySnapshot;
+        public static int ChangedButNormalSame;
+        public static int ChangedNormalDiffers;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 2 Cross-Check (Persistenz frueh vs. spaet) ===");
+            Console.WriteLine($"  Flaechen ohne fruehen Schnappschuss (Skala-Ueberlauf beim ersten Aufbau): {SurfacesWithoutEarlySnapshot}");
+            Console.WriteLine($"  Vertices verglichen={VerticesCompared}, stabil={VerticesStable}, geaendert={VerticesChanged}, neu seit frueh={VerticesNewSincEarlySnapshot}");
+            Console.WriteLine($"  Davon geaendert MIT geaenderter Normale (erwartet)={ChangedNormalDiffers}, geaendert TROTZ gleicher Normale (Bug-Verdacht)={ChangedButNormalSame}");
+        }
+    }
+
+    /// <summary>Siehe <see cref="Stufe2PersistenceDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>.</summary>
+    private void CrossCheckFixedLocalCoordsPersistence(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        var fixedScale = Vector128.Create(Math.Pow(10, Precision.Decimals));
+        foreach (int s in participants)
+        {
+            var early = SurfaceLocalCoords2D[s];
+            if (early is null)
+            {
+                Stufe2PersistenceDiagnostics.SurfacesWithoutEarlySnapshot++;
+                continue;
+            }
+
+            var plane = SurfacePlanes[s];
+            var contourPoints = SurfaceContours[s].PointIndices;
+            bool flipAxisY = CalibrateAxisYFlip(plane, Centroid, plane.Normal);
+
+            foreach (int gi in contourPoints)
+            {
+                if (!early.TryGetValue(gi, out var earlyGrid))
+                {
+                    Stufe2PersistenceDiagnostics.VerticesNewSincEarlySnapshot++;
+                    continue;
+                }
+
+                var freshLocal2d = ProjectToLocalFixedAxis(pointSpan[gi], Centroid, plane.Normal, GlobalAxis, flipAxisY);
+                var freshGrid = freshLocal2d.ToIntegerGrid(Vector128<double>.Zero, fixedScale);
+
+                Stufe2PersistenceDiagnostics.VerticesCompared++;
+                if (freshGrid.GetElement(0) == earlyGrid.GetElement(0) && freshGrid.GetElement(1) == earlyGrid.GetElement(1))
+                    Stufe2PersistenceDiagnostics.VerticesStable++;
+                else
+                {
+                    Stufe2PersistenceDiagnostics.VerticesChanged++;
+                    // TEMPORAER (Stufe-2-Root-Cause, wieder entfernen): unterscheiden, ob die Ebenen-
+                    // Normale sich zwischenzeitlich aenderte (erwartet, z. B. Merge) oder nicht (Bug-Verdacht).
+                    var earlyNormal = DebugEarlyNormal[s];
+                    double normalDot = Vector256.Dot(earlyNormal, plane.Normal);
+                    if (normalDot > 0.999999)
+                        Stufe2PersistenceDiagnostics.ChangedButNormalSame++;
+                    else
+                        Stufe2PersistenceDiagnostics.ChangedNormalDiffers++;
+                }
+            }
         }
     }
 

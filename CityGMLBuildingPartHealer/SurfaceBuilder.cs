@@ -278,6 +278,11 @@ public static class SurfaceBuilder
             buildingPartSolid.SurfacePlanes.Add(plane);
             buildingPartSolid.SurfaceTriangleIndices.Add([]); // Wird später gefüllt, wenn die Dreiecksvermaschung stattfindet
             buildingPartSolid.SurfaceTopologies.Add(topology);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 2: dauerhafte feste 2D-Koordinaten
+            // fuer die anfaengliche Kontur befuellen, siehe SurfaceLocalCoords2D-Doku.
+            buildingPartSolid.SurfaceLocalCoords2D.Add(buildingPartSolid.BuildFixedLocalCoords2D(
+                surfaceContour.PointIndices, plane, CollectionsMarshal.AsSpan(buildingPartSolid.Points)));
+            buildingPartSolid.DebugEarlyNormal.Add(plane.Normal);
         }
         finally
         {
