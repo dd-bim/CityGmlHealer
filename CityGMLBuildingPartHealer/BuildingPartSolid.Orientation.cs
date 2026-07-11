@@ -722,8 +722,49 @@ public sealed partial class BuildingPartSolid
         var u2 = plane.ProjectToLocal(origin + v2) - baseDyn;
         double det2d = (u1.GetElement(0) * u2.GetElement(1)) - (u1.GetElement(1) * u2.GetElement(0));
 
-        return Math.Sign(det2d) != Math.Sign(tripleProduct);
+        bool result = Math.Sign(det2d) != Math.Sign(tripleProduct);
+#if DEBUG
+        // TEMPORAER (Test nach dem Ground-Propagation-Fix, wieder entfernen): ist die empirische
+        // Kalibrierung jetzt noch noetig, oder liefert sie durchgehend denselben (dann ueberfluessigen)
+        // Wert? Aufgeschluesselt nach Plane-Typ, um auch Teil-Redundanz zu erkennen.
+        CalibrateAxisYFlipDiagnostics.Record(plane, result);
+#endif
+        return result;
     }
+
+#if DEBUG
+    /// <summary>Temporaere Batch-Diagnose: prueft, ob CalibrateAxisYFlip nach dem Ground-Propagation-Fix noch echte Arbeit leistet.</summary>
+    public static class CalibrateAxisYFlipDiagnostics
+    {
+        public static int GeneralTrue, GeneralFalse;
+        public static int VerticalTrue, VerticalFalse;
+        public static int HorizontalTrue, HorizontalFalse;
+
+        public static void Record(IPlane plane, bool flip)
+        {
+            switch (plane)
+            {
+                case CityGmlGeometry.Plane.GeneralPlane:
+                    if (flip) GeneralTrue++; else GeneralFalse++;
+                    break;
+                case CityGmlGeometry.Plane.VerticalPlane:
+                    if (flip) VerticalTrue++; else VerticalFalse++;
+                    break;
+                case CityGmlGeometry.Plane.HorizontalPlane:
+                    if (flip) HorizontalTrue++; else HorizontalFalse++;
+                    break;
+            }
+        }
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== CalibrateAxisYFlip Diagnostics (Test: noch noetig nach Ground-Fix?) ===");
+            Console.WriteLine($"  GeneralPlane: flip=true={GeneralTrue}, flip=false={GeneralFalse}");
+            Console.WriteLine($"  VerticalPlane: flip=true={VerticalTrue}, flip=false={VerticalFalse}");
+            Console.WriteLine($"  HorizontalPlane: flip=true={HorizontalTrue}, flip=false={HorizontalFalse}");
+        }
+    }
+#endif
 
     /// <summary>Projiziert <paramref name="v"/> senkrecht auf die Ebene mit Normale <paramref name="normal"/> (KEINE Normierung).</summary>
     private static Vector256<double> ProjectPerpendicular(Vector256<double> v, Vector256<double> normal)
