@@ -671,6 +671,17 @@ public sealed partial class GlobalTriangleMesh
                             }
                             else
                             {
+                                // Ground-Flaechen (horizontale Ebene, Normale physikalisch fix nach
+                                // unten) duerfen nie gespiegelt werden -- verlangt die Paritaet hier
+                                // dennoch expectedFlip=true, ist das kein zulaessiger Flip, sondern ein
+                                // echter Orientierungswiderspruch (identisch zum bereits behandelten
+                                // Fall widerspruechlicher Paritaet bei einer bereits besuchten Flaeche).
+                                if (grounds.Contains(neighbor) && expectedFlip)
+                                {
+                                    conflictA = current;
+                                    conflictB = neighbor;
+                                    return false;
+                                }
                                 flipOf[neighbor] = expectedFlip;
                                 visited.Add(neighbor);
                                 remaining.Remove(neighbor);
