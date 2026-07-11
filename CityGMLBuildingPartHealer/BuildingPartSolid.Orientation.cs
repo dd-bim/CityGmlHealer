@@ -177,6 +177,10 @@ public sealed partial class BuildingPartSolid
 
         PointSurfaces.AddRange(usedVertices);
 
+#if DEBUG
+        CrossCheckIndependentBoundaryAggregate(participants, boundary.Count);
+#endif
+
         if (boundary.Count == 0)
         {
             // All edges are connected, so the mesh is closed
@@ -1700,6 +1704,51 @@ public sealed partial class BuildingPartSolid
             Console.WriteLine($"  Schluessel gesamt={Keys}, nur Rand(1)={BoundaryOnly}, Twin-Kandidat(2)={TwoOwners}, Non-Manifold(>=3)={NonManifold}");
             Console.WriteLine($"  Twin-Kandidaten vs. HalfEdgeMesh: uebereinstimmend={TwoOwnersMatchingMesh}, abweichend={TwoOwnersMismatch}");
         }
+    }
+
+    /// <summary>
+    /// Zielgerichteter Cross-Check (Design Break „Solid-weite Dreiecksstruktur" Stufe 5): vergleicht
+    /// die Anzahl echter offener Randkanten (nach D1-D7-Synchronisation und Orientierungspropagation)
+    /// zwischen dem heutigen produktiven Pfad (<c>boundary.Count</c>, aus <see cref="HalfEdgeMesh"/>
+    /// abgeleitet, siehe Aufrufstelle) und der unabhängigen <see cref="GlobalMesh"/>-Berechnung
+    /// (Schlüssel mit genau einem Eigentümer in <see cref="BuildIndependentAdjacency"/>). Näher am
+    /// tatsächlichen produktiven Konsumenten als <see cref="IndependentAdjacencyDiagnostics"/> (das
+    /// vergleicht rohe Twin-Paare, nicht das nach Propagation resultierende offene Randkanten-Set).
+    /// </summary>
+    public static class IndependentBoundaryDiagnostics
+    {
+        public static int Calls;
+        public static int Matches;
+        public static int Mismatch;
+        public static int MeshBoundaryTotal;
+        public static int IndependentBoundaryTotal;
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 5 Cross-Check (offene Randkanten-Anzahl) ===");
+            Console.WriteLine($"  Aufrufe={Calls}, uebereinstimmend={Matches}, abweichend={Mismatch}");
+            Console.WriteLine($"  Randkanten gesamt: HalfEdgeMesh={MeshBoundaryTotal}, unabhaengig (GlobalMesh)={IndependentBoundaryTotal}");
+        }
+    }
+
+    /// <summary>Siehe <see cref="IndependentBoundaryDiagnostics"/> für den Zweck.</summary>
+    private void CrossCheckIndependentBoundaryAggregate(BitSet participants, int meshBoundaryCount)
+    {
+        var independent = BuildIndependentAdjacency(participants, out _);
+        int independentBoundaryCount = 0;
+        foreach (var (_, owners) in independent)
+        {
+            if (owners.Count == 1)
+                independentBoundaryCount++;
+        }
+
+        IndependentBoundaryDiagnostics.Calls++;
+        IndependentBoundaryDiagnostics.MeshBoundaryTotal += meshBoundaryCount;
+        IndependentBoundaryDiagnostics.IndependentBoundaryTotal += independentBoundaryCount;
+        if (independentBoundaryCount == meshBoundaryCount)
+            IndependentBoundaryDiagnostics.Matches++;
+        else
+            IndependentBoundaryDiagnostics.Mismatch++;
     }
 
     /// <summary>Gruppiert alle fixierten Randkanten aller <paramref name="participants"/>-Flächen im

@@ -223,6 +223,7 @@ internal class Program
                 BuildingPartSolid.GlobalMeshDiagnostics.PrintSummary();
                 BuildingPartSolid.GhostStitchDiagnostics.PrintSummary();
                 BuildingPartSolid.IndependentAdjacencyDiagnostics.PrintSummary();
+                BuildingPartSolid.IndependentBoundaryDiagnostics.PrintSummary();
                 BuildingPartSolid.Stufe5RefreshDiagnostics.PrintSummary();
 #endif
             }
