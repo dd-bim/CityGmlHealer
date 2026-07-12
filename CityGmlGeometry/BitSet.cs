@@ -13,7 +13,8 @@ namespace CityGmlGeometry;
 /// </summary>
 public class BitSet : IEquatable<BitSet>
 {
-    private ulong[] _chunks;
+    public ulong[] Chunks;
+
     private int _count; // Gecachter Bitcount (PopCount)
 
     public int Count
@@ -37,8 +38,14 @@ public class BitSet : IEquatable<BitSet>
     public BitSet()
     {
         // Initial: 4 Chunks à 64 Bits = 256 Bits (entspricht exakt deinen 2 UInt128 Chunks)
-        _chunks = new ulong[4];
+        Chunks = new ulong[4];
         _count = 0;
+    }
+    public BitSet(ReadOnlySpan<ulong> chunks, int count)
+    {
+        // Initial: 4 Chunks à 64 Bits = 256 Bits (entspricht exakt deinen 2 UInt128 Chunks)
+        Chunks = chunks.ToArray();
+        _count = count;
     }
 
     public BitSet(int initialCapacityBits)
@@ -52,7 +59,7 @@ public class BitSet : IEquatable<BitSet>
         // Mindestens 4 Chunks beibehalten, um die 256 Bits deiner vorherigen Basis zu garantieren
         chunkCount = Math.Max(chunkCount, 4);
 
-        _chunks = new ulong[chunkCount];
+        Chunks = new ulong[chunkCount];
         _count = 0;
     }
 
@@ -64,7 +71,7 @@ public class BitSet : IEquatable<BitSet>
         // Da das Array dynamisch wachsen kann, sichern wir es ab 
         // (oder du vergrößerst es im Set-Schritt automatisch)
         int chunkIdx = index >> 6;
-        return index >= 0 && chunkIdx < _chunks.Length && (_chunks[chunkIdx] & (1UL << (index & 63))) != 0;
+        return index >= 0 && chunkIdx < Chunks.Length && (Chunks[chunkIdx] & (1UL << (index & 63))) != 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -74,31 +81,31 @@ public class BitSet : IEquatable<BitSet>
         int chunkIdx = index >> 6;
 
         // Dynamisches Wachstum (falls nötig), analog zu deiner alten Logik
-        if (chunkIdx >= _chunks.Length) EnsureCapacity(index + 1);
+        if (chunkIdx >= Chunks.Length) EnsureCapacity(index + 1);
 
         ulong mask = 1UL << (index & 63);
-        ulong current = _chunks[chunkIdx];
+        ulong current = Chunks[chunkIdx];
 
         // Nur wenn das Bit noch nicht gesetzt war, erhöhen wir den cached Count
         // Das geschieht komplett branchless (ohne if)!
         _count += (int)(((~current & mask) >> (index & 63)) & 1UL);
 
-        _chunks[chunkIdx] = current | mask;
+        Chunks[chunkIdx] = current | mask;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public void Unset(int index)
     {
         int chunkIdx = index >> 6;
-        if (index < 0 || chunkIdx >= _chunks.Length) return;
+        if (index < 0 || chunkIdx >= Chunks.Length) return;
 
         ulong mask = 1UL << (index & 63);
-        ulong current = _chunks[chunkIdx];
+        ulong current = Chunks[chunkIdx];
 
         // Reduziere den Count branchless, falls das Bit gesetzt war
         _count -= (int)(((current & mask) >> (index & 63)) & 1UL);
 
-        _chunks[chunkIdx] = current & ~mask;
+        Chunks[chunkIdx] = current & ~mask;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -107,33 +114,33 @@ public class BitSet : IEquatable<BitSet>
         // Anpassung: Division durch 64 via Bit-Shift (>> 6 statt >> 7)
         int requiredChunks = (bitIndex >> 6) + 1;
 
-        if (requiredChunks > _chunks.Length)
+        if (requiredChunks > Chunks.Length)
         {
             // Deine geniale RoundUp-Logik bleibt voll erhalten!
             int newCapacity = (int)BitOperations.RoundUpToPowerOf2((uint)requiredChunks);
 
             // Verdopplungs-Schutz via Bit-Shift (<< 1 entspricht * 2)
-            int doubleCurrent = _chunks.Length << 1;
+            int doubleCurrent = Chunks.Length << 1;
             if (newCapacity < doubleCurrent)
             {
                 newCapacity = doubleCurrent;
             }
 
             // Array hocheffizient vergrößern
-            Array.Resize(ref _chunks, newCapacity);
+            Array.Resize(ref Chunks, newCapacity);
         }
     }
 
     public BitSet Clone()
     {
-        var chunks = new ulong[_chunks.Length];
-        _chunks.AsSpan().CopyTo(chunks);
+        var chunks = new ulong[Chunks.Length];
+        Chunks.AsSpan().CopyTo(chunks);
         return new(chunks, _count);
     }
 
     private BitSet(ulong[] chunks, int count)
     {
-        _chunks = chunks;
+        Chunks = chunks;
         _count = count;
     }
 
@@ -143,9 +150,9 @@ public class BitSet : IEquatable<BitSet>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int GetUsedChunks()
     {
-        for (int i = _chunks.Length - 1; i >= 0; i--)
+        for (int i = Chunks.Length - 1; i >= 0; i--)
         {
-            if (_chunks[i] != 0UL)
+            if (Chunks[i] != 0UL)
                 return i + 1;
         }
         return 0;
@@ -155,7 +162,7 @@ public class BitSet : IEquatable<BitSet>
     private void RecalculateCount()
     {
         int count = 0;
-        ReadOnlySpan<ulong> chunks = _chunks;
+        ReadOnlySpan<ulong> chunks = Chunks;
 
         for (int i = 0; i < chunks.Length; i++)
         {
@@ -171,7 +178,7 @@ public class BitSet : IEquatable<BitSet>
     public void Clear()
     {
         if (_count == 0) return;
-        Array.Clear(_chunks);
+        Array.Clear(Chunks);
         _count = 0;
     }
 
@@ -188,13 +195,13 @@ public class BitSet : IEquatable<BitSet>
         EnsureCapacity(bitIndex);
 
         ulong bitMask = 1UL << bitPosition;
-        ulong oldValue = _chunks[chunkIndex];
+        ulong oldValue = Chunks[chunkIndex];
         ulong newValue = oldValue | bitMask;
 
         // Wenn sich der Wert geändert hat, war das Bit vorher 0
         if (oldValue != newValue)
         {
-            _chunks[chunkIndex] = newValue;
+            Chunks[chunkIndex] = newValue;
             _count++;
             return true;
         }
@@ -206,18 +213,18 @@ public class BitSet : IEquatable<BitSet>
     public bool Remove(int bitIndex)
     {
         int chunkIndex = bitIndex >> 6;
-        if (bitIndex < 0 || chunkIndex >= _chunks.Length)
+        if (bitIndex < 0 || chunkIndex >= Chunks.Length)
             return false;
 
         int bitPosition = bitIndex & 63;
         ulong bitMask = 1UL << bitPosition;
-        ulong oldValue = _chunks[chunkIndex];
+        ulong oldValue = Chunks[chunkIndex];
         ulong newValue = oldValue & ~bitMask;
 
         // Wenn sich der Wert geändert hat, war das Bit vorher 1
         if (oldValue != newValue)
         {
-            _chunks[chunkIndex] = newValue;
+            Chunks[chunkIndex] = newValue;
             _count--;
             return true;
         }
@@ -229,11 +236,11 @@ public class BitSet : IEquatable<BitSet>
     public bool Contains(int bitIndex)
     {
         int chunkIndex = bitIndex >> 6;
-        if (bitIndex < 0 || chunkIndex >= _chunks.Length)
+        if (bitIndex < 0 || chunkIndex >= Chunks.Length)
             return false;
 
         // Extrem schneller, registerbasierter Bit-Test
-        return (_chunks[chunkIndex] & (1UL << (bitIndex & 63))) != 0UL;
+        return (Chunks[chunkIndex] & (1UL << (bitIndex & 63))) != 0UL;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -242,11 +249,11 @@ public class BitSet : IEquatable<BitSet>
         ArgumentNullException.ThrowIfNull(other);
 
         // Ein Overlap kann logischerweise nur in der Schnittmenge der Array-Längen stattfinden
-        int minChunks = Math.Min(_chunks.Length, other._chunks.Length);
+        int minChunks = Math.Min(Chunks.Length, other.Chunks.Length);
 
         for (int i = 0; i < minChunks; i++)
         {
-            if ((_chunks[i] & other._chunks[i]) != 0UL)
+            if ((Chunks[i] & other.Chunks[i]) != 0UL)
                 return true;
         }
         return false;
@@ -260,17 +267,17 @@ public class BitSet : IEquatable<BitSet>
     {
         ArgumentNullException.ThrowIfNull(other);
 
-        int otherLength = other._chunks.Length;
+        int otherLength = other.Chunks.Length;
         if (otherLength == 0) return;
 
-        int maxChunks = Math.Max(_chunks.Length, otherLength);
+        int maxChunks = Math.Max(Chunks.Length, otherLength);
 
         // Anpassung: Kapazität über 64er Bit-Shift absichern (maxChunks * 64)
         EnsureCapacity((maxChunks << 6) - 1);
 
         // Spans holen eliminiert Bounds-Checks in der Schleife
-        Span<ulong> dest = _chunks;
-        ReadOnlySpan<ulong> src = other._chunks;
+        Span<ulong> dest = Chunks;
+        ReadOnlySpan<ulong> src = other.Chunks;
 
         // Nur bis zur Länge des anderen Arrays laufen
         for (int i = 0; i < src.Length; i++)
@@ -290,16 +297,16 @@ public class BitSet : IEquatable<BitSet>
     {
         ArgumentNullException.ThrowIfNull(other);
 
-        int chunksA = _chunks.Length;
-        int chunksB = other._chunks.Length;
+        int chunksA = Chunks.Length;
+        int chunksB = other.Chunks.Length;
         int maxChunks = Math.Max(chunksA, chunksB);
 
         // Anpassung: Neues Set mit Zielkapazität erstellen (maxChunks * 64)
         var result = new BitSet(maxChunks << 6);
 
-        ReadOnlySpan<ulong> spanA = _chunks;
-        ReadOnlySpan<ulong> spanB = other._chunks;
-        Span<ulong> dest = result._chunks;
+        ReadOnlySpan<ulong> spanA = Chunks;
+        ReadOnlySpan<ulong> spanB = other.Chunks;
+        Span<ulong> dest = result.Chunks;
 
         // Schritt 1: Das längere der beiden Sets direkt via hocheffizientem SIMD-Memcpy kopieren
         if (chunksA >= chunksB)
@@ -333,14 +340,14 @@ public class BitSet : IEquatable<BitSet>
     {
         ArgumentNullException.ThrowIfNull(other);
 
-        int minChunks = Math.Min(_chunks.Length, other._chunks.Length);
+        int minChunks = Math.Min(Chunks.Length, other.Chunks.Length);
 
         // Anpassung: minChunks * 64 via Shift (<< 6)
         var result = new BitSet(minChunks << 6);
 
-        ReadOnlySpan<ulong> sourceA = _chunks;
-        ReadOnlySpan<ulong> sourceB = other._chunks;
-        Span<ulong> dest = result._chunks;
+        ReadOnlySpan<ulong> sourceA = Chunks;
+        ReadOnlySpan<ulong> sourceB = other.Chunks;
+        Span<ulong> dest = result.Chunks;
 
         // .NET 10 kann diese Verundung über die zusammenhängenden ulong-Spans 
         // bei vorhandener Hardware (AVX2/AVX-512) perfekt vektorisieren.
@@ -356,7 +363,7 @@ public class BitSet : IEquatable<BitSet>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetFirst(out int first)
     {
-        ReadOnlySpan<ulong> chunks = _chunks;
+        ReadOnlySpan<ulong> chunks = Chunks;
 
         for (int i = 0; i < chunks.Length; i++)
         {
@@ -379,7 +386,7 @@ public class BitSet : IEquatable<BitSet>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetAndRemoveFirst(out int first)
     {
-        Span<ulong> chunks = _chunks;
+        Span<ulong> chunks = Chunks;
 
         for (int i = 0; i < chunks.Length; i++)
         {
@@ -404,7 +411,7 @@ public class BitSet : IEquatable<BitSet>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetLast(out int last)
     {
-        ReadOnlySpan<ulong> chunks = _chunks;
+        ReadOnlySpan<ulong> chunks = Chunks;
 
         // Von hinten nach vorne durchsuchen
         for (int i = chunks.Length - 1; i >= 0; i--)
@@ -432,7 +439,7 @@ public class BitSet : IEquatable<BitSet>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetAndRemoveLast(out int last)
     {
-        Span<ulong> chunks = _chunks;
+        Span<ulong> chunks = Chunks;
 
         for (int i = chunks.Length - 1; i >= 0; i--)
         {
@@ -469,7 +476,7 @@ public class BitSet : IEquatable<BitSet>
             throw new ArgumentException("Destination span is too short.", nameof(destination));
 
         int index = 0;
-        ReadOnlySpan<ulong> chunks = _chunks;
+        ReadOnlySpan<ulong> chunks = Chunks;
 
         for (int chunkIndex = 0; chunkIndex < chunks.Length; chunkIndex++)
         {
@@ -522,7 +529,7 @@ public class BitSet : IEquatable<BitSet>
 
         internal BitSetEnumerator(BitSet set)
         {
-            _chunks = set._chunks; // Lokaler Cache des internen Arrays für schnellen Zugriff
+            _chunks = set.Chunks; // Lokaler Cache des internen Arrays für schnellen Zugriff
             _chunkIndex = 0;
             _current = -1;
             // Falls das Array leer ist, initialisieren wir mit 0UL
@@ -577,7 +584,7 @@ public class BitSet : IEquatable<BitSet>
 
         internal BitSetUnsetEnumerator(BitSet set, int limit)
         {
-            _chunks = set._chunks;
+            _chunks = set.Chunks;
             _limit = limit;
             _current = -1;
             _chunkIndex = 0;
@@ -669,8 +676,8 @@ public class BitSet : IEquatable<BitSet>
         if (ReferenceEquals(this, other)) return true;
         if (_count != other._count) return false; // Schneller O(1) Vorab-Check
 
-        ReadOnlySpan<ulong> spanThis = _chunks;
-        ReadOnlySpan<ulong> spanOther = other._chunks;
+        ReadOnlySpan<ulong> spanThis = Chunks;
+        ReadOnlySpan<ulong> spanOther = other.Chunks;
 
         int minLength = Math.Min(spanThis.Length, spanOther.Length);
 
@@ -709,7 +716,7 @@ public class BitSet : IEquatable<BitSet>
         int usedChunks = GetUsedChunks();
 
         // Lokale Referenz für optimierte CPU-Pipeline
-        ReadOnlySpan<ulong> chunks = _chunks;
+        ReadOnlySpan<ulong> chunks = Chunks;
         for (int i = 0; i < usedChunks; i++)
         {
             hash.Add(chunks[i]);
@@ -739,7 +746,7 @@ public class BitSet : IEquatable<BitSet>
 
         handler.AppendLiteral("{ ");
 
-        ReadOnlySpan<ulong> chunks = _chunks;
+        ReadOnlySpan<ulong> chunks = Chunks;
         bool isFirst = true;
 
         for (int chunkIndex = 0; chunkIndex < chunks.Length; chunkIndex++)

@@ -14,6 +14,8 @@ namespace CityGmlGeometry.Plane2;
 public static class PlaneFit
 {
     private static readonly Vector256<double> WorldX = Vector256.Create(1.0, 0.0, 0.0, 0.0);
+    private static readonly Vector256<double> WorldY = Vector256.Create(0.0, 1.0, 0.0, 0.0);
+    private static readonly Vector256<double> WorldZ = Vector256.Create(0.0, 0.0, 1.0, 0.0);
 
     /// <summary>Mindestanteil an Punkten, der nach Outlier-Verwerfung erhalten bleiben muss.</summary>
     private const double MinInlierRatio = 1.0 - 0.33333333333333337;
@@ -27,31 +29,31 @@ public static class PlaneFit
         in Precision precision,
         ReadOnlySpan<Vector256<double>> allPoints,
         BitSet candidateIndices,
-        out Plane plane,
-        out BitSet inliers,
-        out BitSet outliers)
+        out Plane plane)
     {
         plane = default;
-        inliers = candidateIndices.Clone();
-        outliers = new BitSet();
+        var outliers = new BitSet();
+        int count = candidateIndices.Count;
 
-        if (inliers.Count < 3)
+        if (count < 3)
             return false;
 
         var sum = Vector256<double>.Zero;
-        foreach (int i in inliers)
+        foreach (int i in candidateIndices)
             sum += allPoints[i];
 
-        int maxOutliers = (int)(inliers.Count * (1.0 - MinInlierRatio));
+        int maxOutliers = (int)(count * (1.0 - MinInlierRatio));
         double thresholdSq = precision.PlaneThresholdSquared;
 
-        while (inliers.Count >= 3)
+        while (count >= 3)
         {
-            double meanZ = sum[2] / inliers.Count;
+            double meanZ = sum[2] / count;
             int worst = -1;
             double worstSq = thresholdSq;
-            foreach (int i in inliers)
+            foreach (int i in candidateIndices)
             {
+                if(outliers.IsSet(i))
+                    continue;
                 double d = allPoints[i][2] - meanZ;
                 double dSq = d * d;
                 if (dSq > worstSq)
@@ -64,16 +66,16 @@ public static class PlaneFit
             if (worst < 0)
             {
                 var origin = Vector256.Create(0.0, 0.0, meanZ, 0.0);
-                plane = Plane.Create(VectorExtensions.NegUnitZ, origin, WorldX, PlaneKind.Horizontal);
+                plane = Plane.Create(VectorExtensions.NegUnitZ, origin, WorldX, PlaneKind.Horizontal, candidateIndices, outliers);
                 return true;
             }
 
             if (maxOutliers-- <= 0)
                 return false;
 
-            inliers.Remove(worst);
             outliers.Set(worst);
             sum -= allPoints[worst];
+            count--;
         }
 
         return false;
@@ -91,21 +93,19 @@ public static class PlaneFit
         in Precision precision,
         ReadOnlySpan<Vector256<double>> allPoints,
         BitSet candidateIndices,
-        out Plane plane,
-        out BitSet inliers,
-        out BitSet outliers)
+        out Plane plane)
     {
         plane = default;
-        inliers = candidateIndices.Clone();
-        outliers = new BitSet();
+        var outliers = new BitSet();
+        int count = candidateIndices.Count;
 
-        if (inliers.Count < 3)
+        if (count < 3)
             return false;
 
         var sum = Vector256<double>.Zero;
         var sumSq = Vector256<double>.Zero;
         double sumXY = 0;
-        foreach (int i in inliers)
+        foreach (int i in candidateIndices)
         {
             var p = allPoints[i];
             sum += p;
@@ -113,24 +113,26 @@ public static class PlaneFit
             sumXY = double.FusedMultiplyAdd(p[0], p[1], sumXY);
         }
 
-        int maxOutliers = (int)(inliers.Count * (1.0 - MinInlierRatio));
+        int maxOutliers = (int)(count * (1.0 - MinInlierRatio));
         double thresholdSq = precision.PlaneThresholdSquared;
 
-        while (inliers.Count >= 3)
+        while (count >= 3)
         {
-            var mean = sum / inliers.Count;
-
-            if (!TryAxisXFromCovariance(inliers.Count, sum, sumSq, sumXY, precision, out var axisX))
+ 
+            if (!TryAxisXFromCovariance(count, sum, sumSq, sumXY, precision, out var axisX))
                 return false;
 
             // Normal = AxisX um -90 Grad gedreht (x,y) -> (y,-x) -- EINZIGE Formel im gesamten Typ.
-            var normal = Vector256.Create(axisX[1], -axisX[0], 0.0, 0.0);
+            var normal2d = Vector128.Create(axisX.GetElement(1), -axisX.GetElement(0));
+            var mean2d = sum.GetLower() / count;
 
             int worst = -1;
             double worstSq = thresholdSq;
-            foreach (int i in inliers)
+            foreach (int i in candidateIndices)
             {
-                double d = Vector256.Dot(allPoints[i] - mean, normal);
+                if(outliers.IsSet(i))
+                    continue;
+                double d = Vector128.Dot(allPoints[i].GetLower() - mean2d, normal2d);
                 double dSq = d * d;
                 if (dSq > worstSq)
                 {
@@ -141,7 +143,10 @@ public static class PlaneFit
 
             if (worst < 0)
             {
-                plane = Plane.Create(normal, mean, axisX, PlaneKind.Vertical);
+                plane = Plane.Create(
+                    Vector256.Create(normal2d, Vector128<double>.Zero) ,
+                    Vector256.Create(mean2d.GetElement(0), mean2d.GetElement(1), sum.GetElement(2) / count, 0.0),
+                    WorldZ, PlaneKind.Vertical, candidateIndices, outliers);
                 return true;
             }
 
@@ -149,11 +154,11 @@ public static class PlaneFit
                 return false;
 
             var removed = allPoints[worst];
-            inliers.Remove(worst);
             outliers.Set(worst);
             sum -= removed;
             sumSq = Vector256.FusedMultiplyAdd(-removed, removed, sumSq);
             sumXY = double.FusedMultiplyAdd(-removed[0], removed[1], sumXY);
+            count--;
         }
 
         return false;
@@ -219,21 +224,19 @@ public static class PlaneFit
         in Precision precision,
         ReadOnlySpan<Vector256<double>> allPoints,
         BitSet candidateIndices,
-        out Plane plane,
-        out BitSet inliers,
-        out BitSet outliers)
+        out Plane plane)
     {
         plane = default;
-        inliers = candidateIndices.Clone();
-        outliers = new BitSet();
+        var outliers = new BitSet();
+        int count = candidateIndices.Count;
 
-        if (inliers.Count < 3)
+        if (count < 3)
             return false;
 
         var sum = Vector256<double>.Zero;
         var sumSq = Vector256<double>.Zero;
         var sumCross = Vector256<double>.Zero;
-        foreach (int i in inliers)
+        foreach (int i in candidateIndices)
         {
             var p = allPoints[i];
             sum += p;
@@ -243,12 +246,12 @@ public static class PlaneFit
                 Vector256.Shuffle(p, VectorExtensions.MaskYZZW), sumCross);
         }
 
-        int maxOutliers = (int)(inliers.Count * (1.0 - MinInlierRatio));
+        int maxOutliers = (int)(count * (1.0 - MinInlierRatio));
         double thresholdSq = precision.PlaneThresholdSquared;
 
-        while (inliers.Count >= 3)
+        while (count >= 3)
         {
-            double invN = 1.0 / inliers.Count;
+            double invN = 1.0 / count;
             var negMean = sum * (-invN);
             var mean = -negMean;
 
@@ -257,31 +260,16 @@ public static class PlaneFit
             var crossMean2 = Vector256.Shuffle(negMean, VectorExtensions.MaskYZZW);
             var cross = Vector256.FusedMultiplyAdd(crossMean1, crossMean2, sumCross);
 
-            var (normal, axisX) = JacobiEigen.SolveMinMax(
+            var normal = JacobiEigen.SolveMin(
                 variances[0], variances[1], variances[2], cross[0], cross[1], cross[2]);
-
-            if (normal[2] < 0) normal = -normal;
-            // AxisX orthogonalisieren (Jacobi liefert bereits orthogonale Eigenvektoren, hier nur
-            // die Vorzeichenkonvention normiert) und in die Ebene projizieren (numerische Sicherheit).
-            axisX -= normal * Vector256.Dot(axisX, normal);
-            double axisLen = Math.Sqrt(Vector256.Sum(axisX * axisX));
-            if (axisLen < 1e-12)
-            {
-                // Entartet (fast rotationssymmetrische Punktwolke): Fallback auf projizierte Welt-X.
-                axisX = WorldX - normal * normal[0];
-                axisLen = Math.Sqrt(Vector256.Sum(axisX * axisX));
-                if (axisLen < 1e-12)
-                {
-                    return false;
-                }
-            }
-            axisX /= axisLen;
-            if (axisX[0] < 0) axisX = -axisX;
 
             int worst = -1;
             double worstSq = thresholdSq;
-            foreach (int i in inliers)
+            foreach (int i in candidateIndices)
             {
+                if (outliers.IsSet(i))
+                    continue;
+
                 double d = Vector256.Dot(allPoints[i] - mean, normal);
                 double dSq = d * d;
                 if (dSq > worstSq)
@@ -293,7 +281,8 @@ public static class PlaneFit
 
             if (worst < 0)
             {
-                plane = Plane.Create(normal, mean, axisX, PlaneKind.General);
+                if (normal[2] < 0) normal = -normal;
+                plane = Plane.Create(normal, mean, normal.Perp(), PlaneKind.General, candidateIndices, outliers);
                 return true;
             }
 
@@ -301,15 +290,47 @@ public static class PlaneFit
                 return false;
 
             var removed = allPoints[worst];
-            inliers.Remove(worst);
             outliers.Set(worst);
             sum -= removed;
             sumSq = Vector256.FusedMultiplyAdd(-removed, removed, sumSq);
             sumCross = Vector256.FusedMultiplyAdd(
                 Vector256.Shuffle(-removed, VectorExtensions.MaskXXYW),
                 Vector256.Shuffle(removed, VectorExtensions.MaskYZZW), sumCross);
+            count--;
         }
 
         return false;
     }
+
+    public static bool TryMergePlanes(
+        ReadOnlySpan<Vector256<double>> points,
+        in Precision precision,
+        in Plane p1, in Plane p2,
+        PlaneKind kind,
+        out Plane merged)
+    {
+        var union = new ulong[Math.Max(p1.PointIndices.Length, p2.PointIndices.Length)];
+        BitSetS.Union(p1.PointIndices, p2.PointIndices, union);
+        var candidates = new BitSet(union, BitSetS.Count(union));
+        bool result = kind switch
+        {
+            PlaneKind.Horizontal => TryHorizontal(in precision,points, candidates, out merged),
+            PlaneKind.Vertical => TryVertical(in precision, points, candidates, out merged),
+            _ => TryGeneral(in precision, points, candidates, out merged),
+        };
+        if (!result)
+        {
+            return false;
+        }
+        int maxOutliers = (int)(BitSetS.Count(p1.PointIndices) * (1.0 - MinInlierRatio));
+        BitSetS.Intersect(merged.Outliers, p1.PointIndices, union);
+        if(BitSetS.Count(union) > maxOutliers)
+        {
+            return false;
+        }
+        maxOutliers = (int)(BitSetS.Count(p2.PointIndices) * (1.0 - MinInlierRatio));
+        BitSetS.Intersect(merged.Outliers, p2.PointIndices, union);
+        return BitSetS.Count(union) <= maxOutliers;
+    }
+
 }

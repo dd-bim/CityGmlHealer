@@ -10,8 +10,8 @@ namespace CityGmlGeometry.Plane2;
 /// </summary>
 internal static class JacobiEigen
 {
-    /// <summary>Liefert (Eigenvektor zum kleinsten Eigenwert, Eigenvektor zum größten Eigenwert).</summary>
-    public static (Vector256<double> Min, Vector256<double> Max) SolveMinMax(
+    /// <summary>Liefert Eigenvektor zum kleinsten Eigenwert.</summary>
+    public static Vector256<double> SolveMin(
         double d1, double d2, double d3, double off12, double off13, double off23)
     {
         var v1 = Vector256.Create(1.0, 0.0, 0.0, 0.0);
@@ -27,24 +27,7 @@ internal static class JacobiEigen
             Rotate(ref d2, ref d3, ref off23, ref off12, ref off13, ref v2, ref v3);
         }
 
-        Vector256<double> vMin, vMax;
-        if (d1 <= d2 && d1 <= d3)
-        {
-            vMin = v1;
-            vMax = d2 >= d3 ? v2 : v3;
-        }
-        else if (d2 <= d1 && d2 <= d3)
-        {
-            vMin = v2;
-            vMax = d1 >= d3 ? v1 : v3;
-        }
-        else
-        {
-            vMin = v3;
-            vMax = d1 >= d2 ? v1 : v2;
-        }
-
-        return (vMin, vMax);
+        return d1 <= d2 && d1 <= d3 ? v1 : d2 <= d1 && d2 <= d3 ? v2 : v3;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

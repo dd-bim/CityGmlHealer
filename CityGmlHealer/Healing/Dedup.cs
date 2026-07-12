@@ -1,6 +1,5 @@
 using CityGmlElements.Elements;
 using CityGmlElements.Errors;
-using CityGmlElements.Healing;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Plane2;
@@ -45,15 +44,6 @@ public static class Dedup
 
         for (int si = 0; si < surfaces.Length; si++)
         {
-            // Erster, flaechen-eigener Heilungsschritt (CityGmlElements.Healing.SurfaceHealing, Nutzer-
-            // Idee): Ringpunkte lokal bereinigen (aufeinanderfolgende Fast-Duplikate mitteln, Ebene neu
-            // fitten, alle Punkte darauf snappen) BEVOR sie global ueber Flaechengrenzen hinweg
-            // dedupliziert werden -- reduziert Digitalisierungsrauschen dort, wo es entsteht, statt es
-            // erst als scheinbare solid-weite Mehrdeutigkeit (Non-Manifold, fehlgeschlagenes globales
-            // Ebenen-Fitting) sichtbar werden zu lassen. Punkte danach bereits ANKER-RELATIV.
-            if (!SurfaceHealing.TryHealSurface(in precision, surfaces[si], mesh.Anchor, out var healedSurface))
-                continue;
-
             var rings = new List<int[]>();
 
             foreach (var polygon in healedSurface.Polygons)

@@ -15,8 +15,7 @@ namespace CityGmlElements.Elements;
 public sealed record LinearRing(
     LinearRingError LinearRingErrors,
     LinearRingCorrection LinearRingCorrections,
-    string? PosList,
-    Vector256<double>[] Points)
+    string? PosList)
 {
 
     /// <summary>
@@ -30,14 +29,15 @@ public sealed record LinearRing(
     /// <param name="min">Updated minimum coordinate bounds.</param>
     /// <param name="max">Updated maximum coordinate bounds.</param>
     /// <returns><c>true</c> when the ring is valid.</returns>
-    public static bool ParsePosList(in Precision precision, ReadOnlySpan<char> posList, out Vector256<double>[] points,
+    public static bool ParsePosList(in Precision precision, ReadOnlySpan<char> posList, List<Vector256<double>> points,
         out LinearRingError linearRingError, out LinearRingCorrection linearRingCorrection,
         ref Vector256<double> min, ref Vector256<double> max)
     {
         linearRingCorrection = LinearRingCorrection.None;
         posList = posList.Trim();
         int charIdx = 0;
-        var pointList = new List<Vector256<double>>(16);
+        points.EnsureCapacity(points.Count + (posList.Length / 40) + 1); // rough estimate for 3D points
+        int first = points.Count;
         while (charIdx < posList.Length)
         {
             if (!(TryParseNextDouble(posList, ref charIdx, out double x)
@@ -45,40 +45,38 @@ public sealed record LinearRing(
             && TryParseNextDouble(posList, ref charIdx, out double z)))
             {
                 linearRingError = LinearRingError.InvalidPosList;
-                points = [];
                 return false;
             }
             var p = Vector256.Create(x, y, z, 0.0);
             min = Vector256.Min(min, p);
             max = Vector256.Max(max, p);
-            pointList.Add(p);
+            points.Add(p);
         }
-
-        if (pointList.Count < 4)
+        int count = points.Count - first;
+        if (count < 4)
         {
             // Ein Ring muss mindestens 4 Punkte haben (inkl. Schließung)
             linearRingError = LinearRingError.TooFewPoints;
-            points = [];
+            points.RemoveRange(first, count);
             return false;
         }
 
-        var vDiff = pointList[^1] - pointList[0];
+        var vDiff = points[^1] - points[first];
         var lengtSq = Vector256.Dot(vDiff, vDiff);
         if (lengtSq > precision.PointThresholdSquared)
         {
             // Ein Ring muss geschlossen sein.
             linearRingError = LinearRingError.NotClosed;
-            points = [];
             return false;
         }
         if (lengtSq > precision.DecimalsThresholdSquared)
         {
             linearRingCorrection |= LinearRingCorrection.CoordinatesChanged;
-            pointList[0] = (pointList[^1] + pointList[0]) * 0.5;
+            points[first] = (points[^1] + points[first]) * 0.5;
         }
 
         linearRingError = LinearRingError.None;
-        points = [.. pointList[..^1]]; // non-closing: strip the repeated closing point
+        points.RemoveAt(points.Count - 1); // remove the closing point
         return true;
     }
 

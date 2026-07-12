@@ -614,7 +614,7 @@ public static class SurfaceCheck
         // BEWUSST deduplicationTolerance=0 statt des von TryDetermineGridScale gelieferten Werts:
         // anders als bei der ursprünglichen Reparatur (dort sind Rohpunkte tatsächlich noch nicht
         // dedupliziert) ist hier JEDER Eingabepunkt bereits ein eindeutiger globaler Index -- die
-        // globale 3D-Dedup (Deduplication.Deduplicate3d) hat sie bewusst getrennt gehalten. Eine
+        // globale 3D-Dedup (Deduplication.Deduplicate3dWithMean) hat sie bewusst getrennt gehalten. Eine
         // zusätzliche toleranzbasierte LOKALE Verschmelzung (hier: zweier Punkte aus Kontur und Ring,
         // die auf DIESER Ebene projiziert zufällig nah beieinanderliegen) widerspricht dieser globalen
         // Entscheidung und verliert einen der beiden Vertices komplett -- root-caused an konkreten
@@ -634,7 +634,7 @@ public static class SurfaceCheck
 #if DEBUG
         // Hypothese: DeduplicateAndSortFirstFace mergt hier LOKAL/geometrisch (Toleranz-basiert) zwei
         // Punkte, die als globale Indizes bewusst unterschiedlich sind (die globale Dedup,
-        // Deduplication.Deduplicate3d, hat sie schon einmal geprüft und getrennt gelassen). Das kann
+        // Deduplication.Deduplicate3dWithMean, hat sie schon einmal geprüft und getrennt gelassen). Das kann
         // passieren, weil hier Punkte aus MEHREREN ursprünglichen Surfaces (Kontur ∪ Ring) gemeinsam neu
         // projiziert/quantisiert werden -- ein Kollisionsfall, den die produktive XOR-Toggle-Logik
         // (arbeitet nur auf exakten globalen Indizes, nie auf Geometrie) gar nicht kennt.

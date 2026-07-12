@@ -225,17 +225,7 @@ public sealed partial class BuildingPartSolid
             //          Pro Surface wird der Startoffset im Puffer gemerkt, damit
             //          TryAddSurface später über das globale Mapping zugreifen kann.
             // ----------------------------------------------------------------
-            var allRawPoints = new List<Vector256<double>>(buildingPart.PointCount);
-            var surfacePointOffsets = new int[surfaces.Length];
-            for (int si = 0; si < surfaces.Length; si++)
-            {
-                surfacePointOffsets[si] = allRawPoints.Count;
-                foreach (var polygon in surfaces[si].Polygons)
-                    foreach (var ring in polygon.LinearRings)
-                        foreach (var point in ring.Points)
-                            allRawPoints.Add(point);
-            }
-
+  
             // ----------------------------------------------------------------
             // Phase 1.5 (Design-Break M3): jede Surface auf ihre eigene, vorläufige Ebene
             //          projizieren, BEVOR die erste globale Deduplizierung läuft. Ein Punkt
@@ -250,11 +240,15 @@ public sealed partial class BuildingPartSolid
             //          Surface fehl, bleiben ihre Rohpunkte unangetastet, bestehendes Verhalten
             //          greift unverändert (Sicherheitsnetz, kein Korrektheitsrisiko).
             // ----------------------------------------------------------------
-            var rawPointsSpan = CollectionsMarshal.AsSpan(allRawPoints);
+            var rawPointsSpan = buildingPart.Points.AsSpan();
             for (int si = 0; si < surfaces.Length; si++)
             {
-                int start = surfacePointOffsets[si];
-                int end = si + 1 < surfaces.Length ? surfacePointOffsets[si + 1] : rawPointsSpan.Length;
+                int polyStart = buildingPart.SurfacePolygonIndices[si];
+                int polyEnd = buildingPart.SurfacePolygonIndices[si + 1];
+                int ringStart = buildingPart.PolygonRingIndices[polyStart];
+                int ringEnd = buildingPart.PolygonRingIndices[polyEnd + 1];
+                int start = buildingPart.RingPointIndices[ringStart];
+                int end = buildingPart.RingPointIndices[ringEnd + 1];
                 if (end <= start)
                     continue;
 
@@ -268,8 +262,8 @@ public sealed partial class BuildingPartSolid
             //          relativ dazu gespeichert, was spätere Berechnungen
             //          (Ebenenanpassung, Projektion) numerisch stabilisiert.
             // ----------------------------------------------------------------
-            if (!Deduplication.Deduplicate3d(
-                    CollectionsMarshal.AsSpan(allRawPoints),
+            if (!Deduplication.Deduplicate3dWithMean(
+                    rawPointsSpan,
                     precision.Decimals, precision.PointThreshold,
                     out var globalMin, out _, out var uniquePoints, out var mapping))
             {
@@ -290,19 +284,26 @@ public sealed partial class BuildingPartSolid
             // GlobalAxis-Doku. Fallback Welt-X, falls keine Ground/Roof-Kante existiert.
             Vector256<double> globalAxis = Vector256.Create(1.0, 0.0, 0.0, 0.0);
             double bestEdgeLenSq = -1;
-            foreach (var surface in surfaces)
+            for (int si = 0; si < surfaces.Length; si++)
             {
+                Surface? surface = surfaces[si];
                 if (surface.SurfaceType != SurfaceType.Ground && surface.SurfaceType != SurfaceType.Roof)
                     continue;
-                foreach (var polygon in surface.Polygons)
+                int polyStart = buildingPart.SurfacePolygonIndices[si];
+                int polyEnd = buildingPart.SurfacePolygonIndices[si + 1];
+                for (int pi = polyStart; pi < polyEnd; pi++)
                 {
-                    foreach (var ring in polygon.LinearRings)
+                    int ringStart = buildingPart.PolygonRingIndices[pi];
+                    int ringEnd = buildingPart.PolygonRingIndices[pi + 1];
+                    for(int ri = ringStart; ri < ringEnd; ri++)
                     {
-                        var ringPoints = ring.Points;
-                        for (int i = 0; i < ringPoints.Length; i++)
+                        int pointStart = buildingPart.RingPointIndices[ri];
+                        int pointEnd = buildingPart.RingPointIndices[ri + 1];
+                        int count = pointEnd - pointStart;
+                        for (int i = pointStart; i < pointEnd; i++)
                         {
-                            var a = ringPoints[i];
-                            var b = ringPoints[(i + 1) % ringPoints.Length];
+                            var a = rawPointsSpan[i];
+                            var b = rawPointsSpan[pointStart + ((i - pointStart + 1) % count)];
                             double dx = b.GetElement(0) - a.GetElement(0);
                             double dy = b.GetElement(1) - a.GetElement(1);
                             double lenSq = (dx * dx) + (dy * dy);
@@ -349,7 +350,7 @@ public sealed partial class BuildingPartSolid
             var rawSurfaceData = new SurfaceBuilder.RawSurfaceData?[surfaces.Length];
             for (int si = 0; si < surfaces.Length; si++)
             {
-                if (SurfaceBuilder.TryCollectRawSurface(buildingPartSolid, surfaces[si], mapping, surfacePointOffsets[si], out var data))
+                if (SurfaceBuilder.TryCollectRawSurface(si, buildingPartSolid, surfaces[si], mapping, out var data))
                 {
                     rawSurfaceData[si] = data;
                 }

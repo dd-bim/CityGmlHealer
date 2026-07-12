@@ -113,12 +113,19 @@ public static class ReadCityGml
         var buildingParts = new List<BuildingPart>();
 
         var parts = buildingElem.Elements(nsBldg + "consistsOfBuildingPart").ToList();
+
         if (parts.Count == 0)
         {
+            var points = new List<Vector256<double>>();
+            var surfacePolygonIndices = new List<int>() { 0 };
+            var polygonRingIndices = new List<int>() { 0 };
+            var ringPointIndices = new List<int>() { 0 };
             var surfaces = ReadSurfaces(precision, buildingElem, nsBldg, nsGml, nsGen,
+                points, surfacePolygonIndices, polygonRingIndices, ringPointIndices,
                 out var min, out var max);
             var part = GetBuildingPart(buildingId, null, attributes,
-                    BuildingPartError.None, BuildingPartCorrection.None, surfaces, 
+                    BuildingPartError.None, BuildingPartCorrection.None, surfaces,
+                    points, surfacePolygonIndices, polygonRingIndices, ringPointIndices,
                     min, max);
             buildingParts.Add(part);
             if (part.BuildingPartErrors != BuildingPartError.None)
@@ -140,12 +147,12 @@ public static class ReadCityGml
                 {
                     validCount++;
                 }
-                }
+            }
             if (validCount == 0)
             {
                 logList.Add($"Building {buildingId} has no valid BuildingParts.");
                 isValid = false;
-                }
+            }
         }
 
         building = new Building(
@@ -162,6 +169,10 @@ public static class ReadCityGml
     /// um die aus den Surfaces ableitbaren Struktur-Fehler (fehlender Ground/Roof, zu wenige Wände).
     /// </summary>
     private static BuildingPart GetBuildingPart(string buildingId, string? partId, Dictionary<string, string> attributes, BuildingPartError buildingPartErrors, BuildingPartCorrection buildingPartCorrections, Surface[] surfaces,
+        List<Vector256<double>> Points,
+        List<int> SurfacePolygonIndices,
+        List<int> PolygonRingIndices,
+        List<int> RingPointIndices,
         in Vector256<double> min, in Vector256<double> max)
     {
         buildingPartErrors |= GetBuildingPartErrorFlags(surfaces);
@@ -172,11 +183,12 @@ public static class ReadCityGml
             Attributes: attributes,
             BuildingPartErrors: buildingPartErrors,
             BuildingPartCorrections: buildingPartCorrections,
-            PolygonCount: surfaces.Sum(s => s.Polygons.Length),
-            RingCount: surfaces.Sum(s => s.RingCount),
-            PointCount: surfaces.Sum(s => s.PointCount),
             Min: min,
             Max: max,
+            Points: [.. Points],
+            SurfacePolygonIndices: [.. SurfacePolygonIndices],
+            PolygonRingIndices: [.. PolygonRingIndices],
+            RingPointIndices: [.. RingPointIndices],
             Surfaces: surfaces);
     }
 
@@ -245,9 +257,16 @@ public static class ReadCityGml
         }
 
         var attributes = ReadAttributes(partElem, nsGen);
-        var surfaces = ReadSurfaces(precision, partElem, nsBldg, nsGml, nsGen, out var min, out var max);
+        var points = new List<Vector256<double>>();
+        var surfacePolygonIndices = new List<int>() { 0 };
+        var polygonRingIndices = new List<int>() { 0 };
+        var ringPointIndices = new List<int>() { 0 };
+        var surfaces = ReadSurfaces(precision, partElem, nsBldg, nsGml, nsGen,
+            points, surfacePolygonIndices, polygonRingIndices, ringPointIndices,
+            out var min, out var max);
 
         return GetBuildingPart(buildingId, partId, attributes, buildingParterrors, buildingPartCorrections, surfaces,
+            points, surfacePolygonIndices, polygonRingIndices, ringPointIndices,
             min, max);
     }
 
@@ -259,6 +278,10 @@ public static class ReadCityGml
     /// </summary>
     private static Surface[] ReadSurfaces(in Precision precision,
         XElement parent, XNamespace nsBldg, XNamespace nsGml, XNamespace nsGen,
+        List<Vector256<double>> points,
+        List<int> surfacePolygonIndices,
+        List<int> polygonRingIndices,
+        List<int> ringPointIndices,
         out Vector256<double> min, out Vector256<double> max)
     {
         var surfaces = new List<Surface>(4);
@@ -299,18 +322,18 @@ public static class ReadCityGml
 
                 var linearRingError = LinearRingError.InvalidPosList;
                 if (!string.IsNullOrWhiteSpace(exteriorPosList)
-                    && LinearRing.ParsePosList(precision, exteriorPosList, 
-                    out var points, out linearRingError, out var linearRingCorrection,
+                    && LinearRing.ParsePosList(precision, exteriorPosList,
+                    points, out linearRingError, out var linearRingCorrection,
                     ref min, ref max))
                 {
-                    rings.Add(new LinearRing(LinearRingError.None, linearRingCorrection, exteriorPosList!.Trim(), points));
+                    rings.Add(new LinearRing(LinearRingError.None, linearRingCorrection, exteriorPosList!.Trim()));
                 }
                 else
                 {
                     polyError |= PolygonError.MissingExteriorRing;
-                    if (exteriorPosList != null)
-                        rings.Add(new LinearRing(LinearRingError.InvalidPosList, LinearRingCorrection.None, null, []));
+                    rings.Add(new LinearRing(LinearRingError.InvalidPosList, LinearRingCorrection.None, null));
                 }
+                ringPointIndices.Add(points.Count);
 
                 // --- Interior Rings (Index 1..n) ---
                 foreach (var posList in pElem
@@ -318,16 +341,17 @@ public static class ReadCityGml
                     .SelectMany(i => i.Descendants(nsGml + "LinearRing"))
                     .Select(lr => lr.Element(nsGml + "posList")?.Value))
                 {
-                    if (!string.IsNullOrWhiteSpace(posList) && LinearRing.ParsePosList(precision, posList, 
-                        out points, out linearRingError, out linearRingCorrection,
+                    if (!string.IsNullOrWhiteSpace(posList) && LinearRing.ParsePosList(precision, posList,
+                        points, out linearRingError, out linearRingCorrection,
                         ref min, ref max))
                     {
-                       rings.Add(new LinearRing(LinearRingError.None, linearRingCorrection, posList!.Trim(), points));
+                        rings.Add(new LinearRing(LinearRingError.None, linearRingCorrection, posList!.Trim()));
                     }
                     else
                     {
-                        rings.Add(new LinearRing(LinearRingError.InvalidPosList, LinearRingCorrection.None, null, []));
+                        rings.Add(new LinearRing(LinearRingError.InvalidPosList, LinearRingCorrection.None, null));
                     }
+                    ringPointIndices.Add(points.Count);
                 }
 
                 var polgonCorrection = PolygonCorrection.None;
@@ -336,12 +360,12 @@ public static class ReadCityGml
                     polyId = Guid.NewGuid().ToString();
                     polgonCorrection |= PolygonCorrection.MissingGmlId;
                 }
+                polygonRingIndices.Add(ringPointIndices.Count);
                 polygons.Add(new Polygon(
                     GmlId: polyId!,
                     PolygonErrors: polyError,
                     PolygonCorrections: polgonCorrection,
-                    LinearRings: [.. rings],
-                    PointCount: rings.Sum(r => r.Points.Length)));
+                    LinearRings: [.. rings]));
             }
 
             if (polygons.Count == 0)
@@ -353,15 +377,14 @@ public static class ReadCityGml
                 surfaceCorrections |= SurfaceCorrection.MissingGmlId;
             }
 
+            surfacePolygonIndices.Add(polygonRingIndices.Count);
             surfaces.Add(new Surface(
                 SurfaceType: surfaceType,
                 GmlId: surfaceId!,
                 Attributes: attributes,
                 SurfaceErrors: surfaceError,
                 SurfaceCorrections: surfaceCorrections,
-                Polygons: [.. polygons],
-                RingCount: polygons.Sum(p => p.LinearRings.Length),
-                PointCount: polygons.Sum(p => p.PointCount)));
+                Polygons: [.. polygons]));
         }
         return [.. surfaces];
     }

@@ -152,6 +152,204 @@ public static class Deduplication
         public override int GetHashCode() => HashCode.Combine(X, Y, Z);
     }
 
+    public static bool Deduplicate3d(
+      Span<Vector256<double>> inputPoints, // werden um min reduziert
+      int decimals,                        // Nachkommastellen für die Ausgabe (z.B. 3 = mm bei Meter-Einheiten)
+      double pointTolerance,               // Welding-Toleranz; muss >= 10^-decimals sein
+      Vector256<double> min,
+      Vector256<double> max,
+      out int[] mappingArray
+  )
+    {
+        // Default-Rückgaben für den Fehlerfall
+        mappingArray = [];
+
+        // Parameter-Validierung: negative/nicht-finite Toleranz oder negative
+        // decimals würden weiter unten stillschweigend Müll-Voxel erzeugen.
+        if (inputPoints.IsEmpty) return false;
+        if (!double.IsFinite(pointTolerance) || pointTolerance <= 0.0) return false;
+
+        int n = inputPoints.Length;
+        var range = max - min;
+        double maxDelta = Math.Max(range[0], Math.Max(range[1], range[2]));
+        if (maxDelta == 0) maxDelta = 1.0;
+
+        // 2. Skalierung berechnen
+        double scaleValue = double.Exp10(decimals);
+        // Gebiet zu groß für die gewünschten Nachkommastellen -> Abbruch
+        if (maxDelta * scaleValue > long.MaxValue)
+        {
+            return false;
+        }
+        var scale = Vector256.Create(scaleValue, scaleValue, scaleValue, 0.0);
+        double invScaleValue = 1.0 / scaleValue;
+        var invScale = Vector256.Create(invScaleValue, invScaleValue, invScaleValue, 0.0);
+
+        double voxelScaleValue = 1.0 / pointTolerance;
+        if (voxelScaleValue > scaleValue)
+        {
+            return false;
+        }
+
+        // 3. Punkte ins Voxel-Grid einsortieren (Koordinaten relativ zum
+        //    BB-Minimum, damit sind alle Voxel-Koordinaten garantiert >= 0)
+        var voxelGrid = new Dictionary<VoxelKey, List<int>>(n);
+        using var voxelKeysBuffer = RentedBuffer<VoxelKey>.Create(n, stackalloc VoxelKey[128]);
+        Span<VoxelKey> voxelKeys = voxelKeysBuffer.Span;
+
+        var voxelScale = Vector256.Create(voxelScaleValue, voxelScaleValue, voxelScaleValue, 0.0);
+
+        for (int i = 0; i < n; i++)
+        {
+            Vector256<double> p = inputPoints[i] - min;
+            inputPoints[i] = p;
+
+            var pr = Vector256.Floor(p * voxelScale);
+            long vx = (long)pr.GetElement(0);
+            long vy = (long)pr.GetElement(1);
+            long vz = (long)pr.GetElement(2);
+
+            var key = new VoxelKey(vx, vy, vz);
+            voxelKeys[i] = key;
+
+            // Ein einziger Dictionary-Lookup: findet oder erstellt den Slot
+            ref List<int>? listRef = ref CollectionsMarshal.GetValueRefOrAddDefault(voxelGrid, key, out bool exists);
+            if (!exists) listRef = new List<int>(4);
+            listRef!.Add(i);
+        }
+
+        // 4. Nachbarschaftssuche + Union-Find
+        var uf = new UnionFind(n);
+        double toleranceSq = pointTolerance * pointTolerance;
+
+        // Center-Voxel + 13 "positive" Nachbar-Richtungen. Das deckt die
+        // Hälfte des 3x3x3-Würfels ab; die Gegenrichtungen sind redundant,
+        // weil jedes ungeordnete Voxel-Paar so genau einmal besucht wird.
+        // WICHTIG: Der Index-Guard (idx <= i) gilt NUR im Center-Voxel.
+        // Bei den Nachbar-Voxeln wird jedes Punktpaar ohnehin nur einmal
+        // betrachtet - ein Index-Guard dort würde Paare verlieren, bei denen
+        // der Punkt mit dem kleineren Index im "positiven" Voxel liegt.
+        ReadOnlySpan<(int dx, int dy, int dz)> neighborOffsets = [
+            (0, 0, 0),  // Center - MUSS an Position 0 bleiben (siehe isCenter)
+            (0, 0, 1), (0, 1, -1), (0, 1, 0), (0, 1, 1),
+            (1, -1, -1), (1, -1, 0), (1, -1, 1),
+            (1, 0, -1), (1, 0, 0), (1, 0, 1),
+            (1, 1, -1), (1, 1, 0), (1, 1, 1)
+        ];
+
+        for (int i = 0; i < n; i++)
+        {
+            Vector256<double> p = inputPoints[i];
+            var (vx, vy, vz) = voxelKeys[i];
+
+            for (int nIdx = 0; nIdx < neighborOffsets.Length; nIdx++)
+            {
+                var (dx, dy, dz) = neighborOffsets[nIdx];
+                bool isCenter = nIdx == 0;
+
+                if (!voxelGrid.TryGetValue(new VoxelKey(vx + dx, vy + dy, vz + dz), out var voxelPoints))
+                {
+                    continue;
+                }
+
+                // Direkter Zugriff auf den zugrundeliegenden Span der Liste
+                Span<int> pointsSpan = CollectionsMarshal.AsSpan(voxelPoints);
+
+                for (int j = 0; j < pointsSpan.Length; j++)
+                {
+                    int idx = pointsSpan[j];
+
+                    // Doppelprüfung nur im Center-Voxel möglich; dort reicht
+                    // die Halbordnung über den Punktindex.
+                    if (isCenter && idx <= i) continue;
+
+                    // W-Lane nullen, es zählt nur die 3D-Distanz
+                    Vector256<double> diff = (p - inputPoints[idx]).WithElement(3, 0.0);
+                    double distSq = Vector256.Dot(diff, diff);
+
+                    if (distSq <= toleranceSq) uf.Union(i, idx);
+                }
+            }
+        }
+
+        // 5. Cluster akkumulieren (Summe + Anzahl je Union-Find-Root)
+        var clusters = new Dictionary<int, ClusterAccumulator>(n >> 1);
+
+        for (int i = 0; i < n; i++)
+        {
+            int root = uf.Find(i);
+
+            ref ClusterAccumulator clusterRef = ref CollectionsMarshal.GetValueRefOrAddDefault(clusters, root, out _);
+            clusterRef.Sum += inputPoints[i];
+            clusterRef.Count++;
+        }
+
+#if DEBUG
+        {
+            int largestClusterSize = 0;
+            foreach (var kv in clusters)
+            {
+                largestClusterSize = Math.Max(largestClusterSize, kv.Value.Count);
+            }
+            Debug.WriteLine(
+                $"Vertex Welding: " +
+                $"Clusters={clusters.Count}, " +
+                $"LargestCluster={largestClusterSize}");
+        }
+#endif
+
+        // 6. Cluster-Schwerpunkte runden, Unique-Punkte und Root->UniqueId-Map aufbauen
+        var integerPointLookup = new Dictionary<(long X, long Y, long Z), int>(clusters.Count);
+        int uniquePointCount = 0;
+
+        // Cache: UniqueId je Union-Find-Root (Roots liegen in [0, n))
+        using var rootToUniqueIdBuffer = RentedBuffer<int>.Create(n, stackalloc int[256]);
+        Span<int> rootToUniqueIdMap = rootToUniqueIdBuffer.Span;
+        rootToUniqueIdMap.Fill(-1);
+
+        foreach (var kv in clusters)
+        {
+            int root = kv.Key;
+            var cluster = kv.Value;
+
+            // Schwerpunkt bilden und aufs Gitter skalieren (ein Multiply)
+            double invCount = 1.0 / cluster.Count;
+            Vector256<double> avg = cluster.Sum * (invCount * scale);
+
+            Vector256<double> rounded = Vector256.Round(avg);
+
+            long x = (long)rounded.GetElement(0);
+            long y = (long)rounded.GetElement(1);
+            long z = (long)rounded.GetElement(2);
+
+            var key = (x, y, z);
+
+            // Cluster, deren Schwerpunkte auf denselben Gitterpunkt runden,
+            // werden hier zusätzlich zusammengelegt (gewollt).
+            ref int uniqueIdRef = ref CollectionsMarshal.GetValueRefOrAddDefault(integerPointLookup, key, out bool exists);
+
+            if (!exists)
+            {
+                uniqueIdRef = uniquePointCount;
+                uniquePointCount++;
+            }
+
+            rootToUniqueIdMap[root] = uniqueIdRef;
+        }
+
+        // 7. Finales Mapping: Original-Index -> Unique-Index
+        mappingArray = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int root = uf.Find(i);
+            mappingArray[i] = rootToUniqueIdMap[root];
+        }
+
+        return true;
+    }
+
+
+
     /// <summary>
     /// Verschmilzt alle Punkte, deren (transitiver) Abstand kleiner oder gleich
     /// <paramref name="pointTolerance"/> ist, zu je einem eindeutigen Punkt
@@ -162,7 +360,7 @@ public static class Deduplication
     /// false bei leerer Eingabe, ungültigen Parametern oder wenn das Gebiet zu
     /// groß für die gewünschte Nachkommastellen-Auflösung ist.
     /// </returns>
-    public static bool Deduplicate3d(
+    public static bool Deduplicate3dWithMean(
          ReadOnlySpan<Vector256<double>> inputPoints,
          int decimals,          // Nachkommastellen für die Ausgabe (z.B. 3 = mm bei Meter-Einheiten)
          double pointTolerance, // Welding-Toleranz; muss >= 10^-decimals sein
@@ -386,8 +584,9 @@ public static class Deduplication
         return true;
     }
 
+
     /// <summary>
-    /// 2D-Gegenstück zu <see cref="Deduplicate3d"/>, identische Strategie (transitives
+    /// 2D-Gegenstück zu <see cref="Deduplicate3dWithMean"/>, identische Strategie (transitives
     /// Union-Find-Welding, Cluster-SCHWERPUNKT — keine „erster Punkt gewinnt"-Logik —, Rundung
     /// aufs Gitter, Zusammenlegen gleich gerundeter Cluster). Für den Design-Break M3
     /// (<c>SurfaceBuilder.TryProjectRawPointsOntoOwnPlane</c>): dedupliziert die 2D-Projektion der
@@ -466,7 +665,7 @@ public static class Deduplication
         double toleranceSq = pointTolerance * pointTolerance;
 
         // Halbe 2D-Nachbarschaft (Center + 4 "positive" Richtungen) deckt jedes ungeordnete
-        // Voxel-Paar genau einmal ab — 2D-Analogon zu den 14 Richtungen in Deduplicate3d.
+        // Voxel-Paar genau einmal ab — 2D-Analogon zu den 14 Richtungen in Deduplicate3dWithMean.
         ReadOnlySpan<(int dx, int dy)> neighborOffsets = [
             (0, 0), (1, 0), (0, 1), (1, 1), (1, -1)
         ];

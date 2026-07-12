@@ -370,6 +370,27 @@ public static class VectorExtensions
         return Vector256.FusedMultiplyAdd(aRight, -bRight, leftRegister);
     }
 
+    public static Vector256<double> Perp(this Vector256<double> normal)
+    {
+        double nx = normal.GetElement(0);
+        double ny = normal.GetElement(1);
+        double nz = normal.GetElement(2);
+
+        // Singulärer Punkt: Wenn die Normale fast genau auf der negativen Z-Achse liegt
+        if (nz < -0.9999999)
+        {
+            // Fallback für die exakte Gegenrichtung
+            return Vector256.Create(0.0, -1.0, 0.0, 0.0);
+        }
+
+        // Die Frisvad/Jönsson-Formel für eine perfekt stetige orthogonale Achse
+        double a = 1.0 / (1.0 + nz);
+        double b = -nx * ny * a;
+
+        // Das Ergebnis ist garantiert normalisiert, wenn 'normal' normalisiert war!
+        return Vector256.Create(1.0 - (nx * nx * a), b, -nx, 0.0);
+    }
+
     /// <summary>
     /// Normalisiert den 2D-Vektor (x, y) numerisch robust: Division stets durch die betragsgrößere
     /// Komponente, um Überlauf bzw. Auslöschung bei sehr unterschiedlichen Größenordnungen von x und y

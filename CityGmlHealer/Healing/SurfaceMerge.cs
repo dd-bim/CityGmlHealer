@@ -57,7 +57,7 @@ public static class SurfaceMerge
                 continue;
             if (block1.ComponentId != block2.ComponentId)
                 continue;
-            if (!TypesCompatible(block1.SurfaceType, block2.SurfaceType))
+            if (!TypesCompatible(block1.SurfaceType, block2.SurfaceType, out var commonType))
                 continue;
             if (block1.Plane.NormalDot(block2.Plane) <= CoplanarDotThreshold)
                 continue;
@@ -68,8 +68,16 @@ public static class SurfaceMerge
             if (block1IsNone && !block2IsNone) (primary, secondary) = (block2, block1);
             else if (block2IsNone && !block1IsNone) (primary, secondary) = (block1, block2);
             else (primary, secondary) = b1 <= b2 ? (block1, block2) : (block2, block1);
+            var kind = commonType switch
+            {
+                SurfaceType.Ground => PlaneKind.Horizontal,
+                SurfaceType.Wall => PlaneKind.Vertical,
+                _ => PlaneKind.General,
+            };
+            if (!PlaneFit.TryMergePlanes(CollectionsMarshal.AsSpan(mesh.Points), in precision, primary.Plane, secondary.Plane, kind, out var refitted))
+                continue;
 
-            if (!MergeInto(in precision, mesh, primary, secondary, sharedHalfEdges))
+            if (!MergeInto(in precision, mesh, primary, secondary, sharedHalfEdges, refitted))
                 continue; // Ebene liess sich nach dem Merge nicht mehr sauber fitten -- Merge verworfen, beide Bloecke bleiben unveraendert getrennt
 
             redirect[secondary.Index] = primary.Index;
@@ -129,10 +137,30 @@ public static class SurfaceMerge
         return result;
     }
 
-    private static bool TypesCompatible(SurfaceType a, SurfaceType b)
-        => a == b || a == SurfaceType.None || b == SurfaceType.None;
+    private static bool TypesCompatible(SurfaceType a, SurfaceType b, out SurfaceType common)
+    {
+        if (a == b) 
+        {
+            common = a;
+        }
+        else if(a == SurfaceType.None)
+        {
+            common = b;
+        }
+        else if(b == SurfaceType.None)
+        {
+            common = a;
+        }
+        else
+        {
+            common = SurfaceType.None;
+            return false;
+        }
+        return true;
+    }
 
-    private static bool MergeInto(in Precision precision, SolidMesh mesh, SurfaceBlock primary, SurfaceBlock secondary, List<int> sharedHalfEdges)
+    private static bool MergeInto(in Precision precision, SolidMesh mesh, 
+        SurfaceBlock primary, SurfaceBlock secondary, List<int> sharedHalfEdges, Plane refitted)
     {
         // 1. Gemeinsame Kante(n) entfixieren (beide Halbkantenrichtungen).
         foreach (int he in sharedHalfEdges)
@@ -150,9 +178,6 @@ public static class SurfaceMerge
         if (!RecomputeBoundaryRings(mesh, primary))
             return false;
 
-        // 4. Ebene neu fitten -- Nutzer-Vorgabe: nur die Ebene, die 3D-Punkte bleiben unveraendert.
-        if (!TryRefitPlane(in precision, mesh, primary, out var refitted))
-            return false;
         primary.Plane = refitted;
 
         secondary.BoundaryRingStarts.Clear();
@@ -204,33 +229,4 @@ public static class SurfaceMerge
         return true;
     }
 
-    private static bool TryRefitPlane(in Precision precision, SolidMesh mesh, SurfaceBlock block, out Plane plane)
-    {
-        var candidates = new BitSet();
-        foreach (int start in block.BoundaryRingStarts)
-        {
-            if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring))
-            {
-                plane = default;
-                return false;
-            }
-            foreach (int he in ring)
-                candidates.Add(mesh.OriginVertex(he));
-        }
-
-        var span = CollectionsMarshal.AsSpan(mesh.Points);
-        var kind = block.SurfaceType switch
-        {
-            SurfaceType.Ground => PlaneKind.Horizontal,
-            SurfaceType.Wall => PlaneKind.Vertical,
-            _ => PlaneKind.General,
-        };
-
-        return kind switch
-        {
-            PlaneKind.Horizontal => PlaneFit.TryHorizontal(in precision, span, candidates, out plane, out _, out _),
-            PlaneKind.Vertical => PlaneFit.TryVertical(in precision, span, candidates, out plane, out _, out _),
-            _ => PlaneFit.TryGeneral(in precision, span, candidates, out plane, out _, out _),
-        };
-    }
 }

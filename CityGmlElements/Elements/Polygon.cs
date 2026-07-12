@@ -10,5 +10,4 @@ public sealed record Polygon(
     string GmlId,
     PolygonError PolygonErrors,
     PolygonCorrection PolygonCorrections,
-    LinearRing[] LinearRings,
-    int PointCount);
+    LinearRing[] LinearRings);

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
@@ -12,8 +13,12 @@ namespace CityGmlGeometry.Plane2;
 /// N-Punkte-Pfad derselben Klasse). Hier gibt es nur einen einzigen Konstruktor, der die Achse
 /// erzwingt -- ein zweiter, abweichender Code-Pfad ist strukturell unmöglich.
 /// </summary>
-public readonly struct Plane
+public readonly struct Plane : IDisposable
 {
+    private readonly ulong[]? _pointIndicesArr, _outliersArr;
+    private readonly ReadOnlyMemory<ulong> _pointIndices, _outliers;
+
+
     public readonly Vector256<double> Normal;
     public readonly double D;
 
@@ -27,19 +32,48 @@ public readonly struct Plane
 
     public readonly PlaneKind Kind;
 
-    private Plane(Vector256<double> normal, Vector256<double> origin, Vector256<double> axisX, PlaneKind kind)
+    public ReadOnlySpan<ulong> PointIndices => _pointIndices.Span;
+
+    public ReadOnlySpan<ulong> Outliers => _outliers.Span;
+
+    private Plane(Vector256<double> normal,
+        Vector256<double> origin,
+        Vector256<double> axisX,
+        PlaneKind kind,
+        ReadOnlySpan<ulong> pointIndices,
+        ReadOnlySpan<ulong> outliers)
     {
         Normal = normal;
         Origin = origin;
         D = Vector256.Dot(normal, origin);
         AxisX = axisX;
-        AxisY = VectorExtensions.CrossProduct(normal, axisX);
+        AxisY = normal.CrossProduct(axisX);
         Kind = kind;
+        _pointIndicesArr = ArrayPool<ulong>.Shared.Rent(pointIndices.Length);
+        _outliersArr = ArrayPool<ulong>.Shared.Rent(outliers.Length);
+        pointIndices.CopyTo(_pointIndicesArr);
+        outliers.CopyTo(_outliersArr);
+        _pointIndices = new ReadOnlyMemory<ulong>(_pointIndicesArr, 0, _pointIndicesArr.Length);
+        _outliers = new ReadOnlyMemory<ulong>(_outliersArr, 0, _outliersArr.Length);
+    }
+
+    public void Dispose()
+    {
+        if (_pointIndicesArr != null)
+        {
+            ArrayPool<ulong>.Shared.Return(_pointIndicesArr);
+        }
+        if (_outliersArr != null)
+        {
+            ArrayPool<ulong>.Shared.Return(_outliersArr);
+        }
     }
 
     /// <summary>Nur für <see cref="PlaneFit"/> gedacht -- Aufrufer trägt die Verantwortung, dass <paramref name="normal"/>/<paramref name="axisX"/> normiert und orthogonal sind.</summary>
-    internal static Plane Create(Vector256<double> normal, Vector256<double> origin, Vector256<double> axisX, PlaneKind kind)
-        => new(normal, origin, axisX, kind);
+    internal static Plane Create(Vector256<double> normal, Vector256<double> origin, Vector256<double> axisX, PlaneKind kind,
+        BitSet pointIndices,
+        BitSet outliers)
+        => new(normal, origin, axisX, kind, pointIndices.Chunks, outliers.Chunks);
 
     /// <summary>
     /// Gespiegelte Ebene (Normale zeigt in die Gegenrichtung). Horizontal-Flächen (Ground) werden
@@ -50,9 +84,9 @@ public readonly struct Plane
     {
         PlaneKind.Horizontal => this,
         // AxisX wird mitgespiegelt, damit AxisY (bei Vertical konstruktionsbedingt Welt-Z) UNVERÄNDERT bleibt.
-        PlaneKind.Vertical => Create(-Normal, Origin, -AxisX, Kind),
+        PlaneKind.Vertical => new(-Normal, Origin, -AxisX, Kind, PointIndices, Outliers),
         // AxisX bleibt, AxisY kehrt sich automatisch mit Normal um (Cross-Produkt-Linearität).
-        _ => Create(-Normal, Origin, AxisX, Kind),
+        _ => new(-Normal, Origin, AxisX, Kind, PointIndices, Outliers),
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

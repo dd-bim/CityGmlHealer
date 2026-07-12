@@ -49,9 +49,7 @@ public sealed partial class BuildingPartSolid
                     SurfaceAttributes[surfaceIndex],
                     SurfaceErrors[surfaceIndex],
                     SurfaceCorrections[surfaceIndex],
-                    [],
-                    -1,
-                    -1));
+                    []));
                 continue;
             }
 
@@ -71,9 +69,7 @@ public sealed partial class BuildingPartSolid
                         SurfaceAttributes[surfaceIndex],
                         SurfaceErrors[surfaceIndex] | SurfaceError.NoValidPolygons,
                         SurfaceCorrections[surfaceIndex],
-                        [],
-                        -1,
-                        -1));
+                        []));
                     continue;
                 }
 
@@ -89,18 +85,18 @@ public sealed partial class BuildingPartSolid
             surfaces.Add(surface);
         }
 
-        healedBuildingPart = new BuildingPart(
-            BuildingGmlId,
-            GmlId,
-            buildingPart.Attributes,
-            Errors,
-            buildingPart.BuildingPartCorrections | BuildingPartCorrection.SurfacesChanged,
-            -1,
-            -1,
-            -1,
-            min + Anchor,
-            max + Anchor,
-            [.. surfaces]);
+        //healedBuildingPart = new BuildingPart(
+        //    BuildingGmlId,
+        //    GmlId,
+        //    buildingPart.Attributes,
+        //    Errors,
+        //    buildingPart.BuildingPartCorrections | BuildingPartCorrection.SurfacesChanged,
+        //    -1,
+        //    -1,
+        //    -1,
+        //    min + Anchor,
+        //    max + Anchor,
+        //    [.. surfaces]);
 
         return true;
     }
@@ -126,9 +122,7 @@ public sealed partial class BuildingPartSolid
             SurfaceAttributes[surfaceIndex],
             SurfaceErrors[surfaceIndex],
             SurfaceCorrections[surfaceIndex] | SurfaceCorrection.PolygonsChanged,
-            [.. polygons],
-            -1,
-            -1);
+            [.. polygons]);
         return true;
     }
 
@@ -171,15 +165,14 @@ public sealed partial class BuildingPartSolid
 
             var points = GetRingPoints(ring, ref min, ref max);
             var posList = GetRingPosList(Precision, points);
-            linearRings.Add(new LinearRing(LinearRingError.None, LinearRingCorrection.CoordinatesChanged, posList, []));
+            linearRings.Add(new LinearRing(LinearRingError.None, LinearRingCorrection.CoordinatesChanged, posList));
         }
 
         polygons.Add(new Polygon(
             GetPolygonGmlId(surfaceIndex, polygons.Count),
             PolygonError.None,
             PolygonCorrection.NewPolygon | PolygonCorrection.RingsChanged,
-            [.. linearRings],
-            -1));
+            [.. linearRings]));
         return true;
     }
 
@@ -213,8 +206,7 @@ public sealed partial class BuildingPartSolid
                 PolygonCorrection.NewPolygon,
                 [new LinearRing(LinearRingError.None,
                 LinearRingCorrection.NewLinearRing | LinearRingCorrection.CoordinatesChanged,
-                GetRingPosList(Precision, points), [])],
-                3));
+                GetRingPosList(Precision, points))]));
         }
 
         return polygons.Count > 0;
@@ -262,9 +254,7 @@ public sealed partial class BuildingPartSolid
             SurfaceAttributes[surfaceIndex],
             surfaceError,
             SurfaceCorrection.HasInvalidPolygons,
-            [],
-            0,
-            0);
+            []);
     }
 
     /// <summary>Erzeugt eine GmlId für ein neu entstandenes Polygon, abgeleitet von der GmlId seiner Surface.</summary>

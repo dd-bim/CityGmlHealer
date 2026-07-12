@@ -12,5 +12,4 @@ public sealed record Surface(
     Dictionary<string, string> Attributes,
     SurfaceError SurfaceErrors,
     SurfaceCorrection SurfaceCorrections,
-    Polygon[] Polygons,
-    int RingCount, int PointCount);
+    Polygon[] Polygons);

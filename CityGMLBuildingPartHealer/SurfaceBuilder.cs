@@ -52,117 +52,113 @@ public static class SurfaceBuilder
     /// gegenüber <see cref="BuildingPartSolid.Points"/> (hängt nichts an), daher unabhängig davon, in
     /// welcher Reihenfolge andere Surfaces bereits repariert wurden.
     /// </summary>
+    /// <param name="surfaceIndex">Index der Surface in <see cref="BuildingPartSolid.Surfaces"/>.</param>
     /// <param name="buildingPartSolid">Target solid; <see cref="BuildingPartSolid.Points"/> enthält bereits
     /// die global dedupizierten, Anchor-relativen Punkte.</param>
     /// <param name="surface">Die zu verarbeitende CityGML-Surface.</param>
     /// <param name="mapping">
     /// Globales Mapping Rohpunkt-Index → deduplizierter Index in <see cref="BuildingPartSolid.Points"/>,
-    /// wie es <see cref="Deduplication.Deduplicate3d"/> liefert.
-    /// </param>
-    /// <param name="pointOffset">
-    /// Startposition dieser Surface im flachen Rohpunkt-Puffer aus Phase 1 von
-    /// <see cref="BuildingPartSolid.TryHeal"/>; zusammen mit <paramref name="mapping"/> ergibt sich
-    /// der globale deduplizierte Index jedes Ring-Punktes.
+    /// wie es <see cref="Deduplication.Deduplicate3dWithMean"/> liefert.
     /// </param>
     internal static bool TryCollectRawSurface(
+        int surfaceIndex,
         BuildingPartSolid buildingPartSolid,
         Surface surface,
         ReadOnlySpan<int> mapping,
-        int pointOffset,
         out RawSurfaceData data)
     {
         data = default;
-        ArgumentNullException.ThrowIfNull(buildingPartSolid);
-        ArgumentNullException.ThrowIfNull(surface);
+    //    ArgumentNullException.ThrowIfNull(buildingPartSolid);
+    //    ArgumentNullException.ThrowIfNull(surface);
 
-        if (surface.SurfaceErrors != SurfaceError.None)
-        {
-            buildingPartSolid.InvalidSurfaces.Add(surface);
-            return false;
-        }
+    //    if (surface.SurfaceErrors != SurfaceError.None)
+    //    {
+    //        buildingPartSolid.InvalidSurfaces.Add(surface);
+    //        return false;
+    //    }
 
-        // globalPoints ist ein Snapshot des Backing-Arrays; es wird nur während der
-        // Ring-Schleife (vor AddRange) gelesen, sodass kein Stale-Span entsteht.
-        var globalPoints = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
+    //    // globalPoints ist ein Snapshot des Backing-Arrays; es wird nur während der
+    //    // Ring-Schleife (vor AddRange) gelesen, sodass kein Stale-Span entsteht.
+    //    var globalPoints = CollectionsMarshal.AsSpan(buildingPartSolid.Points);
 
-        var ringOffsets = new List<int>(surface.RingCount + 1) { 0 };
-        // vertices3d wird direkt mit Anchor-relativen Punkten aus dem globalen Puffer befüllt –
-        // kein gesonderter Anchor-Abzug mehr nötig.
-        var vertices3d = new List<Vector256<double>>(surface.PointCount);
-        // globalIndices: dieselbe Ring-Punktfolge wie vertices3d, aber als globale Dedup-Indizes —
-        // für die eigentliche Reparatur nicht gebraucht, aber Grundlage für das früh gebaute,
-        // additive Rohring-Halbkantenmesh (HalfEdgeMesh.TryBuildFromRawRings).
-        var globalIndices = new List<int>(surface.PointCount);
-        // candidateIndices: globale Dedup-Indizes der Fit-Kandidaten; das BitSet
-        // dedupliziert mehrfach referenzierte Punkte (z. B. gemeinsame Ringecken) automatisch
-        var candidateIndices = new BitSet(buildingPartSolid.Points.Count);
+    //    var ringOffsets = new List<int>(surface.RingCount + 1) { 0 };
+    //    // vertices3d wird direkt mit Anchor-relativen Punkten aus dem globalen Puffer befüllt –
+    //    // kein gesonderter Anchor-Abzug mehr nötig.
+    //    var vertices3d = new List<Vector256<double>>(surface.PointCount);
+    //    // globalIndices: dieselbe Ring-Punktfolge wie vertices3d, aber als globale Dedup-Indizes —
+    //    // für die eigentliche Reparatur nicht gebraucht, aber Grundlage für das früh gebaute,
+    //    // additive Rohring-Halbkantenmesh (HalfEdgeMesh.TryBuildFromRawRings).
+    //    var globalIndices = new List<int>(surface.PointCount);
+    //    // candidateIndices: globale Dedup-Indizes der Fit-Kandidaten; das BitSet
+    //    // dedupliziert mehrfach referenzierte Punkte (z. B. gemeinsame Ringecken) automatisch
+    //    var candidateIndices = new BitSet(buildingPartSolid.Points.Count);
 
-        int validPolygonCount = 0;
+    //    int validPolygonCount = 0;
 
-        // rawIdx zählt die Position im flachen Rohpunkt-Puffer dieser Surface (= Phase 1 von TryHeal).
-        // Er muss für JEDEN Ring (auch fehlerhafte) weitergeschaltet werden, damit das Mapping stimmt.
-        int rawIdx = 0;
+    //    // rawIdx zählt die Position im flachen Rohpunkt-Puffer dieser Surface (= Phase 1 von TryHeal).
+    //    // Er muss für JEDEN Ring (auch fehlerhafte) weitergeschaltet werden, damit das Mapping stimmt.
+    //    int rawIdx = 0;
 
-        foreach (var polygon in surface.Polygons)
-        {
-            bool polygonHasErrors = polygon.PolygonErrors != PolygonError.None;
-            bool isFirstRing = true;
-            bool exteriorInvalid = false;
+    //    foreach (var polygon in surface.Polygons)
+    //    {
+    //        bool polygonHasErrors = polygon.PolygonErrors != PolygonError.None;
+    //        bool isFirstRing = true;
+    //        bool exteriorInvalid = false;
 
-            foreach (var ring in polygon.LinearRings)
-            {
-                int ringPointCount = ring.Points.Length;
-                bool ringInvalid = ring.LinearRingErrors != LinearRingError.None || ringPointCount < 3;
+    //        foreach (var ring in polygon.LinearRings)
+    //        {
+    //            int ringPointCount = ring.Points.Length;
+    //            bool ringInvalid = ring.LinearRingErrors != LinearRingError.None || ringPointCount < 3;
 
-                // Ungültige Ringe, Fehler-Polygone oder nach einem ungültigen Außenring:
-                // rawIdx weiterschalten, aber keine Punkte sammeln.
-                if (polygonHasErrors || exteriorInvalid || ringInvalid)
-                {
-                    rawIdx += ringPointCount;
-                    // Außenring-Fehler nur beim ersten Ring setzen
-                    if (!polygonHasErrors && isFirstRing && ringInvalid)
-                        exteriorInvalid = true;
-                    isFirstRing = false;
-                    continue;
-                }
+    //            // Ungültige Ringe, Fehler-Polygone oder nach einem ungültigen Außenring:
+    //            // rawIdx weiterschalten, aber keine Punkte sammeln.
+    //            if (polygonHasErrors || exteriorInvalid || ringInvalid)
+    //            {
+    //                rawIdx += ringPointCount;
+    //                // Außenring-Fehler nur beim ersten Ring setzen
+    //                if (!polygonHasErrors && isFirstRing && ringInvalid)
+    //                    exteriorInvalid = true;
+    //                isFirstRing = false;
+    //                continue;
+    //            }
 
-                isFirstRing = false;
-                for (int k = 0; k < ringPointCount; k++)
-                {
-                    // Anchor-relativer, deduplizierter Punkt direkt aus dem globalen Puffer
-                    int globalIdx = mapping[pointOffset + rawIdx];
-                    vertices3d.Add(globalPoints[globalIdx]);
-                    globalIndices.Add(globalIdx);
-                    candidateIndices.Set(globalIdx);
-                    rawIdx++;
-                }
-                ringOffsets.Add(vertices3d.Count);
-            }
+    //            isFirstRing = false;
+    //            for (int k = 0; k < ringPointCount; k++)
+    //            {
+    //                // Anchor-relativer, deduplizierter Punkt direkt aus dem globalen Puffer
+    //                int globalIdx = mapping[pointOffset + rawIdx];
+    //                vertices3d.Add(globalPoints[globalIdx]);
+    //                globalIndices.Add(globalIdx);
+    //                candidateIndices.Set(globalIdx);
+    //                rawIdx++;
+    //            }
+    //            ringOffsets.Add(vertices3d.Count);
+    //        }
 
-            if (!polygonHasErrors && !exteriorInvalid)
-                validPolygonCount++;
-        }
+    //        if (!polygonHasErrors && !exteriorInvalid)
+    //            validPolygonCount++;
+    //    }
 
-        SurfaceError surfaceErrors;
-        if (validPolygonCount == 0)
-        {
-            surfaceErrors = SurfaceError.NoValidPolygons;
-            goto Failed;
-        }
+    //    SurfaceError surfaceErrors;
+    //    if (validPolygonCount == 0)
+    //    {
+    //        surfaceErrors = SurfaceError.NoValidPolygons;
+    //        goto Failed;
+    //    }
 
-        var planeKind = GetPlaneKind(surface.SurfaceType);
-        if (!TryCreatePlane(buildingPartSolid.Precision, planeKind,
-                CollectionsMarshal.AsSpan(buildingPartSolid.Points),
-                candidateIndices,
-                out var plane, out surfaceErrors) || plane is null)
-        {
-            goto Failed;
-        }
+    //    var planeKind = GetPlaneKind(surface.SurfaceType);
+    //    if (!TryCreatePlane(buildingPartSolid.Precision, planeKind,
+    //            CollectionsMarshal.AsSpan(buildingPartSolid.Points),
+    //            candidateIndices,
+    //            out var plane, out surfaceErrors) || plane is null)
+    //    {
+    //        goto Failed;
+    //    }
 
-        data = new RawSurfaceData(vertices3d, globalIndices, ringOffsets, plane);
-        return true;
-    Failed:
-        buildingPartSolid.InvalidSurfaces.Add(surface with { SurfaceErrors = surfaceErrors, Polygons = [] });
+    //    data = new RawSurfaceData(vertices3d, globalIndices, ringOffsets, plane);
+    //    return true;
+    //Failed:
+    //    buildingPartSolid.InvalidSurfaces.Add(surface with { SurfaceErrors = surfaceErrors, Polygons = [] });
         return false;
     }
 
