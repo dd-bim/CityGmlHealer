@@ -89,6 +89,9 @@ public static class OverlapResolution
             host.Count = mesh.TriangleCount - host.Start;
 
             anyChanged = true;
+#if DEBUG
+            HealerDiagnostics.OverlapsStamped++;
+#endif
         }
 
         return true;

@@ -108,7 +108,16 @@ public static class Healer
             mesh.WriteObj(debugName, System.IO.Path.GetDirectoryName(Environment.ProcessPath), "mesh");
 #endif
 
-            return Export.SurfaceExport.TryCreateHealedBuildingParts(in precision, buildingPart, mesh, out healedBuildingParts);
+            bool exported = Export.SurfaceExport.TryCreateHealedBuildingParts(in precision, buildingPart, mesh, out healedBuildingParts);
+#if DEBUG
+            if (exported)
+            {
+                HealerDiagnostics.SolidsTotal += healedBuildingParts.Length;
+                if (healedBuildingParts.Length > 1)
+                    HealerDiagnostics.MultiSolidBuildingParts++;
+            }
+#endif
+            return exported;
         }
         catch (Exception ex)
         {

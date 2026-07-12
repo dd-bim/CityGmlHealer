@@ -149,9 +149,21 @@ public static class HoleClosing
         for (int i = 0; i < cycle.Count; i++) localIndices.Add(i);
 
         if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, out _, out _))
-            return TryBuildSurfaceFromRing(in precision, mesh, cycle, points3d, plane);
+        {
+            bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, points3d, plane);
+#if DEBUG
+            if (built) HealerDiagnostics.HolesFilledViaPlane++;
+            else HealerDiagnostics.HoleFillFailed++;
+#endif
+            return built;
+        }
 
-        return TryEarClip(in precision, mesh, cycle);
+        bool earClipped = TryEarClip(in precision, mesh, cycle);
+#if DEBUG
+        if (earClipped) HealerDiagnostics.HolesFilledViaEarClip++;
+        else HealerDiagnostics.HoleFillFailed++;
+#endif
+        return earClipped;
     }
 
     /// <summary>

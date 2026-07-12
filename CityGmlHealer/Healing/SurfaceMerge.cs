@@ -73,6 +73,9 @@ public static class SurfaceMerge
                 continue; // Ebene liess sich nach dem Merge nicht mehr sauber fitten -- Merge verworfen, beide Bloecke bleiben unveraendert getrennt
 
             redirect[secondary.Index] = primary.Index;
+#if DEBUG
+            HealerDiagnostics.SurfaceMerges++;
+#endif
         }
     }
 

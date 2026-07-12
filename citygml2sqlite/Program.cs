@@ -224,6 +224,10 @@ internal class Program
                     Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
                 }
 #if DEBUG
+                if (useGlobalHealer)
+                {
+                    CityGmlHealer.HealerDiagnostics.PrintSummary();
+                }
                 BuildingPartSolid.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.RawMeshDiagnostics.PrintSummary();
