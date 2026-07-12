@@ -56,7 +56,7 @@ public sealed partial class BuildingPartSolid
             }
 
             if (!SurfaceCheck.GetTriangles(SurfaceGmlIds[surfaceIndex], Precision, SurfacePlanes[surfaceIndex],
-                    SurfaceContours[surfaceIndex], points3d, out int[] triangles, out bool degenerateContour))
+                    SurfaceContours[surfaceIndex], SurfaceTopologies[surfaceIndex], points3d, out int[] triangles, out bool degenerateContour))
             {
                 // Kontur im Toleranzmodell flächenlos (typisch: eine schmaler als die
                 // Punkttoleranz geratene Loch-Füllfläche, deren Ränder im Raster zusammenfallen):

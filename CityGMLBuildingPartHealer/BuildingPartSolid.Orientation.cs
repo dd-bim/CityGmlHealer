@@ -107,7 +107,7 @@ public sealed partial class BuildingPartSolid
         // wird (Sicherheitsnetz — dann greift der bisherige Fehlerpfad unverändert).
         int propagationGuard = participants.Count + 4;
         int conflictA, conflictB;
-        HalfEdgeMesh? mesh;
+        Topology2D.Indexed.GlobalTriangleMesh? mesh;
         bool[] flipOf;
         while (true)
         {
@@ -197,27 +197,6 @@ public sealed partial class BuildingPartSolid
             return true;
         }
 
-#if DEBUG
-        // Design Break „Triangulations-Endspiel" T6a: Baseline VOR D3/RingFinder/T3/T4 -- jede Surface
-        // mit Index >= dieser Baseline wird ausschließlich vom T4-Neue-Surface-Block weiter unten in
-        // DIESEM Aufruf angelegt (einzige Stelle in dieser Methode, die SurfaceContours erweitert).
-        // Grundlage für den T6a-Cross-Check, der den Komponenten-basierten Neue-Surface-Ansatz gegen
-        // das tatsächliche, produktive D3+RingFinder+T4-Ergebnis vergleicht.
-        int t6NewSurfaceIndexBaseline = SurfaceContours.Count;
-#endif
-
-#if DEBUG
-        // Design Break „Triangulations-Endspiel" T6c: A/B-Messung, ob D3 (TrySeparatePinchLoops) für
-        // RingFinder nach T5d überhaupt noch notwendig ist -- Klon des Boundary-Zustands VOR D3 bauen,
-        // RingFinder DIREKT (ohne D3) darauf laufen lassen, Ergebnis unten mit dem produktiven (MIT D3)
-        // Ergebnis vergleichen. Rein additiv/lesend (eigener Klon, keine Auswirkung auf `boundary`).
-        var t6cCloneBoundary = new BoundaryGraph();
-        foreach (var (edge, surface) in boundary.Entries)
-            t6cCloneBoundary.Add(edge.Source, edge.Target, surface);
-        bool t6cCloneRingFinderOk = RingFinder.TryExtractSafeRings(t6cCloneBoundary, out _);
-        bool t6cCloneFullyResolved = t6cCloneRingFinderOk && t6cCloneBoundary.Count == 0;
-#endif
-
         // Vertex-Pinches (Grad > 2: mehrere sonst getrennte Randschleifen berühren sich im selben
         // Punkt, z. B. eine Dachgaube, die nur an ihren Eckpunkten die Hauptdachfläche berührt)
         // auflösen, BEVOR RingFinder sie mangels eindeutiger Fortsetzung unangetastet lässt. Rein
@@ -231,9 +210,6 @@ public sealed partial class BuildingPartSolid
 
         // Schließe Ringe
         bool t6cRingFinderOk = RingFinder.TryExtractSafeRings(boundary, out var rings);
-#if DEBUG
-        T6cDiagnostics.Record(t6cCloneFullyResolved, t6cRingFinderOk && boundary.Count == 0);
-#endif
         if (!t6cRingFinderOk)
         {
 #if DEBUG
@@ -321,6 +297,9 @@ public sealed partial class BuildingPartSolid
                 if (allMapped)
                 {
                     SurfaceContours[minSurfaceIndex].ReplaceTopology(newContourPoints, newContourEdges);
+                    // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: GlobalMesh/SurfaceTopologies/
+                    // SurfaceLocalCoords2D nach jeder Kontur-Mutation synchron halten.
+                    RefreshSurfaceGlobalStructures(minSurfaceIndex, pointSpan);
                     usedTriangulation = true;
 #if DEBUG
                     Diagnostics.RingAssignmentViaTriangulation++;
@@ -466,6 +445,13 @@ public sealed partial class BuildingPartSolid
             SurfacePlanes.Add(plane!);
             SurfaceContours.Add(contour);
             SurfaceTopologies.Add(topology);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 2: dauerhafte feste 2D-Koordinaten
+            // auch fuer neu angelegte Roof-Surfaces befuellen (Listen muessen parallel bleiben).
+            SurfaceLocalCoords2D.Add(BuildFixedLocalCoords2D(contour.PointIndices, plane!, pointSpan));
+            DebugEarlyNormal.Add(plane!.Normal);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 3: Dreiecke in den gemeinsamen,
+            // global indizierten Speicher uebernehmen, siehe GlobalTriangleMesh-Doku.
+            SurfaceGlobalMeshStartTriangle.Add(topology is null ? -1 : GlobalMesh.AppendTopology(topology));
         }
 
 #if DEBUG
@@ -476,9 +462,6 @@ public sealed partial class BuildingPartSolid
         }
         else
             Diagnostics.SuccessViaRings++;
-
-        CrossCheckTriangulationEndgame(participants, pointSpan);
-        CrossCheckComponentBasedNewSurfaces(participants, pointSpan, boundarySnapshot, t6NewSurfaceIndexBaseline);
 #endif
         return boundary.Count == 0;
     }
@@ -546,6 +529,8 @@ public sealed partial class BuildingPartSolid
             }
 
             SurfaceContours[surfaceIndex].ReplaceTopology(newContourPoints, newContourEdges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle oben.
+            RefreshSurfaceGlobalStructures(surfaceIndex, pointSpan);
             foreach (var edge in edges)
                 boundary.Remove(edge, out _);
 #if DEBUG
@@ -553,40 +538,6 @@ public sealed partial class BuildingPartSolid
 #endif
         }
     }
-
-#if DEBUG
-    /// <summary>
-    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T1): rekonstruiert je
-    /// teilnehmender Surface mit vorhandenem <see cref="SurfaceTopologies"/>-Eintrag eine
-    /// <see cref="Topology2D.Indexed.Triangulation"/> per <see cref="Topology2D.Indexed.Triangulation.TryRehost"/>
-    /// aus dem gespeicherten Topologie-Schnappschuss und den AKTUELLEN globalen 3D-Punkten, liest
-    /// deren Randkontur erneut aus (<see cref="Topology2D.Indexed.Triangulation.TryGetBoundaryContour"/>)
-    /// und vergleicht sie mit der tatsächlichen, produktiv gepflegten <see cref="SurfaceContours"/>[s]
-    /// (die zwischen Reparatur und hier ggf. durch Sync/D2/D4/D6/D7 mutiert wurde — der Vergleich
-    /// prüft also nicht nur den Rehost-Mechanismus selbst, sondern auch, dass er mit einer seither
-    /// veränderten Kontur noch übereinstimmt). Reiner Rundtrip auf der EIGENEN Ebene der Surface,
-    /// noch OHNE Einfügen fremder Randkanten (das ist Schritt T2) — validiert die Grundlage, bevor
-    /// darauf aufgebaut wird. Rein additiv/lesend, kein Einfluss auf die produktive Heilung.
-    /// </summary>
-    public static class TriangulationEndgameDiagnostics
-    {
-        public static int Compared;
-        public static int Identical;
-        public static int Mismatch;
-        public static int RehostFail;
-        public static int ContourFail;
-        public static int NoTopology;
-
-        public static void PrintSummary()
-        {
-            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T1) ===");
-            Console.WriteLine($"  Kein Topology-Schnappschuss vorhanden: {NoTopology}");
-            Console.WriteLine($"  TryRehost fehlgeschlagen: {RehostFail}");
-            Console.WriteLine($"  TryGetBoundaryContour fehlgeschlagen: {ContourFail}");
-            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
-        }
-    }
-#endif
 
     /// <summary>
     /// Design Break „Triangulations-Endspiel" T5b: ordnet jede ZUSAMMENHÄNGENDE KOMPONENTE der rohen
@@ -710,261 +661,359 @@ public sealed partial class BuildingPartSolid
     }
 
     /// <summary>
-    /// Design Break „Triangulations-Endspiel" T6a: baut aus einer Komponenten-Kantenliste (roh, aus
-    /// <see cref="AssignBoundaryComponentsToNearestSurface"/>s <c>componentEdgeGroups</c>) genau wie
-    /// der bestehende, produktive T4-Block „Offene Ringe werden neues Surface" eine eigenständige neue
-    /// Surface: eigener Ebenen-Fit (<see cref="IPlane.TryCreate"/>) + Triangulation-Patch
-    /// (<see cref="Topology2D.SurfaceCheck.TryCreatePolygonPatch"/>). Randkanten-Richtungskonvention
-    /// (<c>edge.Flipped</c>) identisch zu T4 — dort wird pro Ring-Walk-Schritt <c>(tgt, src)</c> aus
-    /// den ORIGINAL-Randkanten <c>(src, tgt)</c> gebildet, hier äquivalent pro Kante direkt geflippt,
-    /// da eine Komponente (anders als ein <see cref="RingFinder"/>-Ring) keine zyklische Walk-Reihenfolge
-    /// hat/braucht — die resultierende Kanten-/Punktmenge ist dieselbe (identisch zum bereits per DDn
-    /// verifizierten T5c-Baustein, hier für T6a wiederhergestellt). Bei Erfolg werden neue Punkte
-    /// (Snap-Rounding) exakt wie in T4 an <see cref="Points"/>/<see cref="PointSurfaces"/> angehängt
-    /// (leere <see cref="BitSet"/> je neuem Punkt — von <see cref="Surface.RecalculatePoints"/> wegen
-    /// <c>incidentSurfaces.Count == 0</c> übersprungen, daher auch nach Abschluss der produktiven
-    /// Heilung als reiner DEBUG-Cross-Check gefahrlos aufrufbar).
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b (Nutzer-Erweiterung): projiziert einen
+    /// 3D-Punkt in ein lokales 2D-Koordinatensystem, dessen Ursprung UND Rotationsachsen beide
+    /// solid-weit fixiert sind (<paramref name="origin"/> = <see cref="Centroid"/>,
+    /// <paramref name="globalAxis"/> = <see cref="GlobalAxis"/>) statt der heutigen, pro Fläche bei
+    /// jedem Ebenen-Refit potenziell rotierenden <c>GeneralPlane</c>-eigenen Achsen. `axisX` ist die
+    /// Projektion von <paramref name="globalAxis"/> in die Ebene (senkrecht zu <paramref name="normal"/>,
+    /// normiert); Entartungsfall (globale Achse fast parallel zur Flächen-Normale, z. B. eine
+    /// Giebelwand bei First-orientierter globaler Achse) fängt eine feste Ausweichrichtung
+    /// (Welt-Z) ab, die ihrerseits nur entartet, wenn die Fläche selbst horizontal ist -- dann sind
+    /// `normal` und `globalAxis` beide (nahe) vertikal/horizontal-komplementär und der zweite
+    /// Ausweich (Welt-Y) greift.
     /// </summary>
-    private bool TryBuildComponentSurface(List<OrientedEdge> componentEdges, ref ReadOnlySpan<Vector256<double>> pointSpan,
-        out IPlane? plane, out SurfaceContour? contour)
+    private static Vector128<double> ProjectToLocalFixedAxis(
+        Vector256<double> point3d, Vector256<double> origin, Vector256<double> normal, Vector256<double> globalAxis,
+        bool flipAxisY)
     {
-        plane = null;
-        contour = null;
-
-        var contourPoints = new BitSet();
-        foreach (var edge in componentEdges)
+        Vector256<double> axisX = ProjectPerpendicular(globalAxis, normal);
+        if (Vector256.Dot(axisX, axisX) < 1e-12)
         {
-            contourPoints.Add(edge.Source);
-            contourPoints.Add(edge.Target);
+            axisX = ProjectPerpendicular(Vector256.Create(0.0, 0.0, 1.0, 0.0), normal);
+            if (Vector256.Dot(axisX, axisX) < 1e-12)
+                axisX = ProjectPerpendicular(Vector256.Create(0.0, 1.0, 0.0, 0.0), normal);
         }
+        axisX /= Vector256.Create(Math.Sqrt(Vector256.Dot(axisX, axisX)));
+        var axisY = normal.CrossProduct(axisX);
+        if (flipAxisY) axisY = -axisY;
 
-        if (!IPlane.TryCreate(PlaneKind.General, Precision, pointSpan, contourPoints, out var fittedPlane) || fittedPlane is null)
+        var d = point3d - origin;
+        double px = Vector256.Dot(d, axisX);
+        double py = Vector256.Dot(d, axisY);
+        return Vector128.Create(px, py);
+    }
+
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b: kalibriert EINMALIG pro Fläche, ob
+    /// <see cref="ProjectToLocalFixedAxis"/>s Formel-Konvention (<c>axisY = normal × axisX</c>,
+    /// Standard-rechtshändig) dieselbe Händigkeit hat wie <paramref name="plane"/>s EIGENES,
+    /// intern verriegeltes <c>ProjectToLocal</c> -- über zwei synthetische Testvektoren statt über
+    /// direkten Zugriff auf die (privaten) Achsen der Ebene. Notwendig, weil die tatsächliche
+    /// Händigkeit von <c>GeneralPlane</c>/<c>VerticalPlane</c>/<c>HorizontalPlane</c> nach mehreren
+    /// Flip-/Merge-Operationen entlang der Pipeline (T5c/MergeSurfaces/T3/T4/D3 usw.) empirisch nicht
+    /// zuverlässig aus der Formel allein vorhergesagt werden konnte (root-caused per Shoelace-
+    /// Handrechnung: dieselben 3 Punkte ergaben CCW in einem, CW im anderen Koordinatensystem).
+    /// </summary>
+    private static bool CalibrateAxisYFlip(IPlane plane, Vector256<double> origin, Vector256<double> normal)
+    {
+        Vector256<double> v1 = Vector256.Create(0.0, 0.0, 1.0, 0.0);
+        Vector256<double> v2 = Vector256.Create(0.0, 1.0, 0.0, 0.0);
+        var cross3d = v1.CrossProduct(v2);
+        if (Vector256.Dot(cross3d, cross3d) < 1e-9)
         {
+            v2 = Vector256.Create(1.0, 0.0, 0.0, 0.0);
+            cross3d = v1.CrossProduct(v2);
+        }
+        double tripleProduct = Vector256.Dot(cross3d, normal);
+
+        var baseDyn = plane.ProjectToLocal(origin);
+        var u1 = plane.ProjectToLocal(origin + v1) - baseDyn;
+        var u2 = plane.ProjectToLocal(origin + v2) - baseDyn;
+        double det2d = (u1.GetElement(0) * u2.GetElement(1)) - (u1.GetElement(1) * u2.GetElement(0));
+
+        bool result = Math.Sign(det2d) != Math.Sign(tripleProduct);
 #if DEBUG
-            T6EndgameDiagnostics.PlaneFitFail++;
+        // TEMPORAER (Test nach dem Ground-Propagation-Fix, wieder entfernen): ist die empirische
+        // Kalibrierung jetzt noch noetig, oder liefert sie durchgehend denselben (dann ueberfluessigen)
+        // Wert? Aufgeschluesselt nach Plane-Typ, um auch Teil-Redundanz zu erkennen.
+        CalibrateAxisYFlipDiagnostics.Record(plane, result);
+
+        // TEMPORAER (Degenerations-Hypothese, wieder entfernen): normierte "Konfidenz" des
+        // Vorzeichentests -- |det2d| / (|u1|*|u2|) ist der Sinus des Winkels zwischen u1/u2 in der
+        // Ebene, nahe 0 sowohl bei fast-paralleler Ausrichtung als auch (dominant hier) wenn normal
+        // nahe an v1 oder v2 liegt (u1 bzw. u2 dann selbst nahe 0 -- v1/v2 fast parallel zu normal,
+        // also fast kein In-Plane-Anteil). Testet, ob "flip=true" mit Entartung korreliert statt mit
+        // einer echten Haendigkeits-Inkonsistenz.
+        double u1Len = Math.Sqrt(Vector128.Dot(u1, u1));
+        double u2Len = Math.Sqrt(Vector128.Dot(u2, u2));
+        double confidence = (u1Len > 1e-12 && u2Len > 1e-12) ? Math.Abs(det2d) / (u1Len * u2Len) : 0.0;
+        CalibrateAxisYFlipDiagnostics.RecordConfidence(plane, result, confidence);
 #endif
-            return false;
-        }
+        return result;
+    }
 
-        var localPoints2d = new List<Vector128<double>>(componentEdges.Count);
-        var globalToLocal = new Dictionary<int, int>(componentEdges.Count);
-        var localEdges = new List<OrientedEdge>(componentEdges.Count);
-        var localMin = Vector128.Create(double.MaxValue);
-        var localMax = Vector128.Create(double.MinValue);
-
-        // Lokale Funktion nimmt pointSpan explizit als Parameter entgegen -- ref-ähnliche Typen dürfen
-        // sonst nicht implizit eingefangen werden (CS9108, gleiche Lektion wie im T4-Block).
-        int LocalIndexOf(int globalIndex, ReadOnlySpan<Vector256<double>> points3d)
-        {
-            if (globalToLocal.TryGetValue(globalIndex, out int li))
-                return li;
-            li = localPoints2d.Count;
-            var p2d = fittedPlane.ProjectToLocal(points3d[globalIndex]);
-            localPoints2d.Add(p2d);
-            globalToLocal[globalIndex] = li;
-            localMin = Vector128.Min(localMin, p2d);
-            localMax = Vector128.Max(localMax, p2d);
-            return li;
-        }
-
-        foreach (var edge in componentEdges)
-        {
-            localEdges.Add(new OrientedEdge(LocalIndexOf(edge.Target, pointSpan), LocalIndexOf(edge.Source, pointSpan)));
-        }
-
-        if (!Topology2D.SurfaceCheck.TryCreatePolygonPatch("T6CrossCheck", Precision, fittedPlane, pointSpan,
-                localMin, localMax, CollectionsMarshal.AsSpan(localPoints2d), CollectionsMarshal.AsSpan(localEdges),
-                out var newPoints3d, out var patchedContour, out _, out _)
-            || patchedContour is null)
-        {
 #if DEBUG
-            T6EndgameDiagnostics.PatchFail++;
-#endif
-            return false;
-        }
+    /// <summary>Temporaere Batch-Diagnose: prueft, ob CalibrateAxisYFlip nach dem Ground-Propagation-Fix noch echte Arbeit leistet.</summary>
+    public static class CalibrateAxisYFlipDiagnostics
+    {
+        public static int GeneralTrue, GeneralFalse;
+        public static int VerticalTrue, VerticalFalse;
+        public static int HorizontalTrue, HorizontalFalse;
 
-        if (newPoints3d.Length > 0)
+        // Konfidenz-Buckets (|det2d|/(|u1|*|u2|), 0=vollstaendig entartet, 1=optimal konditioniert),
+        // getrennt fuer flip=true/false, je Plane-Typ -- testet die Entartungs-Hypothese.
+        public static int GeneralTrueLowConf, GeneralTrueHighConf, GeneralFalseLowConf, GeneralFalseHighConf;
+        public static int VerticalTrueLowConf, VerticalTrueHighConf, VerticalFalseLowConf, VerticalFalseHighConf;
+        private const double LowConfThreshold = 0.1;
+
+        public static void Record(IPlane plane, bool flip)
         {
-            Points.AddRange(newPoints3d);
-            for (int newIdx = 0; newIdx < newPoints3d.Length; newIdx++)
-                PointSurfaces.Add(new BitSet());
-            pointSpan = CollectionsMarshal.AsSpan(Points);
+            switch (plane)
+            {
+                case CityGmlGeometry.Plane.GeneralPlane:
+                    if (flip) GeneralTrue++; else GeneralFalse++;
+                    break;
+                case CityGmlGeometry.Plane.VerticalPlane:
+                    if (flip) VerticalTrue++; else VerticalFalse++;
+                    break;
+                case CityGmlGeometry.Plane.HorizontalPlane:
+                    if (flip) HorizontalTrue++; else HorizontalFalse++;
+                    break;
+            }
         }
 
-        plane = fittedPlane;
-        contour = patchedContour;
+        public static void RecordConfidence(IPlane plane, bool flip, double confidence)
+        {
+            bool lowConf = confidence < LowConfThreshold;
+            if (plane is CityGmlGeometry.Plane.GeneralPlane)
+            {
+                if (flip) { if (lowConf) GeneralTrueLowConf++; else GeneralTrueHighConf++; }
+                else { if (lowConf) GeneralFalseLowConf++; else GeneralFalseHighConf++; }
+            }
+            else if (plane is CityGmlGeometry.Plane.VerticalPlane)
+            {
+                if (flip) { if (lowConf) VerticalTrueLowConf++; else VerticalTrueHighConf++; }
+                else { if (lowConf) VerticalFalseLowConf++; else VerticalFalseHighConf++; }
+            }
+        }
+
+        public static void PrintSummary()
+        {
+            Console.WriteLine("=== CalibrateAxisYFlip Diagnostics (Test: noch noetig nach Ground-Fix?) ===");
+            Console.WriteLine($"  GeneralPlane: flip=true={GeneralTrue}, flip=false={GeneralFalse}");
+            Console.WriteLine($"  VerticalPlane: flip=true={VerticalTrue}, flip=false={VerticalFalse}");
+            Console.WriteLine($"  HorizontalPlane: flip=true={HorizontalTrue}, flip=false={HorizontalFalse}");
+            Console.WriteLine("=== CalibrateAxisYFlip Konfidenz (Entartungs-Hypothese, Schwelle 0.1) ===");
+            Console.WriteLine($"  GeneralPlane flip=true: niedrige Konfidenz={GeneralTrueLowConf}, hohe Konfidenz={GeneralTrueHighConf}");
+            Console.WriteLine($"  GeneralPlane flip=false: niedrige Konfidenz={GeneralFalseLowConf}, hohe Konfidenz={GeneralFalseHighConf}");
+            Console.WriteLine($"  VerticalPlane flip=true: niedrige Konfidenz={VerticalTrueLowConf}, hohe Konfidenz={VerticalTrueHighConf}");
+            Console.WriteLine($"  VerticalPlane flip=false: niedrige Konfidenz={VerticalFalseLowConf}, hohe Konfidenz={VerticalFalseHighConf}");
+        }
+    }
+#endif
+
+    /// <summary>Projiziert <paramref name="v"/> senkrecht auf die Ebene mit Normale <paramref name="normal"/> (KEINE Normierung).</summary>
+    private static Vector256<double> ProjectPerpendicular(Vector256<double> v, Vector256<double> normal)
+    {
+        double dot = Vector256.Dot(v, normal);
+        return v - (normal * Vector256.Create(dot));
+    }
+
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 2: baut die dauerhaft gespeicherten festen
+    /// 2D-Rasterkoordinaten für ALLE aktuellen <paramref name="pointIndices"/> einer Fläche
+    /// (<see cref="SurfaceLocalCoords2D"/>-Doku für den Zweck). Liefert <c>null</c>, wenn die feste
+    /// Skala für diese Fläche überläuft (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) --
+    /// die Fläche bleibt dann von Stufe 2 unberührt, bestehendes Verhalten unverändert (Aufrufer
+    /// speichert <c>null</c> statt einer unvollständigen Tabelle, kein Korrektheitsrisiko).
+    /// </summary>
+    internal Dictionary<int, Vector128<long>>? BuildFixedLocalCoords2D(
+        BitSet pointIndices, IPlane plane, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        if (pointIndices.Count == 0) return null;
+
+        bool flipAxisY = CalibrateAxisYFlip(plane, Centroid, plane.Normal);
+
+        var local2d = new Vector128<double>[pointIndices.Count];
+        var globalIdx = new int[pointIndices.Count];
+        int i = 0;
+        foreach (int gi in pointIndices)
+        {
+            globalIdx[i] = gi;
+            local2d[i] = ProjectToLocalFixedAxis(pointSpan[gi], Centroid, plane.Normal, GlobalAxis, flipAxisY);
+            i++;
+        }
+
+        if (!Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2d, Vector128<double>.Zero,
+                Precision.Decimals, out var scaleToInteger, out _, out _, Precision.PointThreshold))
+            return null;
+
+        var result = new Dictionary<int, Vector128<long>>(pointIndices.Count);
+        for (int j = 0; j < globalIdx.Length; j++)
+            result[globalIdx[j]] = local2d[j].ToIntegerGrid(Vector128<double>.Zero, scaleToInteger);
+        return result;
+    }
+
+    /// <summary>
+    /// Baut aus bereits projizierten lokalen 2D-Punkten (<paramref name="local2d"/>, indiziert über
+    /// <paramref name="globalToLocal"/>) und der TATSÄCHLICHEN Randkantenmenge einer Fläche
+    /// (<paramref name="globalEdges"/>) über den produktiven Dedup+Sort+Constrain-Pfad (identisch zu
+    /// <c>SurfaceCheck.TryFastPath</c>) eine frische Triangulation und liest deren Randkontur aus
+    /// (zurückübersetzt in globale Punktindizes) -- wahlweise mit dynamischer
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineGridScale"/>) oder fester
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) Skala.
+    /// </summary>
+    private bool TryRebuildContourFromScratch(ReadOnlySpan<Vector128<double>> local2d,
+        Dictionary<int, int> globalToLocal, HashSet<OrientedEdge> globalEdges, Vector128<double> origin,
+        bool useFixed, out HashSet<OrientedEdge> edgesGlobal)
+    {
+        return TryRebuildContourFromScratch(local2d, globalToLocal, globalEdges, origin, useFixed,
+            out edgesGlobal, out _, out _);
+    }
+
+    /// <summary>
+    /// Wie die Kurzform oben, liefert zusätzlich die aufgebaute <see cref="Topology2D.Indexed.Triangulation"/>
+    /// selbst und die Lokal→Global-Abbildung (für <see cref="Topology2D.Indexed.Triangulation.ExportTopology"/>,
+    /// siehe Design Break „Solid-weite Dreiecksstruktur" Stufe 5: <c>RefreshSurfaceGlobalStructures</c>
+    /// nutzt exakt denselben, bereits seit Stufe 1 verifizierten Dedup+Sort+Constrain-Pfad). Bewusst NICHT
+    /// DEBUG-only (anders als die Kurzform-Aufrufer aus Stufe 1/1b): Stufe 5 ruft diese Methode PRODUKTIV auf.
+    /// </summary>
+    private bool TryRebuildContourFromScratch(ReadOnlySpan<Vector128<double>> local2d,
+        Dictionary<int, int> globalToLocal, HashSet<OrientedEdge> globalEdges, Vector128<double> origin,
+        bool useFixed, out HashSet<OrientedEdge> edgesGlobal,
+        out Topology2D.Indexed.Triangulation? triangulation, out int[] vertexToGlobal)
+    {
+        edgesGlobal = [];
+        triangulation = null;
+        vertexToGlobal = [];
+
+        Vector128<double> scaleToInteger;
+        double deduplicationTolerance;
+        if (useFixed)
+        {
+            Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale(local2d, origin, Precision.Decimals,
+                out scaleToInteger, out _, out deduplicationTolerance, Precision.PointThreshold);
+        }
+        else
+        {
+            var max = Vector128.Create(double.MinValue);
+            foreach (var p in local2d) max = Vector128.Max(max, p);
+            if (!Topology2D.Indexed.Triangulation.TryDetermineGridScale(origin, max, Precision.PointThreshold,
+                    out scaleToInteger, out _, out deduplicationTolerance))
+                return false;
+        }
+
+        if (!Topology2D.Indexed.Triangulation.DeduplicateAndSortFirstFace(local2d, origin, scaleToInteger,
+                deduplicationTolerance, out var uniqueGridPoints, out var mapping))
+            return false;
+
+        if (!Topology2D.Indexed.Triangulation.TryCreate(uniqueGridPoints, out var t) || t is null)
+            return false;
+
+        foreach (var edge in globalEdges)
+        {
+            if (!globalToLocal.TryGetValue(edge.Source, out int posSrc)
+                || !globalToLocal.TryGetValue(edge.Target, out int posTgt))
+                return false; // Kante referenziert einen Punkt ausserhalb PointIndices -- inkonsistent, abbrechen.
+            if (!t.TryConstrainSegmentSnapped(mapping[posSrc], mapping[posTgt]))
+                return false;
+        }
+
+        if (!t.TryGetBoundaryContour(Precision, Vector128<double>.Zero, Vector128<double>.Zero,
+                requireUniformWinding: false, out _, out var boundaryEdges, out _))
+            return false;
+
+        // Lokal->global zurückuebersetzen: mapping[i] ist der finale Triangulation-Vertex fuer die
+        // i-te Position in local2d -- den Rueckweg braucht ein Array, da mapping nur global->local geht.
+        var localToGlobal = new int[uniqueGridPoints.Length];
+        Array.Fill(localToGlobal, -1);
+        foreach (var (gi, pos) in globalToLocal)
+            localToGlobal[mapping[pos]] = gi;
+
+        foreach (var edge in boundaryEdges)
+        {
+            int gs = localToGlobal[edge.Source];
+            int gt = localToGlobal[edge.Target];
+            if (gs < 0 || gt < 0) return false;
+            edgesGlobal.Add(new OrientedEdge(gs, gt));
+        }
+
+        triangulation = t;
+        vertexToGlobal = localToGlobal;
         return true;
     }
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 5: hält <see cref="SurfaceTopologies"/>/
+    /// <see cref="SurfaceLocalCoords2D"/>/<see cref="GlobalMesh"/> nach einer Kontur-Mutation
+    /// (<see cref="SurfaceContour.ReplaceTopology"/>) synchron -- Aufrufstelle nach JEDER
+    /// ReplaceTopology-Stelle (D2/D4/D6/T3/T5d). Baut die Fläche komplett neu über den bereits
+    /// verifizierten festen Dedup+Sort+Constrain-Pfad (identisch zu <see cref="BuildFixedLocalCoords2D"/>/
+    /// <see cref="CrossCheckFixedGridScale"/>), hängt das Ergebnis als NEUEN Block an
+    /// <see cref="GlobalMesh"/> an — der alte Block bleibt als toter, unreferenzierter Rest im Array
+    /// stehen (unschädlich: <see cref="GlobalMesh"/> wird ausschließlich über
+    /// <see cref="SurfaceGlobalMeshStartTriangle"/> je Fläche adressiert, kein Scan über das
+    /// Gesamtarray). Bei Fehlschlag (Überlauf/Dedup/Constrain) bleiben alle drei Strukturen
+    /// UNVERÄNDERT (alter, ggf. veralteter Schnappschuss) — kein Korrektheitsrisiko, da noch kein
+    /// produktiver Leser existiert (Stufe 4s Cross-Check zeigte bereits, dass genau diese Staleness
+    /// die Stitching-Erfolgsquote begrenzt — dieser Schritt behebt das für zukünftige Leser).
+    /// </summary>
+    private void RefreshSurfaceGlobalStructures(int surfaceIndex, ReadOnlySpan<Vector256<double>> pointSpan)
+    {
+        var contour = SurfaceContours[surfaceIndex];
+        var plane = SurfacePlanes[surfaceIndex];
+        var pointIndices = contour.PointIndices;
+        var edges = contour.Edges;
+
+        if (pointIndices.Count < 3 || edges.Count < 3)
+            return;
+
+        bool flipAxisY = CalibrateAxisYFlip(plane, Centroid, plane.Normal);
+
+        var globalToLocal = new Dictionary<int, int>(pointIndices.Count);
+        var local2d = new List<Vector128<double>>(pointIndices.Count);
+        foreach (int gi in pointIndices)
+        {
+            globalToLocal[gi] = local2d.Count;
+            local2d.Add(ProjectToLocalFixedAxis(pointSpan[gi], Centroid, plane.Normal, GlobalAxis, flipAxisY));
+        }
+
+        if (!TryRebuildContourFromScratch(CollectionsMarshal.AsSpan(local2d), globalToLocal, edges,
+                Vector128<double>.Zero, useFixed: true, out _, out var triangulation, out var vertexToGlobal)
+            || triangulation is null)
+        {
 #if DEBUG
-    /// <summary>
-    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T6a): misst, ob der
-    /// Komponenten-basierte Neue-Surface-Ansatz (<see cref="TryBuildComponentSurface"/>, identischer
-    /// Ebenen-Fit+Patch-Mechanismus wie T4, nur auf per Union-Find gebildeten Komponenten statt
-    /// <see cref="RingFinder"/>-Ringen) den heute produktiven D3+RingFinder+T4-Pfad ersetzen könnte —
-    /// OHNE die vorherige Zuordnungsentscheidung zu bestehenden Flächen (T5d) zu wiederholen: nur
-    /// Komponenten, für die <see cref="AssignBoundaryComponentsToNearestSurface"/> überhaupt KEINEN
-    /// Kandidaten fand (<c>bestSurface == -1</c> — strukturell garantiert dieselbe Menge, die auch
-    /// nach T5d noch in <c>boundary</c> verbleibt), werden betrachtet. Vergleicht zusätzlich
-    /// aggregiert (pro Aufruf von <see cref="FindHolesAndOrientSurfaces"/>) die Anzahl so gebauter
-    /// Surfaces gegen die tatsächlich vom produktiven T4-Block neu angelegten (Surfaces mit Index
-    /// &gt;= der vor D3/RingFinder erfassten Baseline — <see cref="TryBuildComponentSurface"/>s eigene
-    /// <see cref="Points"/>/<see cref="PointSurfaces"/>-Mutationen sind dabei inert, siehe dessen
-    /// Doc-Kommentar). Misst außerdem separat, wie viele Komponenten INTERN einen Pinch-Vertex (Grad
-    /// &gt; 2 innerhalb der Komponente selbst) enthalten und ob der Patch sie OHNE jede D3-artige
-    /// Vorab-Trennung korrekt trägt (direkter Test der T3-Lektion: Winding-Number klassifiziert
-    /// Grad-4-Hubs bereits selbstständig). Rein additiv/lesend bzgl. der produktiven Heilung.
-    /// </summary>
-    /// <summary>
-    /// Cross-Check-Diagnose (Design Break „Triangulations-Endspiel", Schritt T6c): vergleicht, ob
-    /// <see cref="RingFinder.TryExtractSafeRings"/> die nach T5d verbleibende offene Randkantenmenge
-    /// bereits OHNE D3-Vorbehandlung (<see cref="TrySeparatePinchLoops"/>) vollständig auflösen kann
-    /// (Klon-Lauf VOR D3, siehe Aufrufstelle) gegen das tatsächliche produktive Ergebnis MIT D3. Ein
-    /// Aufruf, bei dem der Klon (ohne D3) NICHT vollständig auflöst, aber die Produktion (mit D3) DOCH,
-    /// ist der direkte Beleg, dass D3 noch echte Arbeit leistet. Rein additiv/lesend.
-    /// </summary>
-    public static class T6cDiagnostics
-    {
-        public static int Compared;
-        public static int D3Unnecessary;
-        public static int D3Necessary;
-        public static int NeitherResolved;
-        public static int CloneResolvedButProductionDidNot;
-
-        public static void Record(bool cloneFullyResolved, bool productionFullyResolved)
-        {
-            Compared++;
-            if (cloneFullyResolved && productionFullyResolved) D3Unnecessary++;
-            else if (!cloneFullyResolved && productionFullyResolved) D3Necessary++;
-            else if (!cloneFullyResolved && !productionFullyResolved) NeitherResolved++;
-            else CloneResolvedButProductionDidNot++;
+            Stufe5RefreshDiagnostics.RefreshFailed++;
+#endif
+            return;
         }
+
+        var topology = triangulation.ExportTopology(vertexToGlobal);
+        SurfaceTopologies[surfaceIndex] = topology;
+        SurfaceGlobalMeshStartTriangle[surfaceIndex] = GlobalMesh.AppendTopology(topology);
+
+        var coords = new Dictionary<int, Vector128<long>>(vertexToGlobal.Length);
+        var triPoints = triangulation.Points;
+        for (int i = 0; i < vertexToGlobal.Length; i++)
+        {
+            if (vertexToGlobal[i] >= 0)
+                coords[vertexToGlobal[i]] = triPoints[i];
+        }
+        SurfaceLocalCoords2D[surfaceIndex] = coords;
+        DebugEarlyNormal[surfaceIndex] = plane.Normal;
+
+#if DEBUG
+        Stufe5RefreshDiagnostics.RefreshSucceeded++;
+#endif
+    }
+
+#if DEBUG
+    /// <summary>Batch-Diagnose für <see cref="RefreshSurfaceGlobalStructures"/> (Design Break „Solid-weite Dreiecksstruktur" Stufe 5).</summary>
+    public static class Stufe5RefreshDiagnostics
+    {
+        public static int RefreshSucceeded;
+        public static int RefreshFailed;
 
         public static void PrintSummary()
         {
-            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T6c, D3-Notwendigkeit fuer RingFinder) ===");
-            Console.WriteLine($"  Verglichen={Compared}");
-            Console.WriteLine($"  D3 unnoetig (RingFinder loest auch ohne D3 vollstaendig auf)={D3Unnecessary}");
-            Console.WriteLine($"  D3 noetig (nur MIT D3 vollstaendig aufgeloest)={D3Necessary}");
-            Console.WriteLine($"  Weder mit noch ohne D3 vollstaendig aufgeloest={NeitherResolved}");
-            Console.WriteLine($"  Unerwartet: ohne D3 aufgeloest, MIT D3 nicht (sollte nie auftreten)={CloneResolvedButProductionDidNot}");
+            Console.WriteLine("=== Solid-weite Dreiecksstruktur Stufe 5 (GlobalMesh-Pflege bei Kontur-Mutation) ===");
+            Console.WriteLine($"  Erfolgreich aktualisiert={RefreshSucceeded}, fehlgeschlagen (alter Stand bleibt)={RefreshFailed}");
         }
-    }
-
-    public static class T6EndgameDiagnostics
-    {
-        public static int ComponentsConsidered;
-        public static int PlaneFitFail;
-        public static int PatchFail;
-        public static int BuildSucceeded;
-        public static int ComponentsWithInternalPinch;
-        public static int InternalPinchBuildSucceeded;
-        public static int CallsCompared;
-        public static int CallsCountMatch;
-        public static int CallsCountMismatch;
-
-        public static void PrintSummary()
-        {
-            Console.WriteLine("=== Triangulation-Endspiel Cross-Check (Design Break T6a, Komponente->neue Flaeche ohne D3/RingFinder) ===");
-            Console.WriteLine($"  Betrachtete Komponenten (kein Kandidat fuer bestehende Flaeche)={ComponentsConsidered}");
-            Console.WriteLine($"  Ebenen-Fit fehlgeschlagen={PlaneFitFail}, Patch fehlgeschlagen={PatchFail}, erfolgreich gebaut={BuildSucceeded}");
-            Console.WriteLine($"  Komponenten mit internem Pinch-Vertex={ComponentsWithInternalPinch}, davon ohne D3 erfolgreich gebaut={InternalPinchBuildSucceeded}");
-            Console.WriteLine($"  Aufrufe verglichen={CallsCompared}, Anzahl neuer Flaechen stimmt ueberein={CallsCountMatch}, weicht ab={CallsCountMismatch}");
-        }
-    }
-
-    /// <summary>Siehe <see cref="T6EndgameDiagnostics"/> für den Zweck. Läuft am Ende von <see cref="FindHolesAndOrientSurfaces"/>, wenn <see cref="SurfaceContours"/> bereits final mutiert ist.</summary>
-    private void CrossCheckComponentBasedNewSurfaces(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan,
-        List<OrientedEdge> boundarySnapshot, int newSurfaceIndexBaseline)
-    {
-        if (boundarySnapshot.Count == 0) return;
-
-        AssignBoundaryComponentsToNearestSurface(boundarySnapshot, participants, pointSpan,
-            out var componentEdgeGroups, out var assignedSurfacePerComponent);
-
-        int builtThisCall = 0;
-        for (int i = 0; i < componentEdgeGroups.Count; i++)
-        {
-            if (assignedSurfacePerComponent[i] >= 0)
-                continue; // hat einen Kandidaten -- gehoert strukturell zu T5d, nicht zum Neue-Surface-Fall.
-
-            var componentEdges = componentEdgeGroups[i];
-            T6EndgameDiagnostics.ComponentsConsidered++;
-
-            var degree = new Dictionary<int, int>();
-            foreach (var edge in componentEdges)
-            {
-                degree.TryGetValue(edge.Source, out int ds);
-                degree[edge.Source] = ds + 1;
-                degree.TryGetValue(edge.Target, out int dt);
-                degree[edge.Target] = dt + 1;
-            }
-            bool hasInternalPinch = false;
-            foreach (var d in degree.Values)
-            {
-                if (d > 2) { hasInternalPinch = true; break; }
-            }
-            if (hasInternalPinch)
-                T6EndgameDiagnostics.ComponentsWithInternalPinch++;
-
-            if (!TryBuildComponentSurface(componentEdges, ref pointSpan, out _, out _))
-                continue;
-
-            T6EndgameDiagnostics.BuildSucceeded++;
-            builtThisCall++;
-            if (hasInternalPinch)
-                T6EndgameDiagnostics.InternalPinchBuildSucceeded++;
-        }
-
-        int producedByProduction = SurfaceContours.Count - newSurfaceIndexBaseline;
-        T6EndgameDiagnostics.CallsCompared++;
-        if (builtThisCall == producedByProduction)
-            T6EndgameDiagnostics.CallsCountMatch++;
-        else
-            T6EndgameDiagnostics.CallsCountMismatch++;
     }
 #endif
 
 #if DEBUG
-    private void CrossCheckTriangulationEndgame(BitSet participants, ReadOnlySpan<Vector256<double>> pointSpan)
-    {
-        foreach (int s in participants)
-        {
-            var topo = SurfaceTopologies[s];
-            if (topo is null)
-            {
-                TriangulationEndgameDiagnostics.NoTopology++;
-                continue;
-            }
-
-            if (!Topology2D.Indexed.Triangulation.TryRehost(topo, SurfacePlanes[s], Precision, pointSpan,
-                    out var rehosted, out var min, out var scaleToDouble) || rehosted is null)
-            {
-                TriangulationEndgameDiagnostics.RehostFail++;
-                continue;
-            }
-
-            if (!rehosted.TryGetBoundaryContour(Precision, min, scaleToDouble, requireUniformWinding: false,
-                    out _, out var boundaryEdges, out _))
-            {
-                TriangulationEndgameDiagnostics.ContourFail++;
-                continue;
-            }
-
-            var rehostedEdges = new HashSet<OrientedEdge>(boundaryEdges.Length);
-            foreach (var edge in boundaryEdges)
-            {
-                rehostedEdges.Add(new OrientedEdge(topo.VertexToGlobal[edge.Source], topo.VertexToGlobal[edge.Target]));
-            }
-
-            TriangulationEndgameDiagnostics.Compared++;
-            if (rehostedEdges.SetEquals(SurfaceContours[s].Edges))
-                TriangulationEndgameDiagnostics.Identical++;
-            else
-                TriangulationEndgameDiagnostics.Mismatch++;
-        }
-    }
-
     /// <summary>Temporäre Batch-Diagnose zur Kategorisierung der Fehlschlagsursachen in <see cref="FindHolesAndOrientSurfaces"/>.</summary>
     public static class Diagnostics
     {
@@ -1058,124 +1107,8 @@ public sealed partial class BuildingPartSolid
 
 #if DEBUG
     /// <summary>
-    /// Cross-Check-Diagnose (Design Break „Vollständige Halbkantenumstellung", Schritt N1): führt
-    /// dieselbe Mutation PARALLEL auf einem frisch aus der aktuellen <see cref="SurfaceContour"/>
-    /// gebauten Ein-Surface-<see cref="HalfEdgeMesh"/> aus (über <see cref="BeginCrossCheck"/>, VOR
-    /// der produktiven Mutation) und vergleicht danach (<see cref="EndCrossCheck"/>) das Mesh-Ergebnis
-    /// mit dem tatsächlichen, von D2/D4/D6 produzierten <see cref="SurfaceContour.Edges"/>. Rein
-    /// additiv/lesend, kein Einfluss auf die produktive Heilung.
-    /// </summary>
-    public static class HalfEdgeMeshMutationDiagnostics
-    {
-        public static int BuildFailed;
-        private static readonly Dictionary<string, (int Compared, int Identical, int Mismatch)> _byKind = [];
-
-        public static void Record(string kind, bool matched)
-        {
-            _byKind.TryGetValue(kind, out var entry);
-            entry.Compared++;
-            if (matched) entry.Identical++;
-            else entry.Mismatch++;
-            _byKind[kind] = entry;
-        }
-
-        public static void PrintSummary()
-        {
-            Console.WriteLine("=== HalfEdgeMesh Mutationsprimitive Cross-Check (Design Break N1) ===");
-            Console.WriteLine($"  Mesh-Aufbau gescheitert: {BuildFailed}");
-            foreach (var (kind, (compared, identical, mismatch)) in _byKind)
-                Console.WriteLine($"  {kind}: verglichen={compared}, identisch={identical}, abweichend={mismatch}");
-        }
-    }
-
-    /// <summary>Baut ein Ein-Surface-<see cref="HalfEdgeMesh"/> aus dem AKTUELLEN (Vor-Mutations-)Zustand von <paramref name="surfaceIndex"/> und wendet <paramref name="mutate"/> darauf an.</summary>
-    private HalfEdgeMesh? BeginCrossCheck(int surfaceIndex, Action<HalfEdgeMesh> mutate)
-    {
-        var participants = new BitSet();
-        participants.Add(surfaceIndex);
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
-        {
-            HalfEdgeMeshMutationDiagnostics.BuildFailed++;
-            return null;
-        }
-        mutate(mesh);
-        return mesh;
-    }
-
-    /// <summary>Vergleicht das mutierte Mesh (aus <see cref="BeginCrossCheck"/>) mit dem inzwischen produktiv mutierten <see cref="SurfaceContour.Edges"/> derselben Surface.</summary>
-    private void EndCrossCheck(string kind, HalfEdgeMesh? mesh, int surfaceIndex)
-    {
-        if (mesh is null)
-            return;
-
-        var meshEdges = new HashSet<OrientedEdge>();
-        if (mesh.TryGetSurfaceRings(surfaceIndex, out var globalIndices, out var ringOffsets))
-        {
-            for (int r = 0; r < ringOffsets.Count - 1; r++)
-            {
-                int start = ringOffsets[r];
-                int end = ringOffsets[r + 1];
-                for (int i = start; i < end; i++)
-                    meshEdges.Add(new OrientedEdge(globalIndices[i], globalIndices[i + 1 == end ? start : i + 1]));
-            }
-        }
-        HalfEdgeMeshMutationDiagnostics.Record(kind, meshEdges.SetEquals(SurfaceContours[surfaceIndex].Edges));
-    }
-
-    /// <summary>
-    /// Cross-Check-Diagnose (Design Break „Vollständige Halbkantenumstellung", Schritt N2): vergleicht
-    /// <see cref="HalfEdgeMesh.NonManifoldGroups"/> (bereits beim Mesh-Aufbau ermittelt) mit den
-    /// &gt;2-Owner-Einträgen aus <see cref="BuildEdgeOwnerMap"/> (unabhängig aus
-    /// <c>SurfaceContours[s].Edges</c> ermittelt) — beide MÜSSEN dieselben Vertex-Paare mit
-    /// derselben Owner-Menge liefern, da sie dieselbe zugrunde liegende Datenquelle beschreiben.
-    /// </summary>
-    public static class NonManifoldGroupDiagnostics
-    {
-        public static int Compared, Identical, Mismatch;
-
-        public static void PrintSummary()
-        {
-            Console.WriteLine("=== HalfEdgeMesh.NonManifoldGroups Cross-Check (Design Break N2) ===");
-            Console.WriteLine($"  verglichen={Compared}, identisch={Identical}, abweichend={Mismatch}");
-        }
-    }
-
-    private void CrossCheckNonManifoldGroups(HalfEdgeMesh mesh, BitSet participants)
-    {
-        var edgeOwners = BuildEdgeOwnerMap(participants);
-        var expected = new Dictionary<(int, int), HashSet<int>>();
-        foreach (var (key, owners) in edgeOwners)
-        {
-            if (owners.Count > 2)
-                expected[key] = [.. owners];
-        }
-
-        var actual = new Dictionary<(int, int), HashSet<int>>();
-        foreach (var group in mesh.NonManifoldGroups)
-            actual[(group.VertexA, group.VertexB)] = [.. group.OwnerSurfaces];
-
-        NonManifoldGroupDiagnostics.Compared++;
-        bool identical = expected.Count == actual.Count;
-        if (identical)
-        {
-            foreach (var (key, owners) in expected)
-            {
-                if (!actual.TryGetValue(key, out var actualOwners) || !owners.SetEquals(actualOwners))
-                {
-                    identical = false;
-                    break;
-                }
-            }
-        }
-        if (identical)
-            NonManifoldGroupDiagnostics.Identical++;
-        else
-            NonManifoldGroupDiagnostics.Mismatch++;
-    }
-
-    /// <summary>
     /// Klassifiziert, bei einer Kante mit mehr als zwei Ownern (echter Non-Manifold-Fund, von
-    /// <see cref="HalfEdgeMesh.TryBuild"/> als Non-Manifold-Halbkante erkannt), ob unter den Ownern
+    /// <see cref="GlobalTriangleMesh.TryBuild"/> als Non-Manifold-Halbkante erkannt), ob unter den Ownern
     /// ein koplanares Paar existiert (Diederwinkel-Cosinus ≥ 0.7071, dieselbe Schwelle wie
     /// <see cref="MergeSurfaces"/>) — dann wäre die Kante durch Verschmelzen der beiden Flächen
     /// interior zu machen (Merge-Kandidat) — oder ob alle Owner-Paare echt verschieden orientiert
@@ -1429,6 +1362,7 @@ public sealed partial class BuildingPartSolid
         int guard = participants.Count + 4;
         bool changed;
         bool anyChange = false;
+        var touchedSurfaces = new BitSet();
         do
         {
             changed = false;
@@ -1439,7 +1373,10 @@ public sealed partial class BuildingPartSolid
                 {
                     if (si == sj) continue;
                     if (contourI.AddCollinearPoints(Precision, pointSpan, SurfaceContours[sj].PointIndices))
+                    {
                         changed = true;
+                        touchedSurfaces.Add(si);
+                    }
                 }
             }
             if (changed) anyChange = true;
@@ -1447,6 +1384,13 @@ public sealed partial class BuildingPartSolid
 #if DEBUG
         if (anyChange) Diagnostics.SynchronizeCollinearPointsChanged++;
 #endif
+        // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: AddCollinearPoints mutiert die Kontur
+        // DIREKT (SplitEdge), nicht über ReplaceTopology -- GlobalMesh/SurfaceTopologies/
+        // SurfaceLocalCoords2D müssen daher hier separat aufgefrischt werden. Einmal je betroffener
+        // Fläche NACH dem gesamten Fixpunkt-Durchlauf (nicht pro Einzelpunkt), um redundante
+        // Neutriangulierung zu vermeiden.
+        foreach (int s in touchedSurfaces)
+            RefreshSurfaceGlobalStructures(s, pointSpan);
     }
 
     /// <summary>
@@ -1464,12 +1408,12 @@ public sealed partial class BuildingPartSolid
     /// Korrektheitsrisiko.
     /// <para>
     /// Design Break „Vollständige Halbkantenumstellung" Schritt N4: baut ein eigenes, frühes
-    /// <see cref="HalfEdgeMesh"/> und nutzt <see cref="HalfEdgeMesh.TryRemoveVertex"/> zur Mutation
+    /// <see cref="GlobalTriangleMesh"/> und nutzt <see cref="GlobalTriangleMesh.TryRemoveVertex"/> zur Mutation
     /// (die <see cref="SurfaceContour.SyntheticPointOrigins"/>-Pflege bleibt reine
     /// Kontur-Metadaten-Arbeit und unverändert); am Ende wird die neue Ringtopologie je betroffener
     /// Surface über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben. Die
     /// Kandidatenkanten UND ihre Bearbeitungsreihenfolge kommen bewusst weiterhin aus
-    /// <see cref="BuildEdgeOwnerMap"/> statt aus <see cref="HalfEdgeMesh.NonManifoldGroups"/>:
+    /// <see cref="BuildEdgeOwnerMap"/> statt aus <see cref="GlobalTriangleMesh.NonManifoldGroups"/>:
     /// empirisch (DDn) zeigte sich, dass D2 — anders als D4 (N3) — von der Bearbeitungsreihenfolge
     /// mehrerer Non-Manifold-Gruppen abhängt (eine frühere Auflösung kann via
     /// <see cref="SurfaceContour.SyntheticPointOrigins"/> die Mehrheitsbildung einer späteren
@@ -1482,7 +1426,7 @@ public sealed partial class BuildingPartSolid
     /// </summary>
     private void TryResolveRedundantSyntheticEdges(BitSet participants)
     {
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
 #if DEBUG
             Diagnostics.RedundantSyntheticEdgeMeshBuildFailed++;
@@ -1582,6 +1526,8 @@ public sealed partial class BuildingPartSolid
                 }
             }
             SurfaceContours[s].ReplaceTopology(points, edges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle.
+            RefreshSurfaceGlobalStructures(s, CollectionsMarshal.AsSpan(Points));
         }
     }
 
@@ -1597,15 +1543,15 @@ public sealed partial class BuildingPartSolid
     /// zu). Nach dem Kollaps hat der kanonische Punkt alle beteiligten Flächen als Nachbarn — ein
     /// gewöhnlicher Mehrflächen-Eckpunkt, den <see cref="TryRecalculateVertex"/> bereits korrekt
     /// verarbeitet. Sicherheitsnetz: erst bei ALLEN Ownern prüfen, ob
-    /// <see cref="HalfEdgeMesh.CanRemoveVertex"/> dort strukturell möglich ist (Grad-2-
+    /// <see cref="GlobalTriangleMesh.CanRemoveVertex"/> dort strukturell möglich ist (Grad-2-
     /// Vorbedingung), bevor irgendeine Mutation committet wird — scheitert es für auch nur einen
     /// Owner, bleibt die Kante komplett unangetastet.
     /// <para>
     /// Design Break „Vollständige Halbkantenumstellung" Schritt N3: baut ein eigenes, frühes
-    /// <see cref="HalfEdgeMesh"/> (statt <see cref="BuildEdgeOwnerMap"/> auf
-    /// <c>SurfaceContours[s].Edges</c>), nutzt dessen <see cref="HalfEdgeMesh.NonManifoldGroups"/>
-    /// zur Kandidatensuche und die N1-Mutationsprimitive (<see cref="HalfEdgeMesh.CanRemoveVertex"/>/
-    /// <see cref="HalfEdgeMesh.TryRemoveVertex"/>) zur Mutation; am Ende wird die neue Ringtopologie
+    /// <see cref="GlobalTriangleMesh"/> (statt <see cref="BuildEdgeOwnerMap"/> auf
+    /// <c>SurfaceContours[s].Edges</c>), nutzt dessen <see cref="GlobalTriangleMesh.NonManifoldGroups"/>
+    /// zur Kandidatensuche und die N1-Mutationsprimitive (<see cref="GlobalTriangleMesh.CanRemoveVertex"/>/
+    /// <see cref="GlobalTriangleMesh.TryRemoveVertex"/>) zur Mutation; am Ende wird die neue Ringtopologie
     /// je betroffener Surface über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben.
     /// Scheitert der Mesh-Aufbau (Sicherheitsnetz — an dieser Pipeline-Stelle, vor D6, theoretisch
     /// nicht für jede Kontur garantiert), bleibt diese Methode für den Durchlauf ein No-Op, exakt
@@ -1614,7 +1560,7 @@ public sealed partial class BuildingPartSolid
     /// </summary>
     private void TryCollapseShortPinchEdges(BitSet participants)
     {
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
 #if DEBUG
             Diagnostics.ShortPinchMeshBuildFailed++;
@@ -1697,6 +1643,8 @@ public sealed partial class BuildingPartSolid
                 }
             }
             SurfaceContours[s].ReplaceTopology(points, edges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle.
+            RefreshSurfaceGlobalStructures(s, CollectionsMarshal.AsSpan(Points));
         }
     }
 
@@ -1717,19 +1665,19 @@ public sealed partial class BuildingPartSolid
     /// <see cref="TryBuildAdjacencyAndOrientViaMesh"/>-Fehlerpfad greift wie bisher.
     /// <para>
     /// Design Break „Vollständige Halbkantenumstellung" Schritt N5: baut ein eigenes, frühes
-    /// <see cref="HalfEdgeMesh"/> und mutiert über <see cref="HalfEdgeMesh.TrySplitEdgeAt"/>/
-    /// <see cref="HalfEdgeMesh.TryRenameVertex"/> statt direkt auf
+    /// <see cref="GlobalTriangleMesh"/> und mutiert über <see cref="GlobalTriangleMesh.TrySplitEdgeAt"/>/
+    /// <see cref="GlobalTriangleMesh.TryRenameVertex"/> statt direkt auf
     /// <c>SurfaceContours[s].Edges</c>; am Ende wird die neue Ringtopologie je betroffener Surface
     /// über <see cref="SurfaceContour.ReplaceTopology"/> zurückgeschrieben. Kandidatenerkennung UND
     /// Bearbeitungsreihenfolge bleiben bewusst bei <see cref="BuildEdgeOwnerMap"/> statt
-    /// <see cref="HalfEdgeMesh.NonManifoldGroups"/> — Schritt N4 (D2) zeigte, dass diese Codebasis
+    /// <see cref="GlobalTriangleMesh.NonManifoldGroups"/> — Schritt N4 (D2) zeigte, dass diese Codebasis
     /// order-sensitive Sicherheitsnetze enthalten kann; ohne konkreten Bedarf wird deshalb die
     /// historisch bewährte Reihenfolge beibehalten, nur das Mutations-Backend wechselt.
     /// </para>
     /// </summary>
     private void TryResolveLongPinchEdges(BitSet participants)
     {
-        if (!HalfEdgeMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out var mesh, out _) || mesh is null)
         {
 #if DEBUG
             Diagnostics.LongPinchMeshBuildFailed++;
@@ -1858,6 +1806,8 @@ public sealed partial class BuildingPartSolid
                 }
             }
             SurfaceContours[s].ReplaceTopology(points, edges);
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 5: siehe Kommentar an der T3-Stelle.
+            RefreshSurfaceGlobalStructures(s, CollectionsMarshal.AsSpan(Points));
         }
     }
 
@@ -1897,9 +1847,9 @@ public sealed partial class BuildingPartSolid
 
     /// <summary>
     /// Design Break M4: baut die Halbkantenstruktur aus den (bereits kollinear-synchronisierten und
-    /// D2/D4/D6-bereinigten) Konturen der teilnehmenden Flächen auf (<see cref="HalfEdgeMesh.TryBuild"/>)
+    /// D2/D4/D6-bereinigten) Konturen der teilnehmenden Flächen auf (<see cref="GlobalTriangleMesh.TryBuild"/>)
     /// und legt bei Erfolg deren Orientierung konsistent fest
-    /// (<see cref="HalfEdgeMesh.TryPropagateOrientation"/>) — ersetzt die frühere dictionary-basierte
+    /// (<see cref="GlobalTriangleMesh.TryPropagateOrientation"/>) — ersetzt die frühere dictionary-basierte
     /// <c>TryBuildAdjacency</c>+<c>TryPropagateOrientation</c>-Kombination vollständig (identische
     /// Datenquelle: <c>SurfaceContours[s].Edges</c>). Non-Manifold-Kanten (≥3 Owner, oder der noch
     /// seltenere Fall einer nicht sauber geschlossenen Kontur) führen — wie zuvor — zu einem
@@ -1913,14 +1863,14 @@ public sealed partial class BuildingPartSolid
     private bool TryBuildAdjacencyAndOrientViaMesh(
         BitSet participants, BitSet grounds,
         out int conflictA, out int conflictB, out bool isNonManifold,
-        out HalfEdgeMesh? mesh, out bool[] flipOf)
+        out Topology2D.Indexed.GlobalTriangleMesh? mesh, out bool[] flipOf)
     {
         conflictA = -1;
         conflictB = -1;
         isNonManifold = false;
         flipOf = [];
 
-        if (!HalfEdgeMesh.TryBuild(this, participants, out mesh, out var stats) || mesh is null)
+        if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuild(this, participants, out mesh, out var stats) || mesh is null)
         {
             isNonManifold = true;
             TryFindNonManifoldPair(participants, out conflictA, out conflictB);
@@ -1928,8 +1878,7 @@ public sealed partial class BuildingPartSolid
             return false;
         }
 #if DEBUG
-        HalfEdgeMesh.Diagnostics.Accumulate(stats);
-        CrossCheckNonManifoldGroups(mesh, participants);
+        Topology2D.Indexed.GlobalTriangleMesh.Diagnostics.Accumulate(stats);
 #endif
 
         if (stats.NonManifoldEdges > 0)

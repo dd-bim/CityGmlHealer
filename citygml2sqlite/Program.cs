@@ -225,22 +225,20 @@ internal class Program
                 }
 #if DEBUG
                 BuildingPartSolid.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Core.HalfEdgeMesh.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Core.HalfEdgeMesh.RawMeshDiagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.Diagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.RawMeshDiagnostics.PrintSummary();
                 BuildingPartSolid.RepairDivergenceDiagnostics.PrintSummary();
-                BuildingPartSolid.HalfEdgeMeshMutationDiagnostics.PrintSummary();
-                BuildingPartSolid.NonManifoldGroupDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Diagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.InsertDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.ContourDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.FastPathDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.ExportFastPathDiagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.ExportViaStoredTopologyDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.TopologyExportDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.RehostDiagnostics.PrintSummary();
-                BuildingPartSolid.TriangulationEndgameDiagnostics.PrintSummary();
                 CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.EndgameRingDiagnostics.PrintSummary();
-                BuildingPartSolid.T6EndgameDiagnostics.PrintSummary();
-                BuildingPartSolid.T6cDiagnostics.PrintSummary();
+                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.FixedGridScaleDiagnostics.PrintSummary();
+                BuildingPartSolid.Stufe5RefreshDiagnostics.PrintSummary();
+                BuildingPartSolid.CalibrateAxisYFlipDiagnostics.PrintSummary();
 #endif
             }
             catch (Exception ex)

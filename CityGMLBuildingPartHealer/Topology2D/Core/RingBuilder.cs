@@ -5,9 +5,9 @@ namespace CityGMLBuildingPartHealer.Topology2D.Core;
 /// eine array-basierte Ring-Struktur (Origin-/Next-Halbkanten je Ring, Design Break „SurfaceContour-
 /// Neugestaltung", Schritt S1) — Hub-sicher: ein Vertex kann innerhalb EINER Kontur mehr als eine
 /// ausgehende Kante haben ("Fork"/Pinch, zwei sonst getrennte Randschleifen derselben Fläche
-/// berühren sich in einem Punkt, empirisch 44 Vorkommen in DDn, siehe <see cref="HalfEdgeMesh.TryBuild"/>,
+/// berühren sich in einem Punkt, empirisch 44 Vorkommen in DDn, siehe <see cref="GlobalTriangleMesh.TryBuild"/>,
 /// Design Break M4). Bewusst eine EIGENSTÄNDIGE Kopie der dortigen Hub-Logik (nicht per Referenz
-/// geteilt) — <see cref="HalfEdgeMesh.TryBuild"/> bleibt in diesem Schritt unangetastet, die
+/// geteilt) — <see cref="GlobalTriangleMesh.TryBuild"/> bleibt in diesem Schritt unangetastet, die
 /// Konsolidierung auf eine gemeinsame Implementierung ist ein späterer, eigener Schritt (S3).
 /// </summary>
 internal static class RingBuilder

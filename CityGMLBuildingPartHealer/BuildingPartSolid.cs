@@ -46,6 +46,28 @@ public sealed partial class BuildingPartSolid
 
     internal readonly Vector256<double> Anchor;
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1: einmalig aus der initialen, global
+    /// deduplizierten Punktmenge berechneter echter Schwerpunkt (Mittelwert, kein Bounding-Box-Wert
+    /// wie <see cref="Anchor"/>), relativ zu <see cref="Anchor"/> gespeichert (dieselbe Konvention wie
+    /// <see cref="Points"/>). Wird NIE neu berechnet, auch wenn <see cref="Points"/> später wächst
+    /// (D3/D6/T4/T6a fügen neue Punkte hinzu) — genau diese Stabilität ist der Zweck: ein pro Fläche
+    /// fixer, vom aktuellen Punktset dieser Fläche unabhängiger 2D-Projektions-Ursprung.
+    /// </summary>
+    internal readonly Vector256<double> Centroid;
+
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 1b (Nutzer-Erweiterung): einmalig aus den
+    /// ROHEN Ground/Roof-Ringen bestimmte, normierte 2D-Richtung (Z=0) der längsten Grundriss-Kante
+    /// des Solids -- dient als solid-weit fixe Referenzrichtung für die lokale 2D-Projektionsbasis
+    /// jeder Fläche (statt der heutigen, bei jedem Ebenen-Refit potenziell rotierenden
+    /// <c>GeneralPlane</c>-eigenen Achsen). Bei rechteckigen LOD2-Gebäudegrundrissen fällt diese
+    /// Richtung typischerweise mit einer echten Wandrichtung zusammen. Einmalig aus den
+    /// UNGEHEILTEN Eingangsdaten berechnet, nie neu bestimmt -- Fallback Welt-X-Achse, falls keine
+    /// Ground/Roof-Kante gefunden wird (z. B. Gebäudeteil ohne Boden-/Dachfläche).
+    /// </summary>
+    internal readonly Vector256<double> GlobalAxis;
+
     internal readonly List<Vector256<double>> Points;
     internal readonly List<SurfaceType> SurfaceTypes;
     internal readonly List<string> SurfaceGmlIds;
@@ -66,6 +88,49 @@ public sealed partial class BuildingPartSolid
     internal readonly List<Topology2D.Indexed.TriangulationTopology?> SurfaceTopologies;
     internal readonly BitSet TriangleMeshSurfaces;
 
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 2: dauerhaft gespeicherte, solid-weit fixe
+    /// 2D-Rasterkoordinaten (globaler Vertex-Index → Ganzzahl-Gitterpunkt) je Fläche (parallel zu
+    /// <see cref="SurfaceContours"/>). Ersetzt (perspektivisch) den heutigen transienten Rehost-Zyklus
+    /// (<see cref="Topology2D.Indexed.Triangulation.TryRehost"/>): dank fixer Skala (<see cref="Precision.Decimals"/>)
+    /// + fixem Ursprung (<see cref="Centroid"/>) + fixer Achse (<see cref="GlobalAxis"/>, siehe Stufe 1/1b)
+    /// bleibt ein einmal eingetragener Wert gültig, solange sich weder der zugehörige 3D-Punkt bewegt
+    /// noch die Ebenen-NORMALE dieser Fläche ändert (Flip/Refit/Merge) — beide Fälle sind seltener als
+    /// die heutige, bei JEDEM Punktset-Wachstum nötige Neuskalierung. Wird initial in
+    /// <see cref="SurfaceBuilder.TryRepairSurface"/> für die anfängliche Kontur befüllt
+    /// (<see cref="BuildFixedLocalCoords2D"/>); <c>null</c>, wenn die feste Skala für diese Fläche
+    /// überläuft (siehe <see cref="Topology2D.Indexed.Triangulation.TryDetermineFixedGridScale"/>) —
+    /// dann bleibt die Fläche von Stufe 2 unberührt, kein Korrektheitsrisiko (rein additiv, noch kein
+    /// produktiver Leser).
+    /// </summary>
+    internal readonly List<Dictionary<int, Vector128<long>>?> SurfaceLocalCoords2D;
+
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 3: EINE gemeinsame, global vertex-indizierte
+    /// Dreiecks-Adjazenz für alle Flächen dieses Solids (Ersatz-Kandidat für N separate
+    /// <see cref="Topology2D.Indexed.TriangulationTopology"/>-Schnappschüsse, siehe
+    /// <see cref="Topology2D.Indexed.GlobalTriangleMesh"/>-Doku für den Zweck).
+    /// </summary>
+    internal readonly Topology2D.Indexed.GlobalTriangleMesh GlobalMesh;
+
+    /// <summary>
+    /// Start-Dreiecksindex des Blocks jeder Fläche in <see cref="GlobalMesh"/> (parallel zu
+    /// <see cref="SurfaceTopologies"/>), <c>-1</c> wenn keine Topologie verfügbar ist (identische
+    /// Bedingung wie <see cref="SurfaceTopologies"/>[s] == null). Dreiecksanzahl des Blocks ergibt
+    /// sich aus <see cref="SurfaceTopologies"/>[s]<c>.TriangleCount</c>.
+    /// </summary>
+    internal readonly List<int> SurfaceGlobalMeshStartTriangle;
+
+    /// <summary>
+    /// Ebenen-Normale zum Zeitpunkt der initialen <see cref="SurfaceLocalCoords2D"/>-Befüllung, parallel
+    /// dazu geführt (Design Break „Solid-weite Dreiecksstruktur" Stufe 2). Ausschließlich für den
+    /// DEBUG-Cross-Check <c>CrossCheckFixedLocalCoordsPersistence</c>: erlaubt, eine spätere
+    /// Koordinatenänderung eindeutig auf eine zwischenzeitliche Ebenen-Refit-/Flip-/Merge-Änderung
+    /// zurückzuführen (statt nur zu vermuten) — root-caused: 96,9 % der Änderungen (DDn) korrelieren
+    /// mit einer tatsächlich (wenn auch teils nur minimal) veränderten Normale.
+    /// </summary>
+    internal readonly List<Vector256<double>> DebugEarlyNormal;
+
     internal List<BitSet> PointSurfaces;
 
     public int SurfaceCount => SurfaceGmlIds.Count;
@@ -83,7 +148,7 @@ public sealed partial class BuildingPartSolid
     /// bei der Ausgabe wird er wieder addiert.
     /// </param>
     private BuildingPartSolid(in Precision precision, int cityGmlFileSqlId, int buildingSqlId,
-        BuildingPart buildingPart, Vector256<double> anchor)
+        BuildingPart buildingPart, Vector256<double> anchor, Vector256<double> centroid, Vector256<double> globalAxis)
     {
         Precision = precision;
         CityGmlFileSqlId = cityGmlFileSqlId;
@@ -97,6 +162,8 @@ public sealed partial class BuildingPartSolid
         // Anchor = globales Minimum aus der upfront-Deduplizierung (wird in TryHeal gesetzt).
         // Alle Points werden relativ dazu gespeichert; beim Export wird Anchor addiert.
         Anchor = anchor;
+        Centroid = centroid;
+        GlobalAxis = globalAxis;
 
         // Capacity wird in TryHeal nach Kenntnis der tatsächlichen unique-Point-Anzahl gesetzt.
         Points = [];
@@ -112,6 +179,10 @@ public sealed partial class BuildingPartSolid
         SurfaceContours = new List<SurfaceContour>(surfaceCapacity);
         SurfaceTriangleIndices = new List<int[]>(surfaceCapacity);
         SurfaceTopologies = new List<Topology2D.Indexed.TriangulationTopology?>(surfaceCapacity);
+        SurfaceLocalCoords2D = new List<Dictionary<int, Vector128<long>>?>(surfaceCapacity);
+        DebugEarlyNormal = new List<Vector256<double>>(surfaceCapacity);
+        GlobalMesh = new Topology2D.Indexed.GlobalTriangleMesh();
+        SurfaceGlobalMeshStartTriangle = new List<int>(surfaceCapacity);
         TriangleMeshSurfaces = new BitSet();
 
         PointSurfaces = [];
@@ -205,6 +276,51 @@ public sealed partial class BuildingPartSolid
                 return false;
             }
 
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 1: echter Schwerpunkt der initialen,
+            // deduplizierten Punktmenge, einmalig hier berechnet (analog zu globalMin/Anchor, aber
+            // Mittelwert statt Minimum) -- relativ zu globalMin gespeichert, siehe Centroid-Doku.
+            Vector256<double> centroidSum = Vector256<double>.Zero;
+            foreach (var p in uniquePoints) centroidSum += p;
+            Vector256<double> centroid = uniquePoints.Length > 0
+                ? (centroidSum / Vector256.Create((double)uniquePoints.Length)) - globalMin
+                : Vector256<double>.Zero;
+
+            // Design Break „Solid-weite Dreiecksstruktur" Stufe 1b: längste Grundriss-Kante (Ground/
+            // Roof, Z ignoriert) der ROHEN Eingangsringe als solid-weite Achsenrichtung, siehe
+            // GlobalAxis-Doku. Fallback Welt-X, falls keine Ground/Roof-Kante existiert.
+            Vector256<double> globalAxis = Vector256.Create(1.0, 0.0, 0.0, 0.0);
+            double bestEdgeLenSq = -1;
+            foreach (var surface in surfaces)
+            {
+                if (surface.SurfaceType != SurfaceType.Ground && surface.SurfaceType != SurfaceType.Roof)
+                    continue;
+                foreach (var polygon in surface.Polygons)
+                {
+                    foreach (var ring in polygon.LinearRings)
+                    {
+                        var ringPoints = ring.Points;
+                        for (int i = 0; i < ringPoints.Length; i++)
+                        {
+                            var a = ringPoints[i];
+                            var b = ringPoints[(i + 1) % ringPoints.Length];
+                            double dx = b.GetElement(0) - a.GetElement(0);
+                            double dy = b.GetElement(1) - a.GetElement(1);
+                            double lenSq = (dx * dx) + (dy * dy);
+                            if (lenSq > bestEdgeLenSq)
+                            {
+                                bestEdgeLenSq = lenSq;
+                                globalAxis = Vector256.Create(dx, dy, 0.0, 0.0);
+                            }
+                        }
+                    }
+                }
+            }
+            if (bestEdgeLenSq > 0)
+            {
+                double len = Math.Sqrt(bestEdgeLenSq);
+                globalAxis /= Vector256.Create(len);
+            }
+
             // ----------------------------------------------------------------
             // Phase 3: BuildingPartSolid aufbauen.
             //          Points werden mit allen einzigartigen Punkten relativ zu
@@ -212,7 +328,7 @@ public sealed partial class BuildingPartSolid
             //          direkt auf diese vor-dedupizierten Punkte zu.
             // ----------------------------------------------------------------
             var buildingPartSolid = new BuildingPartSolid(
-                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin);
+                precision, cityGmlFileSqlId, buildingSqlId, buildingPart, globalMin, centroid, globalAxis);
 
             // Kapazität: vorhandene unique-Punkte + geschätzte Anzahl rückprojizierter Surface-Punkte
             buildingPartSolid.Points.Capacity = uniquePoints.Length;
@@ -239,7 +355,7 @@ public sealed partial class BuildingPartSolid
                 }
             }
 
-            if (!HalfEdgeMesh.TryBuildFromRawRings(
+            if (!Topology2D.Indexed.GlobalTriangleMesh.TryBuildFromRawRings(
                     rawSurfaceData, CollectionsMarshal.AsSpan(buildingPartSolid.Points),
                     buildingPartSolid.Precision, out var rawMesh, out var rawMeshStats))
             {
@@ -247,7 +363,7 @@ public sealed partial class BuildingPartSolid
                 goto Failed;
             }
 #if DEBUG
-            HalfEdgeMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
+            Topology2D.Indexed.GlobalTriangleMesh.RawMeshDiagnostics.Accumulate(rawMeshStats);
 #endif
 
             // Konformer Ring-Feed: die Randfolgen jeder Surface kommen ab hier aus dem Mesh

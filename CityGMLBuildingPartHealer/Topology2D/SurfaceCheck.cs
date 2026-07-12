@@ -384,11 +384,27 @@ public static class SurfaceCheck
     /// <see cref="Triangulation.TryGetInteriorTriangles"/>) — der Aufrufer kann die Surface dann
     /// leer exportieren statt die Heilung des gesamten BuildingParts abzubrechen.
     /// </param>
+    /// <summary>
+    /// Design Break „Solid-weite Dreiecksstruktur" Stufe 6 (produktive Nutzung von
+    /// <see cref="GlobalTriangleMesh"/>/<see cref="TriangulationTopology"/>), Stufe 6b (Fallback
+    /// entfernt): nutzt AUSSCHLIESSLICH die bereits vorhandene, laufend synchron gehaltene
+    /// <paramref name="storedTopology"/> (<c>BuildingPartSolid.SurfaceTopologies</c>, durch
+    /// <c>RefreshSurfaceGlobalStructures</c> nach jeder Kontur-Mutation aktuell gehalten) per
+    /// <see cref="Triangulation.TryRehost"/> (nur Neu-Projektion der Ganzzahl-Koordinaten aus den
+    /// AKTUELLEN 3D-Punkten, KEINE erneute Bowyer-Watson-Einfügung/Constraint-Suche). Der frühere,
+    /// komplett unabhängige Dynamisch-Pfad (<see cref="GetTrianglesDynamic"/>, weiterhin im Code
+    /// vorhanden, aber NICHT mehr aufgerufen) ist bewusst nicht mehr Teil dieser Kette — bewusst in
+    /// Kauf genommener Rückschritt für die zuvor per Fallback abgefangenen ~0,4% der Fälle (DDn), bis
+    /// dafür ein eigener, auf der gespeicherten Topologie aufbauender Lösungsweg existiert. Ziel:
+    /// ein sauberer, einspuriger Pfad als Vorbereitung für das spätere Aufräumen des inzwischen toten
+    /// Dynamisch-Codes (siehe <c>plan_iplane_diagnostics_cleanup</c>-Notiz).
+    /// </summary>
     internal static bool GetTriangles(
         string surfaceId,
         in Precision precision,
         IPlane surfacePlane,
         SurfaceContour surfaceContour,
+        TriangulationTopology? storedTopology,
         ReadOnlySpan<Vector256<double>> inputPoints3d,
         out int[] triangles,
         out bool degenerateContour)
@@ -396,147 +412,65 @@ public static class SurfaceCheck
         triangles = [];
         degenerateContour = false;
 
-        if (inputPoints3d.Length < surfaceContour.PointIndices.Count
-            || surfaceContour.PointIndices.Count < 3
-            || surfaceContour.Edges.Count < 3)
+        if (storedTopology is not null
+            && TryGetTrianglesFromStoredTopology(storedTopology, surfacePlane, precision, inputPoints3d,
+                out triangles, out degenerateContour))
         {
-            return false;
+#if DEBUG
+            ExportViaStoredTopologyDiagnostics.Success++;
+#endif
+            return true;
         }
 
-        var min = Vector128.Create(double.MaxValue);
-        var max = Vector128.Create(double.MinValue);
-        var points2d = new Vector128<double>[surfaceContour.PointIndices.Count];
-        var point3dto2dMapping = new int[inputPoints3d.Length];
-        var point2dto3dMapping = new int[points2d.Length];
-        int idx = 0;
-        foreach (int pi in surfaceContour.PointIndices)
-        {
-            var p = surfacePlane.ProjectToLocal(inputPoints3d[pi]);
-            point3dto2dMapping[pi] = idx;
-            point2dto3dMapping[idx] = pi;
-            points2d[idx++] = p;
-            min = Vector128.Min(min, p);
-            max = Vector128.Max(max, p);
-        }
-
-        return Triangulation.TryDetermineGridScale(min, max, precision.PointThreshold,
-                out var scaleToInteger, out _, out double deduplicationTolerance)
-            && TryFastTriangles(min, scaleToInteger, deduplicationTolerance, points2d,
-                surfaceContour, point3dto2dMapping, point2dto3dMapping, out triangles, out degenerateContour);
+#if DEBUG
+        ExportViaStoredTopologyDiagnostics.Failed++;
+#endif
+        return false;
     }
 
-    /// <summary>
-    /// Kern von <see cref="GetTriangles"/> (gleiches Muster wie <see cref="TryFastPath"/>):
-    /// baut die Kontur array-basiert auf (<see cref="Triangulation.TryCreate"/> +
-    /// <see cref="Triangulation.TryConstrainSegmentSnapped"/>) und liest die inneren Dreiecke direkt
-    /// aus (<see cref="Triangulation.TryGetInteriorTriangles"/>). Liefert <c>false</c>, wenn ein
-    /// Aufbau-Schritt scheitert, das Snap-Rounding neue Vertices erzeugt hat (für die existiert
-    /// kein globaler 3D-Punktindex, und <see cref="GetTriangles"/> darf anders als
-    /// <see cref="TryCreatePolygonPatch"/> keine neuen Punkte anlegen) oder die inneren Dreiecke
-    /// nicht genau eine Komponente bilden.
-    /// </summary>
-    private static bool TryFastTriangles(
-        Vector128<double> min,
-        Vector128<double> scaleToInteger,
-        double deduplicationTolerance,
-        ReadOnlySpan<Vector128<double>> points2d,
-        SurfaceContour surfaceContour,
-        ReadOnlySpan<int> point3dto2dMapping,
-        ReadOnlySpan<int> point2dto3dMapping,
+    /// <summary>Siehe <see cref="GetTriangles"/>-Doku. Rein lesend, mutiert <paramref name="storedTopology"/> nicht.</summary>
+    private static bool TryGetTrianglesFromStoredTopology(
+        TriangulationTopology storedTopology,
+        IPlane surfacePlane,
+        in Precision precision,
+        ReadOnlySpan<Vector256<double>> inputPoints3d,
         out int[] triangles,
         out bool degenerateContour)
     {
         triangles = [];
         degenerateContour = false;
 
-        if (!Triangulation.DeduplicateAndSortFirstFace(points2d, min, scaleToInteger, deduplicationTolerance,
-                out var uniqueGridPoints, out var mapping))
+        if (!Triangulation.TryRehost(storedTopology, surfacePlane, precision, inputPoints3d,
+                out var rehosted, out _, out _) || rehosted is null)
         {
-#if DEBUG
-            ExportFastPathDiagnostics.DedupFail++;
-#endif
             return false;
         }
 
-        if (!Triangulation.TryCreate(uniqueGridPoints, out var triangulation) || triangulation is null)
+        if (!rehosted.TryGetInteriorTriangles(out var localTriangles, out degenerateContour))
         {
-#if DEBUG
-            ExportFastPathDiagnostics.CreateFail++;
-#endif
             return false;
         }
 
-        foreach (var edge in surfaceContour.Edges)
+        var vertexToGlobal = storedTopology.VertexToGlobal;
+        triangles = new int[localTriangles.Length];
+        for (int i = 0; i < localTriangles.Length; i++)
         {
-            if (!triangulation.TryConstrainSegmentSnapped(
-                    mapping[point3dto2dMapping[edge.Source]],
-                    mapping[point3dto2dMapping[edge.Target]]))
-            {
-#if DEBUG
-                ExportFastPathDiagnostics.ConstrainFail++;
-#endif
-                return false;
-            }
+            triangles[i] = vertexToGlobal[localTriangles[i]];
         }
-
-        if (triangulation.Points.Length != uniqueGridPoints.Length)
-        {
-#if DEBUG
-            ExportFastPathDiagnostics.NewVertexFail++;
-#endif
-            return false;
-        }
-
-        if (!triangulation.TryGetInteriorTriangles(out triangles, out degenerateContour))
-        {
-#if DEBUG
-            ExportFastPathDiagnostics.InteriorFail++;
-            if (degenerateContour) ExportFastPathDiagnostics.DegenerateContour++;
-#endif
-            return false;
-        }
-
-        // Grid-Vertexindex -> globaler 3D-Punktindex; rückwärts befüllt, damit bei im Raster
-        // zusammengefallenen Eingabepunkten der kleinste Eingabeindex gewinnt (wie im
-        // Partition-Pfad von GetTriangles).
-        var vertexMap = new int[uniqueGridPoints.Length];
-        for (int i = mapping.Length - 1; i >= 0; i--)
-        {
-            vertexMap[mapping[i]] = point2dto3dMapping[i];
-        }
-
-        for (int i = 0; i < triangles.Length; i++)
-        {
-            triangles[i] = vertexMap[triangles[i]];
-        }
-#if DEBUG
-        ExportFastPathDiagnostics.Success++;
-#endif
         return true;
     }
 
 #if DEBUG
-    /// <summary>Temporäre Batch-Diagnose: an welchem Schritt TryFastTriangles scheitert.</summary>
-    public static class ExportFastPathDiagnostics
+    /// <summary>Batch-Diagnose für <see cref="GetTriangles"/> (Design Break „Solid-weite Dreiecksstruktur" Stufe 6b, kein Fallback mehr).</summary>
+    public static class ExportViaStoredTopologyDiagnostics
     {
         public static int Success;
-        public static int DedupFail;
-        public static int CreateFail;
-        public static int ConstrainFail;
-        public static int NewVertexFail;
-        public static int InteriorFail;
-        public static int DegenerateContour;
+        public static int Failed;
 
         public static void PrintSummary()
         {
-            Console.WriteLine("=== SurfaceCheck.TryFastTriangles (GetTriangles) Diagnostics ===");
-            Console.WriteLine($"  Erfolg: {Success}");
-            Console.WriteLine($"  Fehlschlag bei Dedup: {DedupFail}");
-            Console.WriteLine($"  Fehlschlag bei Triangulation.TryCreate: {CreateFail}");
-            Console.WriteLine($"  Fehlschlag bei TryConstrainSegmentSnapped: {ConstrainFail}");
-            Console.WriteLine($"  Fehlschlag wegen neuer Snap-Rounding-Vertices: {NewVertexFail}");
-            Console.WriteLine($"  Fehlschlag bei TryGetInteriorTriangles: {InteriorFail}");
-            Console.WriteLine($"  davon degenerierte Kontur (leer exportiert statt Part-Abbruch): {DegenerateContour}");
+            Console.WriteLine("=== SurfaceCheck.GetTriangles ueber gespeicherte Topologie (Design Break Stufe 6b, kein Fallback) ===");
+            Console.WriteLine($"  Erfolgreich via GlobalMesh/SurfaceTopologies: {Success}, fehlgeschlagen (kein Fallback mehr): {Failed}");
         }
     }
 #endif
