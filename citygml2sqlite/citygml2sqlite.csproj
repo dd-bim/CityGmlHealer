@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CityGMLBuildingPartHealer\CityGMLBuildingPartHealer.csproj" />
+    <ProjectReference Include="..\CityGmlHealer\CityGmlHealer.csproj" />
     <ProjectReference Include="..\CityGmlElements\CityGmlElements.csproj" />
     <ProjectReference Include="..\CityGmlGeometry\CityGmlGeometry.csproj" />
   </ItemGroup>

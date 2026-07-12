@@ -1,0 +1,244 @@
+using CityGmlGeometry;
+
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+
+namespace CityGmlHealer.Mesh;
+
+/// <summary>
+/// Die EINE solid-weite Datenstruktur, die den kompletten Healer trägt -- Dreiecke aller Flächen
+/// leben von Anfang an in denselben Arrays, adressiert über GLOBALE Punktindizes. Es gibt keine
+/// separate, pro-Fläche lokal indizierte Zwischenstruktur, die später übersetzt werden müsste (das
+/// war der Konstruktionsfehler des Vorgängerprojekts, siehe Memory
+/// <c>plan_solid_wide_triangle_structure</c>): Einfügen (<c>SolidMesh.Insert</c>), Stitching
+/// (<c>SolidMesh.Stitch</c>) und Mutation (<c>SolidMesh.Mutate</c>) schreiben alle direkt hierher.
+///
+/// Halbkanten-Adressierung: Halbkantenindex = Dreieck*3+Ecke, aber -- anders als beim alten
+/// C#-Referenzcode, dafür identisch zum Nutzer-Originalentwurf -- „Ecke i" meint hier die Kante
+/// GEGENÜBER Ecke i (verbindet die beiden ANDEREN Ecken), nicht die von Ecke i ausgehende Kante.
+/// D. h. für Ecke i gilt <c>Origin = Ecke (i+1)%3</c>, <c>Dest = Ecke (i+2)%3</c> (siehe
+/// <see cref="OriginVertex"/>/<see cref="DestVertex"/>). <see cref="TriOpp"/> ist weiterhin rein
+/// array-positionsbasiert (kein zweites Lookup nötig).
+///
+/// Ghost-Dreiecke markieren jeden Bereich, der NICHT zur eigentlichen Fläche gehört -- sowohl der
+/// unbeschränkte Außenbereich als auch Polygonlöcher (bewusst keine Unterscheidung), beide über
+/// denselben <see cref="GhostVertex"/>-Sentinel wie in der bewährten Vorgänger-Triangulation. Das
+/// funktioniert für mehrere getrennte Ringe (Außenring + je ein Lochring), OBWOHL alle denselben
+/// Vertexwert teilen: <c>Twin</c>/<c>Next</c> sind reine Halbkanten-Index-Navigation, unabhängig vom
+/// Vertexwert; fixierte (echte) Kanten liegen per Definition immer zwischen zwei ECHTEN Vertices, der
+/// Ghost-Vertex taucht nur in den nie fixierten "Speichen" jedes Fächers auf. Es gibt daher keine
+/// "Vertex -> sein EINER Fächer"-Abfrage, die zwischen den Ringen kollidieren könnte -- jeder Ring
+/// bleibt trotzdem einzeln ablaufbar, weil <see cref="SurfaceBlock.BoundaryRingStarts"/> pro Ring
+/// einen eigenen Start-Halbkantenindex speichert.
+///
+/// STRIKTE Invariante im gesamten Netz: der Ghost-Vertex sitzt IMMER an Ecke 2 (<see cref="GhostCorner"/>),
+/// bei jedem Dreieck, unabhängig davon, ob es aus der initialen Fächer-Konstruktion
+/// (<see cref="AllocateGhostTriangle"/>) oder aus einer späteren Kavitäts-Füllung
+/// (<c>SolidMesh.InsertPoint</c>) stammt -- Letztere rotiert das entstehende Fächer-Dreieck bei Bedarf
+/// zyklisch, damit die Invariante nie verletzt wird (eine geerbte Randkante kann selbst schon eine
+/// "Speiche" eines Ghost-Dreiecks gewesen sein, Ursprung ODER Ziel = Ghost -- die Rotation verschiebt
+/// diesen Wert konsequent auf Ecke 2). <see cref="IsGhostTriangle"/> prüft deshalb NUR diese eine Ecke.
+/// </summary>
+public sealed partial class SolidMesh
+{
+    public const int GhostVertex = -1;
+    public const int NoSurface = -1;
+
+    /// <summary>Ecke, an der JEDES Ghost-Dreieck seinen <see cref="GhostVertex"/> trägt -- strikte Invariante, siehe Typ-Doku.</summary>
+    public const int GhostCorner = 2;
+
+    /// <summary>3D-Punkte, global indiziert. Bleiben zwischen Ingest-Phase und Koordinatenkorrektur (Ende) unverändert -- siehe Pipeline-Doku in <see cref="Healer"/>.
+    /// ACHTUNG: relativ zu <see cref="Anchor"/>, NICHT absolut -- siehe dessen Doku.</summary>
+    public readonly List<Vector256<double>> Points = [];
+
+    /// <summary>
+    /// Bounding-Box-Mitte des BuildingParts (roh, vor Dedup), von <see cref="CityGmlHealer.Healing.Dedup"/>
+    /// EINMALIG gesetzt, bevor der erste Punkt in <see cref="Points"/> abgelegt wird -- jeder Punkt in
+    /// <see cref="Points"/> ist bereits <c>roh - Anchor</c>. Grund: reale CityGML-Koordinaten liegen im
+    /// UTM-Bereich (~4e6/5.6e6), Ebenen-Fitting (<see cref="CityGmlGeometry.Plane2.PlaneFit"/>) bildet
+    /// dabei Summen von Quadraten -- ohne Anker loeschen sich bei der Kovarianzberechnung fast gleich
+    /// grosse ~1e13-Zahlen gegeneinander aus (katastrophische Ausloeschung), was bei exakt planaren,
+    /// unverrauschten Waenden zu einer Schein-Restabweichung von mehreren Zentimetern fuehrte und
+    /// PlaneFit grundlos scheitern liess. <see cref="CityGmlHealer.Export.SurfaceExport"/> MUSS den
+    /// Anchor beim Zurueckschreiben der finalen 3D-Punkte wieder addieren.
+    /// </summary>
+    public Vector256<double> Anchor;
+
+    private readonly List<int> _triVerts = [];   // 3 Eintraege je Dreieck, globale Punktindizes ODER GhostVertex
+    private readonly List<int> _triOpp = [];      // 3 Eintraege je Dreieck, Halbkantenindex des Twins
+    private readonly List<int> _triSurface = [];   // 1 Eintrag je Dreieck: Eigentuemer-Flaechenindex (NoSurface = noch keiner)
+
+    private readonly BitSet _fixedEdges = new();       // Halbkantenindex: echte Polygonkante (Aussen-, Loch- oder bereits gestitchte Naht)
+    private readonly BitSet _deletedTriangles = new();  // Dreiecksindex: wiederverwendbarer Slot
+
+    public readonly List<SurfaceBlock> Blocks = [];
+
+    public int TriangleCount => _triVerts.Count / 3;
+
+    public IReadOnlyList<int> TriVerts => _triVerts;
+    public IReadOnlyList<int> TriOpp => _triOpp;
+    public IReadOnlyList<int> TriSurface => _triSurface;
+    public BitSet FixedEdges => _fixedEdges;
+    public BitSet DeletedTriangles => _deletedTriangles;
+
+    // -----------------------------------------------------------------
+    // Halbkanten-Grundnavigation (Dreieck*3+Ecke-Schema, wie die bewaehrte Vorgaenger-Triangulation)
+    // -----------------------------------------------------------------
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int TriangleOf(int halfEdge) => halfEdge / 3;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CornerOf(int halfEdge) => halfEdge % 3;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int NextInTriangle(int halfEdge) => (halfEdge % 3) == 2 ? halfEdge - 2 : halfEdge + 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int PrevInTriangle(int halfEdge) => (halfEdge % 3) == 0 ? halfEdge + 2 : halfEdge - 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Twin(int halfEdge) => _triOpp[halfEdge];
+
+    /// <summary>Ursprung der Kante GEGENÜBER dieser Ecke -- Ecke (i+1)%3, siehe Typ-Doku.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int OriginVertex(int halfEdge) => _triVerts[NextInTriangle(halfEdge)];
+
+    /// <summary>Ziel der Kante GEGENÜBER dieser Ecke -- Ecke (i+2)%3, siehe Typ-Doku.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int DestVertex(int halfEdge) => _triVerts[PrevInTriangle(halfEdge)];
+
+    /// <summary>Ein Dreieck ist Ghost, wenn seine Ghost-Ecke (<see cref="GhostCorner"/>) <see cref="GhostVertex"/> ist -- strikte Invariante, siehe Typ-Doku.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsGhostTriangle(int triangle) => _triVerts[(triangle * 3) + GhostCorner] == GhostVertex;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsFixed(int halfEdge) => _fixedEdges.Contains(halfEdge);
+
+    /// <summary>Läuft von einer Randkante aus entlang des Ghost-Bereichs zur nächsten Randkante desselben Rings (Standard-Boundary-Walk über Twin/Next).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int NextBoundaryHalfEdge(int boundaryHalfEdge)
+    {
+        int twin = Twin(boundaryHalfEdge);
+        return NextInTriangle(twin);
+    }
+
+    // -----------------------------------------------------------------
+    // Rohes Dreiecks-Slot-Management -- wird von SolidMesh.Insert genutzt, hier nur die
+    // Buchhaltung (Anlegen/Wiederverwenden von Slots), keine geometrische Logik.
+    // -----------------------------------------------------------------
+
+    /// <summary>
+    /// Legt ein neues Dreieck an (oder recycelt einen gelöschten Slot, MESH-WEIT, nicht auf die
+    /// aktuelle Sitzung beschränkt -- siehe <see cref="SurfaceBlock.Start"/>-Doku) und liefert dessen
+    /// Basis-Halbkantenindex. Ghost-Status ergibt sich allein daraus, ob va/vb/vc negativ sind (siehe
+    /// Typ-Doku). Pflegt <see cref="SurfaceBlock.TriangleIndices"/> der Eigentümerfläche mit, damit
+    /// diese unabhängig vom (potenziell nicht mehr exklusiven) [Start,Count)-Bereich verlässlich bleibt.
+    /// </summary>
+    internal int AllocateTriangle(int va, int vb, int vc, int oppA, int oppB, int oppC, int surface)
+    {
+        int slot;
+        if (_deletedTriangles.TryGetAndRemoveFirst(out int reused))
+        {
+            slot = reused;
+            int baseIdx = slot * 3;
+            _triVerts[baseIdx] = va; _triVerts[baseIdx + 1] = vb; _triVerts[baseIdx + 2] = vc;
+            _triOpp[baseIdx] = oppA; _triOpp[baseIdx + 1] = oppB; _triOpp[baseIdx + 2] = oppC;
+            _triSurface[slot] = surface;
+        }
+        else
+        {
+            slot = TriangleCount;
+            _triVerts.Add(va); _triVerts.Add(vb); _triVerts.Add(vc);
+            _triOpp.Add(oppA); _triOpp.Add(oppB); _triOpp.Add(oppC);
+            _triSurface.Add(surface);
+        }
+
+        if (surface != NoSurface && surface < Blocks.Count)
+            Blocks[surface].TriangleIndices.Add(slot);
+
+        return slot * 3;
+    }
+
+    /// <summary>Legt ein Ghost-Dreieck an -- reiner Komfort-Wrapper, der den Ghost-Vertex an Ecke 2 erzwingt (siehe Typ-Doku).</summary>
+    internal int AllocateGhostTriangle(int cornerA, int cornerB, int oppA, int oppB, int oppC, int surface)
+        => AllocateTriangle(cornerA, cornerB, GhostVertex, oppA, oppB, oppC, surface);
+
+    /// <summary>Löscht einen Dreiecks-Slot und entfernt ihn aus der <see cref="SurfaceBlock.TriangleIndices"/>-Liste seiner (bisherigen) Eigentümerfläche.</summary>
+    internal void DeleteTriangle(int triangle)
+    {
+        int owner = _triSurface[triangle];
+        if (owner != NoSurface && owner < Blocks.Count)
+            Blocks[owner].TriangleIndices.Remove(triangle);
+
+        _deletedTriangles.Set(triangle);
+        _triSurface[triangle] = NoSurface;
+    }
+
+    /// <summary>
+    /// Hängt ein bestehendes Dreieck von seinem bisherigen Eigentümer-Block auf einen anderen um --
+    /// keine Topologie-Änderung, nur Buchhaltung (<c>_triSurface</c> + beide
+    /// <see cref="SurfaceBlock.TriangleIndices"/>-Listen). Für <see cref="Healing.SurfaceMerge"/>:
+    /// verschmilzt zwei koplanare Nachbarblöcke, indem alle Dreiecke des einen dem anderen
+    /// zugeschlagen werden.
+    /// </summary>
+    internal void ReassignTriangleSurface(int triangle, int newSurface)
+    {
+        int owner = _triSurface[triangle];
+        if (owner == newSurface)
+            return;
+        if (owner != NoSurface && owner < Blocks.Count)
+            Blocks[owner].TriangleIndices.Remove(triangle);
+        _triSurface[triangle] = newSurface;
+        if (newSurface != NoSurface)
+            Blocks[newSurface].TriangleIndices.Add(triangle);
+    }
+
+    internal void SetOpp(int halfEdge, int opp) => _triOpp[halfEdge] = opp;
+
+    internal void SetFixed(int halfEdge, bool value)
+    {
+        if (value) _fixedEdges.Set(halfEdge); else _fixedEdges.Unset(halfEdge);
+    }
+
+    /// <summary>
+    /// Kehrt die Windung ALLER Dreiecke von <paramref name="block"/> um (Nutzer-Vorgabe: ein Dreieck
+    /// ist IMMER CCW -- ein Ebenen-Flip allein, ohne die Dreiecke mitzudrehen, würde diese Invariante
+    /// verletzen, da <c>AxisY</c> beim Ebenen-Flip das Vorzeichen wechselt/spiegelt). Vertauscht dazu
+    /// durchgehend Ecke 0↔1 (nie 1↔2) -- jede Transposition kehrt die Windung um, aber nur diese
+    /// Wahl lässt <see cref="GhostCorner"/> (Ecke 2) unangetastet, die strikte Ghost-Invariante bleibt
+    /// also erhalten. Twin-Referenzen werden mit derselben Permutation umgerechnet (Ziel bleibt
+    /// dieselbe physische Kante, jetzt nur an der jeweils anderen Ecke desselben Dreiecks). Nur
+    /// innerhalb des Blocks -- vor jeder Cross-Block-Verknüpfung unkritisch (Nutzer-Anmerkung).
+    /// </summary>
+    internal void FlipBlockWinding(SurfaceBlock block)
+    {
+        // TriangleIndices statt [Start,Count)-Bereich -- siehe SurfaceBlock.Start-Doku, warum ein
+        // reiner Zahlenbereich nach mesh-weitem Slot-Recycling nicht mehr verlässlich ist.
+        foreach (int t in block.TriangleIndices)
+        {
+            int baseE = t * 3;
+            int v0 = _triVerts[baseE], v1 = _triVerts[baseE + 1], v2 = _triVerts[baseE + 2];
+            int o0 = _triOpp[baseE], o1 = _triOpp[baseE + 1], o2 = _triOpp[baseE + 2];
+            bool f0 = IsFixed(baseE), f1 = IsFixed(baseE + 1), f2 = IsFixed(baseE + 2);
+
+            _triVerts[baseE] = v1; _triVerts[baseE + 1] = v0; _triVerts[baseE + 2] = v2;
+
+            _triOpp[baseE] = RemapAfterFlip(o1);
+            _triOpp[baseE + 1] = RemapAfterFlip(o0);
+            _triOpp[baseE + 2] = RemapAfterFlip(o2);
+
+            SetFixed(baseE, f1);
+            SetFixed(baseE + 1, f0);
+            SetFixed(baseE + 2, f2);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int RemapAfterFlip(int halfEdge)
+    {
+        int corner = CornerOf(halfEdge);
+        int remappedCorner = corner == 2 ? 2 : 1 - corner;
+        return TriangleOf(halfEdge) * 3 + remappedCorner;
+    }
+}

@@ -1,4 +1,5 @@
 ﻿using CityGmlElements;
+using CityGmlElements.Elements;
 using CityGmlGeometry;
 using CityGMLBuildingPartHealer;
 
@@ -25,7 +26,7 @@ internal class Program
     {
         try
         {
-            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var pinchEdgeThreshold, out var buildingFunctions))
+            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var pinchEdgeThreshold, out var buildingFunctions, out var useGlobalHealer))
             {
                 PrintUsage();
                 return;
@@ -65,6 +66,7 @@ internal class Program
             }
 
             Console.WriteLine($"Database created at: {dbPath}");
+            Console.WriteLine($"Healer engine: {(useGlobalHealer ? "global (CityGmlHealer, neu)" : "legacy (CityGMLBuildingPartHealer)")}");
 
             try
             {
@@ -139,28 +141,50 @@ internal class Program
                                         continue;
                                     }
 
-                                    if (!BuildingPartSolid.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out var healedPart))
+                                    // Der neue Healer kann ein BuildingPart in mehrere, sich hoechstens
+                                    // an einzelnen Kanten beruehrende Solids aufteilen (z. B. Haupthaus
+                                    // + Anbau) -- daher liefert er ein Array. Der Alt-Healer liefert
+                                    // weiterhin genau ein BuildingPart, hier zur einheitlichen
+                                    // Weiterverarbeitung in ein 1-elementiges Array gepackt.
+                                    BuildingPart[] healedParts;
+                                    bool healed;
+                                    if (useGlobalHealer)
+                                    {
+                                        healed = CityGmlHealer.Healer.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out healedParts);
+                                    }
+                                    else
+                                    {
+                                        healed = BuildingPartSolid.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out var healedPart);
+                                        healedParts = [healedPart];
+                                    }
+
+                                    if (!healed)
                                     {
 #if DEBUG
                                         Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ Failed");
 #endif
                                         failed++;
-                                        failureMessages.Add($"BuildingPart {partLabel}: healing failed ({healedPart.BuildingPartErrors}).");
+                                        failureMessages.Add($"BuildingPart {partLabel}: healing failed ({healedParts[0].BuildingPartErrors}).");
                                         continue;
                                     }
 
                                     sucess++;
+                                    foreach (var healedPart in healedParts)
+                                    {
 #if DEBUG
-                                    Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✓ Success");
-                                    // Zur Analyse: die reduzierten (geheilten/deduplizierten) Koordinaten
-                                    // jedes erfolgreichen BuildingPart als OBJ neben die exe schreiben.
-                                    healedPart.WriteObj(processDirectory, "healed");
+                                        Console.WriteLine(healedParts.Length > 1
+                                            ? $"    Healing BuildingPart: {partLabel}... ✓ Success (Solid {Array.IndexOf(healedParts, healedPart) + 1}/{healedParts.Length})"
+                                            : $"    Healing BuildingPart: {partLabel}... ✓ Success");
+                                        // Zur Analyse: die reduzierten (geheilten/deduplizierten) Koordinaten
+                                        // jedes erfolgreichen BuildingPart als OBJ neben die exe schreiben.
+                                        healedPart.WriteObj(processDirectory, "healed");
 #endif
 
-                                    if (!WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, healedPart))
-                                    {
-                                        Console.WriteLine($"      Error: Failed to write BuildingPart to database.");
-                                        failureMessages.Add($"BuildingPart {partLabel}: failed to write to database.");
+                                        if (!WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, healedPart))
+                                        {
+                                            Console.WriteLine($"      Error: Failed to write BuildingPart to database.");
+                                            failureMessages.Add($"BuildingPart {partLabel}: failed to write to database.");
+                                        }
                                     }
                                 }
 
@@ -249,7 +273,8 @@ internal class Program
         out double pointThreshold,
         out double planeThreshold,
         out double? pinchEdgeThreshold,
-        out string[] buildingFunctions)
+        out string[] buildingFunctions,
+        out bool useGlobalHealer)
     {
         gmlFolderPath = string.Empty;
         decimals = 3;
@@ -257,6 +282,7 @@ internal class Program
         planeThreshold = 0.001;
         pinchEdgeThreshold = null;
         buildingFunctions = [];
+        useGlobalHealer = false;
 
         if (args.Length < 1)
             return false;
@@ -291,6 +317,11 @@ internal class Program
                 var functionsStr = arg[12..];
                 buildingFunctions = functionsStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             }
+            else if (arg.StartsWith("--healer=", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = arg[9..];
+                useGlobalHealer = value.Equals("global", StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         return !string.IsNullOrEmpty(gmlFolderPath);
@@ -309,6 +340,7 @@ internal class Program
         Console.WriteLine("  --plane-threshold=<n>       Plane threshold (default: 0.001)");
         Console.WriteLine("  --pinch-edge-threshold=<n>  Kanten-Pinch-Kollaps-Schwelle (default: point-threshold * 4)");
         Console.WriteLine("  --functions=<func1,func2>   Optional building function filter (comma-separated). If omitted, all buildings are processed.");
+        Console.WriteLine("  --healer=<legacy|global>    Healer engine to use (default: legacy). 'global' selects the new CityGmlHealer library.");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");
