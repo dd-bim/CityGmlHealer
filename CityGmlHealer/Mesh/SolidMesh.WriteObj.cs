@@ -34,9 +34,9 @@ public sealed partial class SolidMesh
         writer.WriteLine("# CityGmlHealer SolidMesh export");
         writer.WriteLine($"o {name}");
 
-        for (int i = 0; i < Points.Count; i++)
+        for (int i = 0; i < VertexCount; i++)
         {
-            var p = Points[i] + Anchor;
+            var p = GetSearchPoint(i) + Anchor;
             writer.Write("v ");
             writer.Write(p[0].ToString(culture));
             writer.Write(' ');

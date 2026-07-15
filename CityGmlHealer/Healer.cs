@@ -12,8 +12,8 @@ namespace CityGmlHealer;
 /// Dreiecksnetz (<see cref="SolidMesh"/>) für das ganze <see cref="BuildingPart"/>, statt N getrennter
 /// Pro-Flaeche-Strukturen. Pipeline-Reihenfolge (bewaehrt, nur die Traegerstruktur ist neu):
 /// <list type="number">
-/// <item>Dedup + Ebenen-Fitting (<see cref="Dedup"/>) -- 3D-Punkte werden hier das letzte Mal vor
-///   Phase 7 veraendert.</item>
+/// <item>Globale 3D-Deduplizierung + Ebenen-Fitting (<see cref="InitialGeometry"/>). Die Originalkoordinaten
+///   bleiben unveraendert; alle Folgeschritte verwenden virtuelle Vertex-IDs.</item>
 /// <item><see cref="SurfaceIngest"/>: JEDE Flaeche unabhaengig in <see cref="SolidMesh"/> einfuegen
 ///   (inkl. Constrain), jeder Ring bleibt einzeln referenzierbar
 ///   (<see cref="SurfaceBlock.BoundaryRingStarts"/>).</item>
@@ -64,9 +64,9 @@ public static class Healer
 
         try
         {
-            var mesh = new SolidMesh();
+            var mesh = new SolidMesh(buildingPart.Points, buildingPart.Anchor);
 
-            if (!Dedup.TryCollectAndDeduplicate(in precision, buildingPart, mesh, out var perSurfaceRings))
+            if (!InitialGeometry.TryPrepare(in precision, buildingPart, mesh, out var perSurfaceRings))
                 return false;
 
             if (!SurfaceIngest.TryIngestAll(in precision, mesh, buildingPart, perSurfaceRings))
@@ -96,7 +96,8 @@ public static class Healer
 
             CollinearCleanup.RemoveRedundantVertices(in precision, mesh);
 
-            CoordinateRepair.RecalculateMultiPlanePoints(in precision, mesh);
+            if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh))
+                return false;
 
 #if DEBUG
             // Netz-Snapshot VOR dem Export -- nuetzlich, weil Export (Ring-Rekonstruktion) bei einem

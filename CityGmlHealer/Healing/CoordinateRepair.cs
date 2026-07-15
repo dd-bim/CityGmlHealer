@@ -13,9 +13,8 @@ namespace CityGmlHealer.Healing;
 /// Phase 8 (Ende): letzte Stelle, an der 3D-Punkte bewegt werden. Vertices, an denen mehrere Flächen
 /// mit unterschiedlichen Ebenen zusammentreffen, werden per <see cref="Plane.TryIntersectTwo"/>
 /// (genau 2 anliegende Flächen) bzw. <see cref="Plane.TryIntersectThree"/> (genau 3, oder eine daraus
-/// ausgewählte Teilmenge bei ≥4) neu berechnet -- reine Operation auf <see cref="SolidMesh.Points"/>,
-/// da alle beteiligten Flächen dieselbe Punktidentität teilen (kein Re-Mapping zwischen Strukturen
-/// nötig, anders als im Vorgängerprojekt).
+/// ausgewählte Teilmenge bei ≥4) neu berechnet und als finale Realisation der virtuellen Vertex-ID
+/// gespeichert. Die unveränderten Originalpunkte werden dabei niemals überschrieben.
 ///
 /// Übernimmt die bewährte Auswahl-/Toleranzlogik der früheren Implementierung,
 /// adaptiert auf die <see cref="Plane"/>-/<see cref="SolidMesh"/>-API:
@@ -30,8 +29,8 @@ namespace CityGmlHealer.Healing;
 /// dreieckig noch <see cref="SurfaceType.Roof"/> noch <see cref="SurfaceType.None"/> -- Letzteres ist
 /// eine im Alt-Healer nicht existente, hier aber ebenso verzichtbare Kategorie: synthetische
 /// Lochschluss-Flächen aus <see cref="HoleClosing"/>) müssen in der gewählten 3er-Kombination
-/// enthalten sein. Bei mehr als 3 unverzichtbaren Flächen ist der Vertex nicht sauber heilbar -- bleibt
-/// unverändert. Sonst werden alle 3er-Teilmengen der anliegenden Flächen nach einer flächen- und
+/// enthalten sein. Bei mehr als 3 unverzichtbaren Flächen ist der Vertex nicht eindeutig heilbar.
+/// Sonst werden alle 3er-Teilmengen der anliegenden Flächen nach einer flächen- und
 /// winkelgewichteten Qualität (<c>ComputeIntersectionQuality</c>-Analogon) sortiert, die erste
 /// Kombination, die alle unverzichtbaren Flächen abdeckt, gewinnt.</item>
 /// <item>Toleranzstaffelung wie im Original: Abweichung neu-/alt-Punkt &gt; 2×/3× (2-/3-Ebenen-Fall)
@@ -39,13 +38,13 @@ namespace CityGmlHealer.Healing;
 /// fehlerhafte Eingabegeometrie); Abweichung &lt;= <see cref="Precision.DecimalsThresholdSquared"/>
 /// -> Punkt trotz Erfolg NICHT überschreiben (vermeidet Rauschen unterhalb der Rundungsauflösung).</item>
 /// </list>
-/// Anders als im Alt-Healer bricht ein nicht heilbarer Vertex NICHT die gesamte Healing ab (der
-/// Aufrufer <see cref="Healer.TryHeal"/> behandelt diese Phase als reines Best-Effort-Finish) -- ein
-/// unveränderter Punkt an einer seltenen, nicht eindeutig auflösbaren Ecke ist unkritisch.
+/// Ein nicht eindeutig berechenbarer Mehrflächen-Vertex lässt die Heilung fehlschlagen: Andernfalls
+/// würden beim Export wieder mehrere flächenspezifische Originalkoordinaten für dieselbe virtuelle
+/// Identität erscheinen.
 /// </summary>
 public static class CoordinateRepair
 {
-    public static void RecalculateMultiPlanePoints(in Precision precision, SolidMesh mesh)
+    public static bool TryRecalculateMultiPlanePoints(in Precision precision, SolidMesh mesh)
     {
         var incidentBlocks = CollectIncidentBlocks(mesh);
         var areaCache = new Dictionary<int, double>();
@@ -55,8 +54,10 @@ public static class CoordinateRepair
             if (blockIndices.Count < 2)
                 continue;
 
-            TryRecalculateVertex(in precision, mesh, vertex, blockIndices, areaCache);
+            if (!TryRecalculateVertex(in precision, mesh, vertex, blockIndices, areaCache))
+                return false;
         }
+        return true;
     }
 
     /// <summary>
@@ -93,20 +94,19 @@ public static class CoordinateRepair
         return result;
     }
 
-    private static void TryRecalculateVertex(
+    private static bool TryRecalculateVertex(
         in Precision precision, SolidMesh mesh, int vertex, List<int> blockIndices, Dictionary<int, double> areaCache)
     {
         if (blockIndices.Count == 2)
         {
-            TryProjectVertex(in precision, mesh, vertex, mesh.Blocks[blockIndices[0]].Plane, mesh.Blocks[blockIndices[1]].Plane);
-            return;
+            return TryProjectVertex(in precision, mesh, vertex,
+                mesh.Blocks[blockIndices[0]].Plane, mesh.Blocks[blockIndices[1]].Plane);
         }
 
         if (blockIndices.Count == 3)
         {
-            TryProjectVertex(in precision, mesh, vertex,
+            return TryProjectVertex(in precision, mesh, vertex,
                 mesh.Blocks[blockIndices[0]].Plane, mesh.Blocks[blockIndices[1]].Plane, mesh.Blocks[blockIndices[2]].Plane);
-            return;
         }
 
         // >= 4 anliegende Flaechen: kein gemeinsamer Schnittpunkt aller Ebenen moeglich, siehe Typ-Doku.
@@ -127,12 +127,12 @@ public static class CoordinateRepair
         }
 
         if (keep.Count > 3)
-            return; // dieser Vertex ist mit den vorhandenen Flaechen nicht sauber heilbar -- unveraendert lassen.
+            return false;
 
         if (keep.Count == 3)
         {
-            TryProjectVertex(in precision, mesh, vertex, candidates[keep[0]].Plane, candidates[keep[1]].Plane, candidates[keep[2]].Plane);
-            return;
+            return TryProjectVertex(in precision, mesh, vertex,
+                candidates[keep[0]].Plane, candidates[keep[1]].Plane, candidates[keep[2]].Plane);
         }
 
         var combos = new List<(int a, int b, int c, double quality)>();
@@ -167,13 +167,14 @@ public static class CoordinateRepair
                 continue;
 
             if (TryProjectVertex(in precision, mesh, vertex, candidates[a].Plane, candidates[b].Plane, candidates[c].Plane))
-                return;
+                return true;
         }
+        return false;
     }
 
     private static bool TryProjectVertex(in Precision precision, SolidMesh mesh, int vertex, in Plane planeA, in Plane planeB)
     {
-        var current = mesh.Points[vertex];
+        var current = mesh.GetSearchPoint(vertex);
         if (!Plane.TryIntersectTwo(in planeA, in planeB, current, out var adjusted))
         {
 #if DEBUG
@@ -192,9 +193,9 @@ public static class CoordinateRepair
             return false;
         }
 
+        mesh.SetResolvedPoint(vertex, adjusted);
         if (differenceSquared > precision.DecimalsThresholdSquared)
         {
-            mesh.Points[vertex] = adjusted;
 #if DEBUG
             HealerDiagnostics.CoordinateRepairApplied++;
 #endif
@@ -204,7 +205,7 @@ public static class CoordinateRepair
 
     private static bool TryProjectVertex(in Precision precision, SolidMesh mesh, int vertex, in Plane planeA, in Plane planeB, in Plane planeC)
     {
-        var current = mesh.Points[vertex];
+        var current = mesh.GetSearchPoint(vertex);
         if (!Plane.TryIntersectThree(in planeA, in planeB, in planeC, out var adjusted))
         {
 #if DEBUG
@@ -223,9 +224,9 @@ public static class CoordinateRepair
             return false;
         }
 
+        mesh.SetResolvedPoint(vertex, adjusted);
         if (differenceSquared > precision.DecimalsThresholdSquared)
         {
-            mesh.Points[vertex] = adjusted;
 #if DEBUG
             HealerDiagnostics.CoordinateRepairApplied++;
 #endif
@@ -255,9 +256,9 @@ public static class CoordinateRepair
                 continue;
 
             int baseE = t * 3;
-            var a = mesh.Points[mesh.TriVerts[baseE]];
-            var b = mesh.Points[mesh.TriVerts[baseE + 1]];
-            var c = mesh.Points[mesh.TriVerts[baseE + 2]];
+            var a = mesh.GetSurfacePoint(block, mesh.TriVerts[baseE]);
+            var b = mesh.GetSurfacePoint(block, mesh.TriVerts[baseE + 1]);
+            var c = mesh.GetSurfacePoint(block, mesh.TriVerts[baseE + 2]);
             var cross = (b - a).CrossProduct(c - a);
             area += 0.5 * Math.Sqrt(Vector256.Dot(cross, cross));
         }

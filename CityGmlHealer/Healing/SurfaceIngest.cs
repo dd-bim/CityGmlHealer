@@ -63,8 +63,12 @@ public static class SurfaceIngest
 
         // Alle Ring-Punkte (Außenring + Löcher) EINMAL sammeln, 2D projizieren, Bounding-Box bilden.
         var globalIndices = new List<int>();
+        var originalIndices = new List<int>();
         foreach (var ring in data.Rings)
-            globalIndices.AddRange(ring);
+        {
+            globalIndices.AddRange(ring.Vertices);
+            originalIndices.AddRange(ring.OriginalPointIndices);
+        }
 
         if (globalIndices.Count < 3)
             return false;
@@ -74,7 +78,9 @@ public static class SurfaceIngest
         var max = Vector128.Create(double.MinValue);
         for (int i = 0; i < globalIndices.Count; i++)
         {
-            var p2d = plane.ProjectToLocal(mesh.Points[globalIndices[i]]);
+            int original = originalIndices[i];
+            var point = original >= 0 ? mesh.OriginalPoints[original] : mesh.GetSearchPoint(globalIndices[i]);
+            var p2d = plane.ProjectToLocal(point);
             local2d[i] = p2d;
             min = Vector128.Min(min, p2d);
             max = Vector128.Max(max, p2d);
@@ -83,26 +89,32 @@ public static class SurfaceIngest
         if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
             return false;
 
-        // Grid-Kollisionen deduplizieren (zwei global unterschiedliche 3D-Punkte können auf dieselbe
-        // Rasterzelle fallen) -- fuer die noch unconstrained Einfuegung reicht "erster gewinnt".
-        // canonicalOf[i] haelt fest, auf welchen tatsaechlich eingefuegten globalen Vertex der
-        // urspruengliche Ringpunkt an Flachposition i abgebildet wurde (fuer die Ring-Constraints unten).
-        var seenGrid = new Dictionary<(long, long), int>(globalIndices.Count);
+        // Keine zweite Deduplizierung: gleiche globale IDs werden nur einmal trianguliert. Treffen
+        // verschiedene globale IDs auf dieselbe Rasterkoordinate, darf hier nicht heimlich
+        // "erster gewinnt" gelten; das waere eine zweite, auf 2D-Projektion beruhende Identitaet.
+        var gridOwner = new Dictionary<(long, long), int>(globalIndices.Count);
+        var gridOfVertex = new Dictionary<int, Vector128<long>>(globalIndices.Count);
+        var seenGlobal = new BitSet(mesh.VertexCount);
         var uniqueGlobal = new List<int>(globalIndices.Count);
         var uniqueGridPoints = new List<Vector128<long>>(globalIndices.Count);
-        var canonicalOf = new int[globalIndices.Count];
         for (int i = 0; i < globalIndices.Count; i++)
         {
+            int global = globalIndices[i];
+            int original = originalIndices[i];
+            if (original >= 0) block.OriginalPointOfVertex.TryAdd(global, original);
             var g = grid.ToGrid(local2d[i]);
-            var key = (g.GetElement(0), g.GetElement(1));
-            if (seenGrid.TryGetValue(key, out int existing))
+            if (seenGlobal.IsSet(global))
             {
-                canonicalOf[i] = existing;
+                if (gridOfVertex[global] != g) return false;
                 continue;
             }
-            seenGrid[key] = globalIndices[i];
-            canonicalOf[i] = globalIndices[i];
-            uniqueGlobal.Add(globalIndices[i]);
+            var key = (g.GetElement(0), g.GetElement(1));
+            if (gridOwner.TryGetValue(key, out int existing) && existing != global)
+                return false;
+            gridOwner[key] = global;
+            gridOfVertex[global] = g;
+            seenGlobal.Set(global);
+            uniqueGlobal.Add(global);
             uniqueGridPoints.Add(g);
         }
 
@@ -144,16 +156,15 @@ public static class SurfaceIngest
 
         // Ring-Kanten als Constraints einfuegen (Phase 1: sanftes Flippen, Phase 2: Snap-Rounding-
         // Steinerpunkt bei echtem Kantenschnitt -- siehe SolidMesh.Constrain). Ring-Punkte werden dabei
-        // auf ihren jeweils kanonischen (Grid-deduplizierten) globalen Vertex abgebildet.
-        int pointOffset = 0;
+        // Constraints verwenden unveraendert die globalen virtuellen Vertex-IDs.
         foreach (var ring in data.Rings)
         {
-            int ringLength = ring.Length;
+            int ringLength = ring.Vertices.Length;
             int firstFixedHalfEdge = -1;
             for (int i = 0; i < ringLength; i++)
             {
-                int gA = canonicalOf[pointOffset + i];
-                int gB = canonicalOf[pointOffset + ((i + 1) % ringLength)];
+                int gA = ring.Vertices[i];
+                int gB = ring.Vertices[(i + 1) % ringLength];
                 if (gA == gB)
                     continue;
 
@@ -165,8 +176,6 @@ public static class SurfaceIngest
 
             if (firstFixedHalfEdge >= 0)
                 block.BoundaryRingStarts.Add(firstFixedHalfEdge);
-
-            pointOffset += ringLength;
         }
 
         return true;

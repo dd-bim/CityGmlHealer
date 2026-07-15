@@ -74,7 +74,7 @@ public static class SurfaceMerge
                 SurfaceType.Wall => PlaneKind.Vertical,
                 _ => PlaneKind.General,
             };
-            if (!PlaneFit.TryMergePlanes(CollectionsMarshal.AsSpan(mesh.Points), in precision, primary.Plane, secondary.Plane, kind, out var refitted))
+            if (!PlaneFit.TryMergePlanes(mesh.OriginalPoints, in precision, primary.Plane, secondary.Plane, kind, out var refitted))
                 continue;
 
             if (!MergeInto(in precision, mesh, primary, secondary, sharedHalfEdges, refitted))
@@ -172,6 +172,8 @@ public static class SurfaceMerge
         // 2. Sekundaer-Dreiecke dem Primaerblock zuschlagen.
         foreach (int t in secondary.TriangleIndices.ToArray())
             mesh.ReassignTriangleSurface(t, primary.Index);
+        foreach (var (vertex, original) in secondary.OriginalPointOfVertex)
+            primary.OriginalPointOfVertex.TryAdd(vertex, original);
 
         // 3. Randringe des verschmolzenen Blocks neu ermitteln (Zahl/Reihenfolge der Ringe hat sich
         // durch das Entfixieren geaendert -- die alten BoundaryRingStarts beider Bloecke sind ungueltig).
@@ -211,8 +213,8 @@ public static class SurfaceMerge
                 double area = 0;
                 for (int i = 0; i < ring.Length; i++)
                 {
-                    var p1 = block.Plane.ProjectToLocal(mesh.Points[mesh.OriginVertex(ring[i])]);
-                    var p2 = block.Plane.ProjectToLocal(mesh.Points[mesh.OriginVertex(ring[(i + 1) % ring.Length])]);
+                    var p1 = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, mesh.OriginVertex(ring[i])));
+                    var p2 = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, mesh.OriginVertex(ring[(i + 1) % ring.Length])));
                     area += (p1[0] * p2[1]) - (p2[0] * p1[1]);
                 }
                 rings.Add((he, Math.Abs(area) * 0.5));

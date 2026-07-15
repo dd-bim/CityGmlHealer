@@ -51,6 +51,9 @@ public sealed class SurfaceBlock
 
     public required Plane Plane;
 
+    /// <summary>Flächenspezifische Realisation eines virtuellen Vertex in BuildingPart.Points.</summary>
+    public readonly Dictionary<int, int> OriginalPointOfVertex = [];
+
     /// <summary>
     /// Ein Eintrag je Randring dieser Fläche: [0] = Außenring, [1..] = Lochringe. Jeder Wert ist der
     /// Index EINER fixierten Halbkante auf diesem Ring (Dreieck*3+Ecke, erste beim Einfügen des Rings

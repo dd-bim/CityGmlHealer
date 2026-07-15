@@ -524,8 +524,7 @@ public sealed partial class SolidMesh
     {
         var local2d = _sessionGrid.ToDouble(gridPoint);
         var global3d = _sessionPlane.ProjectToGlobal(local2d);
-        int v = Points.Count;
-        Points.Add(global3d);
+        int v = AddGeneratedVertex(global3d);
         RegisterGridPoint(v, gridPoint);
         return v;
     }

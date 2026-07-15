@@ -53,7 +53,7 @@ public static class OverlapResolution
 
             // Host-Randringe (alle bisherigen, ueber die fixierten Kanten der noch intakten
             // Triangulation) einsammeln, bevor der Host geloescht wird.
-            var hostRings = new List<int[]>(host.BoundaryRingStarts.Count + 1);
+            var hostRings = new List<VertexRing>(host.BoundaryRingStarts.Count + 1);
             foreach (int start in host.BoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, host, start, out var ringHe))
@@ -64,12 +64,12 @@ public static class OverlapResolution
                 var ring = new int[ringHe.Length];
                 for (int i = 0; i < ringHe.Length; i++)
                     ring[i] = mesh.OriginVertex(ringHe[i]);
-                hostRings.Add(ring);
+                hostRings.Add(CreateRing(mesh, host, ring));
             }
             if (hostRings is null)
                 continue;
 
-            hostRings.Add(guestRing);
+            hostRings.Add(CreateRing(mesh, guest, guestRing));
 
             // Gast entfernen.
             foreach (int t in guest.TriangleIndices.ToArray())
@@ -130,7 +130,7 @@ public static class OverlapResolution
             bool allOnPlane = true;
             foreach (int v in guestRing)
             {
-                double dist = candidate.Plane.DistanceToPoint(mesh.Points[v]);
+                double dist = candidate.Plane.DistanceToPoint(mesh.GetSurfacePoint(guest, v));
                 if (dist * dist > precision.PlaneThresholdSquared)
                 {
                     allOnPlane = false;
@@ -148,12 +148,12 @@ public static class OverlapResolution
 
             var outer2d = new Vector128<double>[outerRing.Length];
             for (int i = 0; i < outerRing.Length; i++)
-                outer2d[i] = candidate.Plane.ProjectToLocal(mesh.Points[outerRing[i]]);
+                outer2d[i] = candidate.Plane.ProjectToLocal(mesh.GetSurfacePoint(candidate, outerRing[i]));
 
             bool allInside = true;
             foreach (int v in guestRing)
             {
-                var p = candidate.Plane.ProjectToLocal(mesh.Points[v]);
+                var p = candidate.Plane.ProjectToLocal(mesh.GetSurfacePoint(guest, v));
                 if (WindingNumber(outer2d, p) == 0)
                 {
                     allInside = false;
@@ -172,6 +172,14 @@ public static class OverlapResolution
         }
 
         return host is not null;
+    }
+
+    private static VertexRing CreateRing(SolidMesh mesh, SurfaceBlock block, int[] vertices)
+    {
+        var originals = new int[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+            originals[i] = mesh.GetOriginalPointIndex(block, vertices[i]);
+        return new VertexRing(vertices, originals);
     }
 
     /// <summary>Standard-Winding-Number-Test (Sunday), robust gegenüber achsparallelen Kanten -- 0 heißt außerhalb.</summary>

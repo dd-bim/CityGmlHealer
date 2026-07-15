@@ -88,7 +88,7 @@ public sealed partial class SolidMesh
         var local2d = new Vector128<double>[realVertices.Count];
         for (int i = 0; i < realVertices.Count; i++)
         {
-            var p = block.Plane.ProjectToLocal(Points[realVertices[i]]);
+            var p = block.Plane.ProjectToLocal(GetSurfacePoint(block, realVertices[i]));
             local2d[i] = p;
             min = Vector128.Min(min, p);
             max = Vector128.Max(max, p);

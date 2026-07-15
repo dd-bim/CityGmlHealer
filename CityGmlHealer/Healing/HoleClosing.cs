@@ -97,7 +97,7 @@ public static class HoleClosing
                 // kann faelschlich zwei getrennte Löcher zu einem Riesenzyklus zusammenkleben.
                 // Stattdessen: die Fortsetzung waehlen, die am wenigsten "abbiegt" (groesstes
                 // Skalarprodukt der Richtung mit der eingehenden Kante).
-                var incomingDirRaw = mesh.Points[dest] - mesh.Points[mesh.OriginVertex(current)];
+                var incomingDirRaw = mesh.GetSearchPoint(dest) - mesh.GetSearchPoint(mesh.OriginVertex(current));
                 double incomingLen = Math.Sqrt(Vector256.Sum(incomingDirRaw * incomingDirRaw));
                 var incomingDir = incomingLen > 1e-12 ? incomingDirRaw / Vector256.Create(incomingLen) : incomingDirRaw;
                 int next = -1;
@@ -105,7 +105,7 @@ public static class HoleClosing
                 foreach (int candidate in candidates)
                 {
                     if (consumed.Contains(candidate)) continue;
-                    var candidateDirRaw = mesh.Points[mesh.DestVertex(candidate)] - mesh.Points[dest];
+                    var candidateDirRaw = mesh.GetSearchPoint(mesh.DestVertex(candidate)) - mesh.GetSearchPoint(dest);
                     double candidateLen = Math.Sqrt(Vector256.Sum(candidateDirRaw * candidateDirRaw));
                     var candidateDir = candidateLen > 1e-12 ? candidateDirRaw / Vector256.Create(candidateLen) : candidateDirRaw;
                     double dot = Vector256.Dot(incomingDir, candidateDir);
@@ -143,7 +143,7 @@ public static class HoleClosing
 
         var points3d = new Vector256<double>[cycle.Count];
         for (int i = 0; i < cycle.Count; i++)
-            points3d[i] = mesh.Points[cycle[i]];
+            points3d[i] = mesh.GetSearchPoint(cycle[i]);
 
         var localIndices = new BitSet();
         for (int i = 0; i < cycle.Count; i++) localIndices.Add(i);
@@ -292,7 +292,7 @@ public static class HoleClosing
         var proj = new List<Vector128<double>>(cycle.Count);
         foreach (int v in cycle)
         {
-            var p = mesh.Points[v];
+            var p = mesh.GetSearchPoint(v);
             proj.Add(Vector128.Create(Vector256.Dot(p, axisX), Vector256.Dot(p, axisY)));
         }
 
@@ -338,8 +338,8 @@ public static class HoleClosing
         var normal = Vector256<double>.Zero;
         for (int i = 0; i < cycle.Count; i++)
         {
-            var p1 = mesh.Points[cycle[i]];
-            var p2 = mesh.Points[cycle[(i + 1) % cycle.Count]];
+            var p1 = mesh.GetSearchPoint(cycle[i]);
+            var p2 = mesh.GetSearchPoint(cycle[(i + 1) % cycle.Count]);
             normal += Vector256.Create(
                 (p1[1] - p2[1]) * (p1[2] + p2[2]),
                 (p1[2] - p2[2]) * (p1[0] + p2[0]),
@@ -394,7 +394,7 @@ public static class HoleClosing
     /// <summary>Baut ein einzelnes Ohr-Dreieck als eigene, triviale (immer plane) Fläche.</summary>
     private static bool TryBuildTriangleSurface(in Precision precision, SolidMesh mesh, int a, int b, int c)
     {
-        var points3d = new[] { mesh.Points[a], mesh.Points[b], mesh.Points[c] };
+        var points3d = new[] { mesh.GetSearchPoint(a), mesh.GetSearchPoint(b), mesh.GetSearchPoint(c) };
         var localIndices = new BitSet();
         localIndices.Add(0); localIndices.Add(1); localIndices.Add(2);
 

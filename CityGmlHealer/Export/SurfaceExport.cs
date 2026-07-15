@@ -105,7 +105,7 @@ public static class SurfaceExport
 
                 for (int k = 0; k < ringHalfEdges.Length; k++)
                 {
-                    var p = mesh.Points[mesh.OriginVertex(ringHalfEdges[k])];
+                    var p = mesh.GetFinalPoint(block, mesh.OriginVertex(ringHalfEdges[k]));
                     points.Add(p);
                     min = Vector256.Min(min, p);
                     max = Vector256.Max(max, p);

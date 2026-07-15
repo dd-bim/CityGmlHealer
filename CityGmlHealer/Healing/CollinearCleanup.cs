@@ -47,7 +47,8 @@ public static class CollinearCleanup
                 if (nA == SolidMesh.GhostVertex || nB == SolidMesh.GhostVertex || nA == nB)
                     continue;
 
-                if (!IsNearlyCollinear(in precision, mesh, nA, v, nB))
+                int owner = mesh.TriSurface[SolidMesh.TriangleOf(heA)];
+                if (owner < 0 || !IsNearlyCollinear(in precision, mesh, mesh.Blocks[owner], nA, v, nB))
                     continue;
 
                 if (mesh.TryRemoveVertex(in precision, v, heA, heB))
@@ -118,11 +119,12 @@ public static class CollinearCleanup
     }
 
     /// <summary>Punkt-zu-Gerade-Abstand von <paramref name="v"/> zur Strecke <paramref name="a"/>-<paramref name="b"/>, direkt in 3D (die drei Punkte liegen ohnehin praktisch in derselben Ebene).</summary>
-    private static bool IsNearlyCollinear(in Precision precision, SolidMesh mesh, int a, int v, int b)
+    private static bool IsNearlyCollinear(in Precision precision, SolidMesh mesh, SurfaceBlock block,
+        int a, int v, int b)
     {
-        var pa = mesh.Points[a];
-        var pv = mesh.Points[v];
-        var pb = mesh.Points[b];
+        var pa = mesh.GetSurfacePoint(block, a);
+        var pv = mesh.GetSurfacePoint(block, v);
+        var pb = mesh.GetSurfacePoint(block, b);
 
         var dir = pb - pa;
         double lenSq = Vector256.Sum(dir * dir);

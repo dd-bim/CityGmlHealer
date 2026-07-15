@@ -71,9 +71,7 @@ internal class Program
         //            }
 
 
-        //            if (!Deduplication.Deduplicate3d(points,
-        //                precision.Decimals, precision.PointThreshold,
-        //                buildingPart.Min, buildingPart.Max,
+        //            if (!Deduplication.TryCreateMapping(points, precision.Decimals, precision.PointThreshold,
         //                out var mappingArray))
         //            {
         //                sb.AppendLine("    Deduplication failed for this building part.");
@@ -83,7 +81,7 @@ internal class Program
 
         //            // mappingArray überprüfen ob es indizes nur einmal gibt
         //            var indicesCount = new Dictionary<int, int>(points.Length);
-        //            foreach (var idx in mappingArray)
+        //            foreach (var idx in mappingArray.VertexOfPoint)
         //            {
         //                indicesCount[idx] = !indicesCount.TryGetValue(idx, out var count) ? 1 : count + 1;
         //            }
@@ -112,7 +110,7 @@ internal class Program
         //                }
         //                if (surfaceSingles.IsEmpty) continue;
 
-        //                if(!FitPlaneFromOriginalPoints(surface.SurfaceType, precision, start, end, points, mappingArray, out var plane))
+        //                if(!FitPlaneFromOriginalPoints(surface.SurfaceType, precision, start, end, points, out var plane))
         //                {
         //                    sb.AppendLine($"    Surface {surface.GmlId} ({surface.SurfaceType}) could not fit a plane for index: {surfaceSingles}.");
         //                    continue;
@@ -195,72 +193,29 @@ internal class Program
         int firstIndex,       // Die Indizes dieses Polygons im inputPoints-Array
         int endIndex,         // Ende der Indizes dieses Polygons im inputPoints-Array
         ReadOnlySpan<Vector256<double>> inputPoints,    // Deine UNBERÜHRTEN Originalkoordinaten
-        ReadOnlySpan<int> mappingArray,                 // Das Ergebnis deiner Deduplicate3d-Methode
         out Plane plane)
     {
         int numOrigPoints = endIndex - firstIndex;
         plane = default;
         if (numOrigPoints < 3) return false;
 
-        // Da wir pro eindeutiger globaler ID nur ein Gewicht von 1.0 wollen,
-        // sammeln wir die eindeutigen IDs und deren intern gemittelte Koordinaten.
-        // Ein einfaches Stackalloc reicht hier völlig aus (Polygone haben selten >128 Ecken)
-        Span<int> uniqueIdsInPoly = stackalloc int[numOrigPoints];
-        Span<Vector256<double>> uniqueCoordsInPoly = stackalloc Vector256<double>[numOrigPoints];
-        Span<int> idCounts = stackalloc int[numOrigPoints];
-        int uniqueCount = 0;
-
-        var seenIds = new BitSet(numOrigPoints);
+        var fitIndices = new BitSet();
+        var sourceIndices = new BitSet();
 
         for (int i = 0; i < numOrigPoints; i++)
         {
             int origIdx = firstIndex + i;
-            int globalId = mappingArray[origIdx];
-            Vector256<double> pt = inputPoints[origIdx];
-
-            // Prüfen, ob wir diese globale ID in diesem Polygon schon registriert haben
-            int foundIdx = -1;
-            for (int j = 0; j < uniqueCount; j++)
-            {
-                if (uniqueIdsInPoly[j] == globalId) { foundIdx = j; break; }
-            }
-
-            if (foundIdx >= 0)
-            {
-                // ID existiert schon in diesem Polygon -> Akkumulieren fürs interne Mitteln
-                uniqueCoordsInPoly[foundIdx] += pt;
-                idCounts[foundIdx]++;
-            }
-            else
-            {
-                // Neue ID für dieses Polygon
-                uniqueIdsInPoly[uniqueCount] = globalId;
-                uniqueCoordsInPoly[uniqueCount] = pt;
-                idCounts[uniqueCount] = 1;
-                seenIds.Add(uniqueCount);
-                uniqueCount++;
-            }
+            fitIndices.Set(origIdx);
+            sourceIndices.Set(origIdx);
         }
 
-        if(uniqueCount < 3)
-        {
-            // Nicht genügend eindeutige Punkte für eine Ebene
-            return false;
-        }
-
-        // Finale gemittelte Koordinaten pro ID für dieses Polygon berechnen
-        for (int i = 0; i < uniqueCount; i++)
-        {
-            uniqueCoordsInPoly[i] *= (1.0 / idCounts[i]);
-        }
-
-        var pointSpan = uniqueCoordsInPoly[..uniqueCount];
+        if (fitIndices.Count < 3) return false;
 
         return surfaceType switch
         {
-            CityGmlElements.Elements.SurfaceType.Ground => PlaneFit.TryHorizontal(precision, pointSpan, seenIds, out plane),
-            CityGmlElements.Elements.SurfaceType.Wall => PlaneFit.TryVertical(precision, pointSpan, seenIds, out plane),
-            CityGmlElements.Elements.SurfaceType.Roof => PlaneFit.TryGeneral(precision, pointSpan, seenIds, out plane),
+            CityGmlElements.Elements.SurfaceType.Ground => PlaneFit.TryHorizontal(precision, inputPoints, fitIndices, out plane, sourceIndices),
+            CityGmlElements.Elements.SurfaceType.Wall => PlaneFit.TryVertical(precision, inputPoints, fitIndices, out plane, sourceIndices),
+            CityGmlElements.Elements.SurfaceType.Roof => PlaneFit.TryGeneral(precision, inputPoints, fitIndices, out plane, sourceIndices),
             _ => false
         };
     }

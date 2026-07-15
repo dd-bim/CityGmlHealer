@@ -47,14 +47,19 @@ public sealed partial class SolidMesh
     /// <summary>Ecke, an der JEDES Ghost-Dreieck seinen <see cref="GhostVertex"/> trägt -- strikte Invariante, siehe Typ-Doku.</summary>
     public const int GhostCorner = 2;
 
-    /// <summary>3D-Punkte, global indiziert. Bleiben zwischen Ingest-Phase und Koordinatenkorrektur (Ende) unverändert -- siehe Pipeline-Doku in <see cref="Healer"/>.
-    /// ACHTUNG: relativ zu <see cref="Anchor"/>, NICHT absolut -- siehe dessen Doku.</summary>
-    public readonly List<Vector256<double>> Points = [];
+    private readonly Vector256<double>[] _originalPoints;
+    private VertexMap _vertexMap = null!;
+    private Vector256<double>[] _searchPoints = [];
+    private readonly List<Vector256<double>> _generatedPoints = [];
+    private readonly Dictionary<int, Vector256<double>> _resolvedPoints = [];
+
+    public ReadOnlySpan<Vector256<double>> OriginalPoints => _originalPoints;
+    public int VertexCount => (_vertexMap?.VertexCount ?? 0) + _generatedPoints.Count;
 
     /// <summary>
     /// Absolute Bounding-Box-Mitte des BuildingParts. Sie wird bereits beim Import bestimmt und
-    /// unverändert durch die gesamte Pipeline gereicht; jeder Punkt in <see cref="Points"/> ist
-    /// bereits <c>absolut - Anchor</c>. Grund: reale CityGML-Koordinaten liegen im
+    /// unverändert durch die gesamte Pipeline gereicht; jeder Originalpunkt ist bereits
+    /// <c>absolut - Anchor</c>. Grund: reale CityGML-Koordinaten liegen im
     /// UTM-Bereich (~4e6/5.6e6), Ebenen-Fitting (<see cref="CityGmlGeometry.Planes.PlaneFit"/>) bildet
     /// dabei Summen von Quadraten -- ohne Anker loeschen sich bei der Kovarianzberechnung fast gleich
     /// grosse ~1e13-Zahlen gegeneinander aus (katastrophische Ausloeschung), was bei exakt planaren,
@@ -62,6 +67,58 @@ public sealed partial class SolidMesh
     /// PlaneFit grundlos scheitern liess. Nur externe Ausgabeformate addieren den Anchor wieder.
     /// </summary>
     public Vector256<double> Anchor;
+
+    /// <summary>
+    /// Hält ausschließlich die unveränderte Koordinatenquelle. Virtuelle Vertex-IDs entstehen erst
+    /// durch <see cref="SetVertexMap"/> und sind ausdrücklich keine Indizes in diesem Array.
+    /// </summary>
+    public SolidMesh(Vector256<double>[] sourcePoints, Vector256<double> anchor)
+    {
+        _originalPoints = sourcePoints;
+        Anchor = anchor;
+    }
+
+    public void SetVertexMap(VertexMap vertexMap)
+    {
+        if (_vertexMap is not null) throw new InvalidOperationException("Vertex map is already initialized.");
+        _vertexMap = vertexMap;
+        _searchPoints = new Vector256<double>[vertexMap.VertexCount];
+        for (int vertex = 0; vertex < vertexMap.VertexCount; vertex++)
+        {
+            var sum = Vector256<double>.Zero;
+            var members = vertexMap.GetOriginalPoints(vertex);
+            foreach (int point in members) sum += _originalPoints[point];
+            _searchPoints[vertex] = sum / members.Length;
+        }
+    }
+
+    public int AddGeneratedVertex(Vector256<double> point)
+    {
+        int vertex = _vertexMap.VertexCount + _generatedPoints.Count;
+        _generatedPoints.Add(point);
+        return vertex;
+    }
+
+    public Vector256<double> GetSearchPoint(int vertex)
+    {
+        if (_resolvedPoints.TryGetValue(vertex, out var resolved)) return resolved;
+        return vertex < _vertexMap.VertexCount
+            ? _searchPoints[vertex]
+            : _generatedPoints[vertex - _vertexMap.VertexCount];
+    }
+
+    public Vector256<double> GetSurfacePoint(SurfaceBlock block, int vertex)
+        => block.OriginalPointOfVertex.TryGetValue(vertex, out int original)
+            ? _originalPoints[original]
+            : GetSearchPoint(vertex);
+
+    public Vector256<double> GetFinalPoint(SurfaceBlock block, int vertex)
+        => _resolvedPoints.TryGetValue(vertex, out var resolved) ? resolved : GetSurfacePoint(block, vertex);
+
+    public void SetResolvedPoint(int vertex, Vector256<double> point) => _resolvedPoints[vertex] = point;
+
+    public int GetOriginalPointIndex(SurfaceBlock block, int vertex)
+        => block.OriginalPointOfVertex.TryGetValue(vertex, out int original) ? original : -1;
 
     private readonly List<int> _triVerts = [];   // 3 Eintraege je Dreieck, globale Punktindizes ODER GhostVertex
     private readonly List<int> _triOpp = [];      // 3 Eintraege je Dreieck, Halbkantenindex des Twins
