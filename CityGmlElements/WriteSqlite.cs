@@ -246,6 +246,30 @@ public static class WriteSqlite
     public static bool WriteToSqlite(in Precision precision, SqliteWriteContext context, int buildingId, BuildingPart part)
     {
         if (!part.HasValidLayout()) throw new InvalidOperationException("BuildingPart has inconsistent geometry offsets.");
+        return WritePartAndGeometry(in precision, context, buildingId, part);
+    }
+
+    /// <summary>
+    /// Schreibt einen fehlerhaften Analysepfad. Auch bei inkonsistentem Geometrie-Layout bleibt der
+    /// BuildingPart-Datensatz mit Quality-Issues erhalten; nur die nicht sicher adressierbaren
+    /// Kindgeometrien werden dann ausgelassen.
+    /// </summary>
+    public static bool WriteInvalidToSqlite(
+        in Precision precision, SqliteWriteContext context, int buildingId, BuildingPart part)
+    {
+        if (part.IsValid)
+            throw new InvalidOperationException("Invalid export path requires an invalid BuildingPart.");
+        if (!part.HasValidLayout())
+        {
+            context.InsertPart(buildingId, part);
+            return true;
+        }
+        return WritePartAndGeometry(in precision, context, buildingId, part);
+    }
+
+    private static bool WritePartAndGeometry(
+        in Precision precision, SqliteWriteContext context, int buildingId, BuildingPart part)
+    {
         int partId = context.InsertPart(buildingId, part);
         int globalPolygon = 0;
         foreach (var surface in part.Surfaces)

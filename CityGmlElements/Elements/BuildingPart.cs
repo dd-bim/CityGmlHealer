@@ -35,7 +35,7 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
 
     public bool WriteObj(string? directoryPath = null, string? suffix = null)
     {
-        if (!HasValidLayout() || Points.Length == 0) return false;
+        bool hasValidLayout = HasValidLayout();
         string id = $"{BuildingGmlId}{(string.IsNullOrEmpty(PartGmlId) ? "" : $"_{PartGmlId}")}";
         string filename = $"{id}{(string.IsNullOrEmpty(suffix) ? "_buildingPart" : $"_{suffix}")}.obj";
         string filePath = string.IsNullOrEmpty(directoryPath) ? filename : Path.Combine(directoryPath, filename);
@@ -45,11 +45,18 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
         using var writer = new StreamWriter(filePath, false, System.Text.Encoding.UTF8);
         writer.WriteLine("# CityGmlHealer OBJ export");
         writer.WriteLine($"o {id}");
+        if (Points.Length == 0) writer.WriteLine("# No source vertices are available.");
         var culture = System.Globalization.CultureInfo.InvariantCulture;
         foreach (var relative in Points)
         {
             var point = relative + Anchor;
             writer.WriteLine($"v {point[0].ToString("R", culture)} {point[1].ToString("R", culture)} {point[2].ToString("R", culture)}");
+        }
+
+        if (!hasValidLayout)
+        {
+            writer.WriteLine("# The geometry layout is invalid; faces were omitted.");
+            return true;
         }
 
         int globalPolygon = 0;

@@ -59,8 +59,8 @@ public static class Healer
     /// <see cref="Mesh.SurfaceBlock.ComponentId"/>. Bei Misserfolg immer genau ein Element (das
     /// unveränderte Original), damit Aufrufer einheitlich auf das QualityResult zugreifen können.
     /// </summary>
-    public static bool TryHeal(in Precision precision, int cityGmlFileSqlId, int buildingSqlId,
-        BuildingPart buildingPart, out BuildingPart[] healedBuildingParts)
+    public static bool TryHeal(in Precision precision, BuildingPart buildingPart,
+        out BuildingPart[] healedBuildingParts)
     {
         healedBuildingParts = [buildingPart];
 

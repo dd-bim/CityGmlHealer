@@ -47,5 +47,6 @@ public static class QualityCodes
     public const string MissingGmlId = "SE_ATTRIBUTE_MISSING_GML_ID";
     public const string GeneratedGmlId = "RE_ATTRIBUTE_GENERATED_GML_ID";
     public const string HealingFailed = "GE_BP_HEALING_FAILED";
+    public const string BuildingContainsInvalidParts = "GE_B_INVALID_BUILDING_PARTS";
     public const string SurfacesChanged = "RE_BP_SURFACES_CHANGED";
 }

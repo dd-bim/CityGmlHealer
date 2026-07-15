@@ -43,6 +43,8 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
    - `Healing/`: getrennte Pipelinephasen; `Export/SurfaceExport` erzeugt je Solid-Komponente ein Ausgabe-BuildingPart. Der SQLite-Export rundet absolute Koordinaten auf `Precision.Decimals`; der beim Import erzeugte Anchor liegt deshalb selbst auf diesem Raster.
 
 4. **citygml2sqlite** — CLI (`Program.cs`): Argument-Parsing, Datei-Schleife, Fortschrittsausgabe, Erfolgs-/Fehlerstatistik.
+   - Ein Building wird nur als gültig persistiert, wenn alle seine BuildingParts erfolgreich zu validen Solids geheilt wurden. Gültige Buildings enthalten nur geheilte Solids; ungültige Buildings enthalten ausschließlich die rekursiv invalid markierten Fehlerpfade, gültige Geschwister entfallen.
+   - Vor jedem Lauf werden `BuildingParts.db`, deren temporäre Datei und alle `*.obj` im GML-Ordner gelöscht. Für jedes Eingabe-BuildingPart wird dort ein Source-OBJ erzeugt; Debug ergänzt geheilte OBJ-Varianten und ausführliche Konsolendiagnostik.
 
 ## Performance-Stil
 
