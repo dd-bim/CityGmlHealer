@@ -26,29 +26,38 @@ internal class Program
     {
         try
         {
-            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var buildingFunctions))
+            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold,
+                out var planeThreshold, out var buildingFunctions, out var metricsPath,
+                out bool verifyDatabase))
             {
                 PrintUsage();
+                Environment.ExitCode = 2;
                 return;
             }
 
             if (!Directory.Exists(gmlFolderPath))
             {
                 Console.WriteLine($"Error: Directory not found: {gmlFolderPath}");
+                Environment.ExitCode = 2;
                 return;
             }
 
+            var metrics = metricsPath is null ? null : new RunMetrics();
+
             // Analyse-OBJs gehoeren zum jeweiligen GML-Batch und werden in beiden Build-Versionen
             // erzeugt. Der Ordner enthaelt danach ausschliesslich Dateien des aktuellen Laufs.
-            foreach (var file in Directory.EnumerateFiles(gmlFolderPath, "*.obj"))
-                File.Delete(file);
+            using (metrics?.Measure(BatchPhase.Cleanup) ?? default)
+            {
+                foreach (var file in Directory.EnumerateFiles(gmlFolderPath, "*.obj"))
+                    File.Delete(file);
 #if DEBUG
-            string? processDirectory = Path.GetDirectoryName(Environment.ProcessPath);
-            foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.obj"))
-                File.Delete(file);
-            foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.svg"))
-                File.Delete(file);
+                string? processDirectory = Path.GetDirectoryName(Environment.ProcessPath);
+                foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.obj"))
+                    File.Delete(file);
+                foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.svg"))
+                    File.Delete(file);
 #endif
+            }
             int sucess = 0;
             int failed = 0;
             int filesFailed = 0;
@@ -57,14 +66,20 @@ internal class Program
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
             var temporaryDbPath = dbPath + ".tmp";
 
-            // Eine vorhandene Ergebnis- oder Temporaerdatenbank wird immer verworfen; dieser Lauf
-            // darf niemals unbemerkt Daten eines frueheren Laufs weitertragen.
-            if (File.Exists(dbPath)) File.Delete(dbPath);
-            if (File.Exists(temporaryDbPath)) File.Delete(temporaryDbPath);
-
-            if (!WriteSqlite.WriteToSqlite(temporaryDbPath, out var connection))
+            Microsoft.Data.Sqlite.SqliteConnection connection;
+            bool databaseCreated;
+            using (metrics?.Measure(BatchPhase.DatabaseSetup) ?? default)
+            {
+                // Eine vorhandene Ergebnis- oder Temporaerdatenbank wird immer verworfen; dieser Lauf
+                // darf niemals unbemerkt Daten eines frueheren Laufs weitertragen.
+                if (File.Exists(dbPath)) File.Delete(dbPath);
+                if (File.Exists(temporaryDbPath)) File.Delete(temporaryDbPath);
+                databaseCreated = WriteSqlite.WriteToSqlite(temporaryDbPath, out connection);
+            }
+            if (!databaseCreated)
             {
                 Console.WriteLine("Error: Failed to create SQLite database.");
+                Environment.ExitCode = 1;
                 return;
             }
 
@@ -79,6 +94,7 @@ internal class Program
                     if (gmlFiles.Length == 0)
                     {
                         Console.WriteLine($"No GML files found in: {gmlFolderPath}");
+                        Environment.ExitCode = 1;
                         return;
                     }
 
@@ -86,6 +102,7 @@ internal class Program
 
                     foreach (var gmlFile in gmlFiles)
                     {
+                        metrics?.RecordFile(new FileInfo(gmlFile).Length);
                         Console.WriteLine();
                         Console.WriteLine($"Processing: {Path.GetFileName(gmlFile)}");
 
@@ -94,147 +111,36 @@ internal class Program
                         // selben Lauf nicht den kompletten restlichen Batch mit abbrechen.
                         try
                         {
-                            var cityGmlFile = ReadCityGml.ReadCityGmlFile(precision, gmlFile, buildingFunctions);
-
-                            // Eine Transaktion pro Datei: schnelleres Commit-Verhalten als eine
-                            // einzige Transaktion über den gesamten Batch, und bei einer Exception
-                            // innerhalb dieser Datei wird durch das implizite Rollback beim
-                            // Dispose (kein Commit erreicht) automatisch nichts Halbfertiges
-                            // geschrieben.
-                            using var transaction = connection.BeginTransaction();
-                            using var writeContext = new WriteSqlite.SqliteWriteContext(connection, transaction);
-
-                            if (!WriteSqlite.WriteToSqlite(writeContext, cityGmlFile, out var cityGmlFileSqlId))
+                            bool fileSucceeded = ProcessFile(in precision, connection, gmlFile,
+                                gmlFolderPath, buildingFunctions, metrics,
+                                out int fileSucceededParts, out int fileFailedParts);
+                            if (fileSucceeded)
                             {
-                                Console.WriteLine($"  Warning: Failed to write CityGmlFile to database.");
-                                continue;
+                                sucess += fileSucceededParts;
+                                failed += fileFailedParts;
                             }
-
-                            Console.WriteLine($"  CityGmlFile ID: {cityGmlFileSqlId}");
-
-                            string objSuffix = SanitizeFilePart(Path.GetFileNameWithoutExtension(gmlFile));
-                            int sourceObjIndex = 0;
-                            foreach (var building in cityGmlFile.Buildings)
+                            else
                             {
-#if DEBUG
-                                Console.WriteLine($"  Building: {building.GmlId}");
-#endif
-                                var validSolids = new List<BuildingPart>();
-                                var invalidParts = new List<BuildingPart>();
-                                var failureMessages = new List<string>();
-
-                                foreach (var buildingPart in building.BuildingParts)
-                                {
-                                    string partLabel = buildingPart.PartGmlId ?? "unknown";
-                                    int partObjIndex = sourceObjIndex++;
-                                    buildingPart.WriteObj(
-                                        gmlFolderPath, $"source_{objSuffix}_{partObjIndex}");
-#if DEBUG
-                                    Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}");
-#endif
-
-                                    if (!buildingPart.IsValid || !buildingPart.HasValidLayout())
-                                    {
-#if DEBUG
-                                        Console.WriteLine($"    Invalid before healing: {partLabel} ({buildingPart.Quality.ToLogString()})");
-#endif
-                                        failed++;
-                                        string detail = buildingPart.HasValidLayout()
-                                            ? buildingPart.Quality.ToLogString()
-                                            : "inconsistent geometry layout";
-                                        failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({detail}).");
-                                        invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Invalid, null));
-                                        continue;
-                                    }
-
-                                    bool healed = CityGmlHealer.Healer.TryHeal(
-                                        in precision, buildingPart, out BuildingPart[] healedParts);
-
-                                    if (!healed || healedParts.Length == 0
-                                        || healedParts.Any(static part => !part.IsValid || !part.HasValidLayout()))
-                                    {
-#if DEBUG
-                                        Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ Failed");
-#endif
-                                        failed++;
-                                        failureMessages.Add($"BuildingPart {partLabel}: healing failed.");
-                                        var issue = new QualityIssue(QualityCodes.HealingFailed,
-                                            QualitySeverity.Error, QualityStage.Healing,
-                                            new GeometryTarget(GeometryTargetKind.BuildingPart, partLabel), []);
-                                        invalidParts.Add(MarkInvalidTree(
-                                            buildingPart, ValidationStatus.Failed, issue));
-                                        continue;
-                                    }
-
-                                    sucess++;
-                                    validSolids.AddRange(healedParts);
-#if DEBUG
-                                    Console.WriteLine(healedParts.Length > 1
-                                        ? $"    Healing BuildingPart: {partLabel}... ✓ Success ({healedParts.Length} Solids)"
-                                        : $"    Healing BuildingPart: {partLabel}... ✓ Success");
-                                    for (int solid = 0; solid < healedParts.Length; solid++)
-                                        healedParts[solid].WriteObj(gmlFolderPath,
-                                            $"healed_{objSuffix}_{partObjIndex}_solid{solid + 1}");
-#endif
-                                }
-
-                                bool buildingValid = building.IsValid
-                                    && building.BuildingParts.Length > 0
-                                    && invalidParts.Count == 0
-                                    && validSolids.Count > 0;
-                                var databaseBuilding = buildingValid
-                                    ? building
-                                    : MarkBuildingInvalid(building, failureMessages);
-                                if (!WriteSqlite.WriteToSqlite(
-                                    writeContext, cityGmlFileSqlId, databaseBuilding, out var buildingSqlId))
-                                {
-                                    Console.WriteLine($"    Warning: Failed to write Building to database.");
-                                    continue;
-                                }
-
-                                if (buildingValid)
-                                {
-                                    foreach (var part in validSolids)
-                                    {
-                                        if (!WriteSqlite.WriteToSqlite(
-                                            in precision, writeContext, buildingSqlId, part))
-                                            throw new InvalidOperationException(
-                                                $"Failed to write valid BuildingPart {part.PartGmlId ?? "unknown"}.");
-                                    }
-                                }
-                                else
-                                {
-                                    // Gueltige Geschwister entfallen bewusst. In der Fehlerdatenbank
-                                    // bleiben nur die vollstaendigen, rekursiv invalid markierten
-                                    // Analysepfade der fehlgeschlagenen BuildingParts.
-                                    foreach (var part in invalidParts)
-                                    {
-                                        if (!WriteSqlite.WriteInvalidToSqlite(
-                                            in precision, writeContext, buildingSqlId, part))
-                                            throw new InvalidOperationException(
-                                                $"Failed to write invalid BuildingPart {part.PartGmlId ?? "unknown"}.");
-                                    }
-                                }
-#if DEBUG
-                                Console.WriteLine(buildingValid
-                                    ? $"    Database: valid building, {validSolids.Count} valid solid(s) written"
-                                    : $"    Database: INVALID building, {invalidParts.Count} failing part path(s) written, {validSolids.Count} valid solid(s) omitted");
-#endif
+                                filesFailed++;
+                                if (metrics is not null) metrics.FailedGmlFiles++;
                             }
-
-                            transaction.Commit();
                         }
                         catch (Exception ex)
                         {
                             Console.WriteLine($"  Error: Failed to process file {Path.GetFileName(gmlFile)}: {ex.Message}");
                             filesFailed++;
+                            if (metrics is not null) metrics.FailedGmlFiles++;
                         }
                     }
+
+                    using (metrics?.Measure(BatchPhase.DatabaseFinalize) ?? default)
+                        WriteSqlite.CompleteDatabase(connection);
                 }
 
                 // Die alte Datenbank wurde zu Beginn bewusst entfernt. Nur eine vollstaendig
                 // geschlossene temporaere Datenbank wird zum sichtbaren Endergebnis.
-                File.Move(temporaryDbPath, dbPath, overwrite: true);
+                using (metrics?.Measure(BatchPhase.DatabaseSetup) ?? default)
+                    File.Move(temporaryDbPath, dbPath, overwrite: true);
 
                 Console.WriteLine();
                 Console.WriteLine("Processing completed successfully.");
@@ -249,6 +155,36 @@ internal class Program
                 {
                     Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
                 }
+                if (metrics is not null && metricsPath is not null)
+                {
+#if DEBUG
+                    const string configuration = "Debug";
+#else
+                    const string configuration = "Release";
+#endif
+                    metrics.Write(metricsPath,
+                        new BenchmarkSettings(gmlFolderPath, configuration, decimals,
+                            pointThreshold, planeThreshold, buildingFunctions), dbPath);
+                    Console.WriteLine($"  Metrics written to: {metricsPath}");
+                }
+                if (verifyDatabase)
+                {
+                    if (!ValidateSqlite.TryValidate(dbPath, out var validation) || !validation.IsValid)
+                    {
+                        Console.WriteLine($"  Database verification: FAILED ({validation.Error ?? validation.IntegrityCheck})");
+                        foreach (var violation in validation.Violations)
+                            if (violation.Count != 0)
+                                Console.WriteLine($"    {violation.Name}: {violation.Count}");
+                        Environment.ExitCode = 1;
+                    }
+                    else
+                    {
+                        Console.WriteLine("  Database verification: OK");
+                        Console.WriteLine($"    Buildings={validation.Buildings}, BuildingParts={validation.BuildingParts}, Surfaces={validation.Surfaces}, Polygons={validation.Polygons}, LinearRings={validation.LinearRings}");
+                    }
+                }
+                if (filesFailed > 0)
+                    Environment.ExitCode = 1;
 #if DEBUG
                 CityGmlHealer.HealerDiagnostics.PrintSummary();
 #endif
@@ -260,12 +196,242 @@ internal class Program
                 {
                     Console.WriteLine($"Inner error: {ex.InnerException.Message}");
                 }
+                Environment.ExitCode = 1;
             }
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Fatal error: {ex.Message}");
+            Environment.ExitCode = 1;
         }
+    }
+
+    private static bool ProcessFile(in Precision precision,
+        Microsoft.Data.Sqlite.SqliteConnection connection, string gmlFile, string outputFolder,
+        string[] buildingFunctions, RunMetrics? metrics,
+        out int succeededParts, out int failedParts)
+    {
+        succeededParts = 0;
+        failedParts = 0;
+
+        bool opened;
+        ReadCityGml.BuildingReader reader;
+        CityGmlFile fileHeader;
+        using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
+            opened = ReadCityGml.TryOpenCityGmlFile(in precision, gmlFile,
+                buildingFunctions, out reader, out fileHeader);
+        if (!opened)
+        {
+            WriteFileOnly(connection, fileHeader, metrics);
+            return false;
+        }
+
+        using (reader)
+        {
+            int localSucceeded = 0;
+            int localFailed = 0;
+            bool readSucceeded;
+            CityGmlFile finalFile;
+
+            // Der Reader und die Schreibtransaktion laufen gemeinsam bis zum Dateiende. Ein später
+            // XML-Fehler verwirft damit alle zuvor aus dieser Datei geschriebenen Buildings.
+            using (var transaction = connection.BeginTransaction())
+            using (var writeContext = new WriteSqlite.SqliteWriteContext(connection, transaction))
+            {
+                bool fileWritten;
+                int fileSqlId;
+                using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                    fileWritten = WriteSqlite.WriteToSqlite(writeContext, fileHeader, out fileSqlId);
+                if (!fileWritten)
+                    throw new InvalidOperationException("Failed to write CityGmlFile to database.");
+
+                Console.WriteLine($"  CityGmlFile ID: {fileSqlId}");
+                string objSuffix = SanitizeFilePart(Path.GetFileNameWithoutExtension(gmlFile));
+                int sourceObjIndex = 0;
+
+                while (true)
+                {
+                    Building building;
+                    bool hasBuilding;
+                    using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
+                        hasBuilding = reader.TryReadNext(out building);
+                    if (!hasBuilding) break;
+
+                    metrics?.RecordBuilding(building);
+                    ProcessBuilding(in precision, writeContext, fileSqlId, building,
+                        outputFolder, objSuffix, ref sourceObjIndex, metrics,
+                        ref localSucceeded, ref localFailed);
+                }
+
+                readSucceeded = reader.Succeeded;
+                finalFile = reader.Result;
+                if (readSucceeded)
+                {
+                    using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                        WriteSqlite.CompleteCityGmlFile(writeContext, fileSqlId, finalFile);
+                    using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                        transaction.Commit();
+                }
+            }
+
+            if (!readSucceeded)
+            {
+                Console.WriteLine($"  Error: CityGML reading failed: {finalFile.Log}");
+                WriteFileOnly(connection, finalFile, metrics);
+                return false;
+            }
+
+            succeededParts = localSucceeded;
+            failedParts = localFailed;
+            return true;
+        }
+    }
+
+    private static void WriteFileOnly(Microsoft.Data.Sqlite.SqliteConnection connection,
+        CityGmlFile file, RunMetrics? metrics)
+    {
+        using var transaction = connection.BeginTransaction();
+        using var writeContext = new WriteSqlite.SqliteWriteContext(connection, transaction);
+        bool written;
+        using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+            written = WriteSqlite.WriteToSqlite(writeContext, file, out _);
+        if (!written)
+            throw new InvalidOperationException($"Failed to write CityGML error record for {file.Filename}.");
+        using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+            transaction.Commit();
+    }
+
+    private static void ProcessBuilding(in Precision precision,
+        WriteSqlite.SqliteWriteContext writeContext, int fileSqlId, Building building,
+        string outputFolder, string objSuffix, ref int sourceObjIndex, RunMetrics? metrics,
+        ref int succeededParts, ref int failedParts)
+    {
+#if DEBUG
+        Console.WriteLine($"  Building: {building.GmlId}");
+#endif
+        var validSolids = new List<BuildingPart>();
+        var invalidParts = new List<BuildingPart>();
+        var failureMessages = new List<string>();
+
+        foreach (var buildingPart in building.BuildingParts)
+        {
+            string partLabel = buildingPart.PartGmlId ?? "unknown";
+            int partObjIndex = sourceObjIndex++;
+            using (metrics?.Measure(BatchPhase.SourceObjExport) ?? default)
+                buildingPart.WriteObj(outputFolder, $"source_{objSuffix}_{partObjIndex}",
+                    ensureDirectoryExists: false);
+            if (metrics is not null) metrics.SourceObjFiles++;
+#if DEBUG
+            Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}");
+#endif
+
+            if (!buildingPart.IsValid || !buildingPart.HasValidLayout())
+            {
+#if DEBUG
+                Console.WriteLine($"    Invalid before healing: {partLabel} ({buildingPart.Quality.ToLogString()})");
+#endif
+                failedParts++;
+                if (metrics is not null) metrics.FailedInputBuildingParts++;
+                string detail = buildingPart.HasValidLayout()
+                    ? buildingPart.Quality.ToLogString()
+                    : "inconsistent geometry layout";
+                failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({detail}).");
+                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Invalid, null));
+                continue;
+            }
+
+            bool healed;
+            BuildingPart[] healedParts;
+            using (metrics?.Measure(BatchPhase.Healing) ?? default)
+                healed = CityGmlHealer.Healer.TryHeal(
+                    in precision, buildingPart, out healedParts, metrics?.Healing);
+
+            if (!healed || healedParts.Length == 0
+                || healedParts.Any(static part => !part.IsValid || !part.HasValidLayout()))
+            {
+#if DEBUG
+                Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ Failed");
+#endif
+                failedParts++;
+                if (metrics is not null) metrics.FailedInputBuildingParts++;
+                failureMessages.Add($"BuildingPart {partLabel}: healing failed.");
+                var issue = new QualityIssue(QualityCodes.HealingFailed,
+                    QualitySeverity.Error, QualityStage.Healing,
+                    new GeometryTarget(GeometryTargetKind.BuildingPart, partLabel), []);
+                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Failed, issue));
+                continue;
+            }
+
+            succeededParts++;
+            if (metrics is not null)
+            {
+                metrics.HealedInputBuildingParts++;
+                metrics.OutputSolids += healedParts.Length;
+            }
+            validSolids.AddRange(healedParts);
+#if DEBUG
+            Console.WriteLine(healedParts.Length > 1
+                ? $"    Healing BuildingPart: {partLabel}... ✓ Success ({healedParts.Length} Solids)"
+                : $"    Healing BuildingPart: {partLabel}... ✓ Success");
+            using (metrics?.Measure(BatchPhase.HealedObjExport) ?? default)
+            {
+                for (int solid = 0; solid < healedParts.Length; solid++)
+                    healedParts[solid].WriteObj(outputFolder,
+                        $"healed_{objSuffix}_{partObjIndex}_solid{solid + 1}",
+                        ensureDirectoryExists: false);
+            }
+            if (metrics is not null) metrics.HealedObjFiles += healedParts.Length;
+#endif
+        }
+
+        bool buildingValid = building.IsValid
+            && building.BuildingParts.Length > 0
+            && invalidParts.Count == 0
+            && validSolids.Count > 0;
+        var databaseBuilding = buildingValid
+            ? building
+            : MarkBuildingInvalid(building, failureMessages);
+        bool buildingWritten;
+        int buildingSqlId;
+        using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+            buildingWritten = WriteSqlite.WriteToSqlite(
+                writeContext, fileSqlId, databaseBuilding, out buildingSqlId);
+        if (!buildingWritten)
+            throw new InvalidOperationException($"Failed to write Building {building.GmlId}.");
+
+        if (buildingValid)
+        {
+            foreach (var part in validSolids)
+            {
+                bool partWritten;
+                using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                    partWritten = WriteSqlite.WriteToSqlite(
+                        in precision, writeContext, buildingSqlId, part);
+                if (!partWritten)
+                    throw new InvalidOperationException(
+                        $"Failed to write valid BuildingPart {part.PartGmlId ?? "unknown"}.");
+            }
+        }
+        else
+        {
+            // Gueltige Geschwister entfallen bewusst. In der Fehlerdatenbank bleiben nur die
+            // vollstaendigen, rekursiv invalid markierten Analysepfade fehlgeschlagener Parts.
+            foreach (var part in invalidParts)
+            {
+                bool partWritten;
+                using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                    partWritten = WriteSqlite.WriteInvalidToSqlite(
+                        in precision, writeContext, buildingSqlId, part);
+                if (!partWritten)
+                    throw new InvalidOperationException(
+                        $"Failed to write invalid BuildingPart {part.PartGmlId ?? "unknown"}.");
+            }
+        }
+#if DEBUG
+        Console.WriteLine(buildingValid
+            ? $"    Database: valid building, {validSolids.Count} valid solid(s) written"
+            : $"    Database: INVALID building, {invalidParts.Count} failing part path(s) written, {validSolids.Count} valid solid(s) omitted");
+#endif
     }
 
     private static Building MarkBuildingInvalid(Building building, List<string> failureMessages)
@@ -360,13 +526,17 @@ internal class Program
         out int decimals,
         out double pointThreshold,
         out double planeThreshold,
-        out string[] buildingFunctions)
+        out string[] buildingFunctions,
+        out string? metricsPath,
+        out bool verifyDatabase)
     {
         gmlFolderPath = string.Empty;
         decimals = 3;
         pointThreshold = 0.001;
         planeThreshold = 0.001;
         buildingFunctions = [];
+        metricsPath = null;
+        verifyDatabase = false;
 
         if (args.Length < 1)
             return false;
@@ -396,7 +566,24 @@ internal class Program
                 var functionsStr = arg[12..];
                 buildingFunctions = functionsStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             }
+            else if (arg.Equals("--metrics", StringComparison.OrdinalIgnoreCase))
+            {
+                metricsPath = string.Empty;
+            }
+            else if (arg.StartsWith("--metrics=", StringComparison.OrdinalIgnoreCase))
+            {
+                metricsPath = arg[10..];
+            }
+            else if (arg.Equals("--verify", StringComparison.OrdinalIgnoreCase))
+            {
+                verifyDatabase = true;
+            }
         }
+
+        if (metricsPath is not null)
+            metricsPath = string.IsNullOrWhiteSpace(metricsPath)
+                ? Path.Combine(gmlFolderPath, "CityGmlHealer.metrics.json")
+                : Path.GetFullPath(metricsPath);
 
         return !string.IsNullOrEmpty(gmlFolderPath);
     }
@@ -413,6 +600,8 @@ internal class Program
         Console.WriteLine("  --point-threshold=<n>       Point threshold (default: 0.001)");
         Console.WriteLine("  --plane-threshold=<n>       Plane threshold (default: 0.001)");
         Console.WriteLine("  --functions=<func1,func2>   Optional building function filter (comma-separated). If omitted, all buildings are processed.");
+        Console.WriteLine("  --metrics[=<json-path>]     Write timing, allocation and workload metrics.");
+        Console.WriteLine("  --verify                    Validate SQLite integrity and export invariants.");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");

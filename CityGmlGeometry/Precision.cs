@@ -1,5 +1,4 @@
 ﻿using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry;
@@ -52,14 +51,29 @@ public readonly struct Precision
     /// </summary>
     public string FormatXYZ(Vector256<double> vector)
     {
-        Span<char> buf = stackalloc char[96];
-        var handler = new DefaultInterpolatedStringHandler(2, 3, CultureInfo.InvariantCulture, buf);
-        handler.AppendFormatted(vector[0], _format);
-        handler.AppendLiteral(" ");
-        handler.AppendFormatted(vector[1], _format);
-        handler.AppendLiteral(" ");
-        handler.AppendFormatted(vector[2], _format);
-        return handler.ToStringAndClear();
+        Span<char> buf = stackalloc char[384];
+        if (!TryFormatXYZ(vector, buf, out int charsWritten))
+            throw new InvalidOperationException("The XYZ coordinate exceeds the formatting buffer.");
+        return new string(buf[..charsWritten]);
+    }
+
+    /// <summary>Formatiert XYZ ohne Zwischenstring direkt in den Zielpuffer.</summary>
+    public bool TryFormatXYZ(Vector256<double> vector, Span<char> destination, out int charsWritten)
+    {
+        charsWritten = 0;
+        for (int coordinate = 0; coordinate < 3; coordinate++)
+        {
+            if (coordinate != 0)
+            {
+                if ((uint)charsWritten >= (uint)destination.Length) return false;
+                destination[charsWritten++] = ' ';
+            }
+            if (!vector[coordinate].TryFormat(destination[charsWritten..], out int written,
+                _format, CultureInfo.InvariantCulture))
+                return false;
+            charsWritten += written;
+        }
+        return true;
     }
 
 }

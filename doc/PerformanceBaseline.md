@@ -1,0 +1,211 @@
+# Performance-Baseline
+
+Stand: 15. Juli 2026. Diese Baseline misst den unveränderten Produktionspfad ab
+`citygml2sqlite/Program.cs`, einschließlich GML-Import, Source-OBJ-Ausgabe, Healing und SQLite-Export.
+Die optionale Messung wird mit `--metrics[=<json-path>]` aktiviert. `--verify` prüft anschließend
+read-only die SQLite-Integrität und die Validitätsinvarianten; diese Prüfung liegt bewusst außerhalb
+der aufgezeichneten Performancezeit.
+
+## Reproduzierbarer Integrationstest
+
+```powershell
+.\tools\Test-CityGmlHealer.ps1 `
+  -TestDataPath 'E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestKlein'
+```
+
+Das Skript kopiert ausschließlich die GML-Datei in einen temporären Ordner. Datenbank und sonstige
+Dateien im Originalordner bleiben unverändert. Festgeschriebene Erwartungen:
+
+- 14 Buildings
+- 19 Eingabe-BuildingParts
+- 10 erfolgreich geheilte BuildingParts
+- 9 fehlgeschlagene BuildingParts
+- 10 Ausgabe-Solids
+- genau ein Source-OBJ je Eingabe-BuildingPart
+- SQLite `integrity_check=ok`
+- keine Verletzung der Validitätskette Building -> BuildingPart -> Surface -> Polygon -> LinearRing
+
+Getrimmter Release-Publish, Einzelmessung:
+
+| Kennzahl | Wert |
+|---|---:|
+| Laufzeit | 165,53 ms |
+| CPU-Zeit | 171,88 ms |
+| Peak Working Set | 47,62 MB |
+| Allokationen | 18,45 MB |
+| Gen0 / Gen1 / Gen2 | 2 / 1 / 0 |
+
+Die kleine Datei dient primär der Korrektheitsregression, nicht als stabiler Mikrobenchmark.
+
+## Optimierung 1: gebäudeweises Streaming
+
+`ReadCityGml.BuildingReader` hält nur noch das jeweils aktuelle Building im Speicher. `Program.cs`
+führt Import, Source-OBJ, Healing und SQLite-Export unmittelbar aus; die SQLite-Transaktion bleibt
+trotzdem bis zum validierten Dateiende offen. Ein später XML-Fehler verwirft daher alle partiellen
+Daten dieser GML-Datei. Erst danach wird ausschließlich der Dateifehler gespeichert.
+
+Vergleich auf demselben DDn-Workload und mit demselben Release-Publish:
+
+| Kennzahl | Ausgangsbasis | Streaming | Änderung |
+|---|---:|---:|---:|
+| Laufzeit | 109,54 s | 104,94 s | -4,2 % |
+| CPU-Zeit | 106,59 s | 102,14 s | -4,2 % |
+| Peak Working Set | 284.524.544 B | 144.879.616 B | -49,1 % |
+| Allokationen | 55.587.769.840 B | 55.628.262.976 B | +0,1 % |
+| Gen0 Collections | 6.719 | 6.642 | -1,1 % |
+| Gen1 Collections | 674 | 2.077 | +208,2 % |
+| Gen2 Collections | 112 | 52 | -53,6 % |
+
+Die nahezu gleiche Gesamtallokation ist plausibel: Es entstehen weiterhin dieselben DTOs, sie
+bleiben aber nicht mehr bis zum Ende einer großen GML-Datei erreichbar. Dadurch halbieren sich
+Peak Working Set und Gen2-Collections. Die häufigeren Gen1-Collections sind der erwartete Tausch
+gegen deutlich weniger langlebige Objekte. Sämtliche Workload- und Ergebniszähler sowie die
+SQLite-Größe von 787.767.296 Bytes stimmen mit der Ausgangsbasis überein. `integrity_check` liefert
+`ok`; alle sechs Validitätsinvarianten haben den Zähler null.
+
+## Optimierung 2: SQLite-Bulkaufbau und direkte Koordinatenformatierung
+
+Die sechs Sekundärindizes werden erst nach dem letzten Importdatensatz in einer Transaktion
+aufgebaut. Während des Imports muss SQLite die B-Bäume daher nicht bei jedem Insert pflegen. Die
+Arbeitsdatenbank verwendet ein Memory-Journal und `synchronous=OFF`; sie ist ohnehin eine
+wegwerfbare `.tmp`-Datei und wird erst nach vollständig erfolgreichem Abschluss zum sichtbaren
+Ergebnis umbenannt. Ein abgebrochener Lauf übernimmt niemals diese Datei.
+
+Zusätzlich schreibt `Precision.TryFormatXYZ` jede Koordinate über einen Stack-Puffer direkt in die
+`PosList`. Der vorher pro 3D-Punkt erzeugte temporäre XYZ-String entfällt.
+
+| Kennzahl | Nur Streaming | SQLite optimiert | Änderung |
+|---|---:|---:|---:|
+| Laufzeit | 104,94 s | 102,09 s | -2,7 % |
+| CPU-Zeit | 102,14 s | 102,73 s | +0,6 % |
+| Peak Working Set | 144.879.616 B | 145.334.272 B | +0,3 % |
+| Allokationen | 55.628.262.976 B | 54.725.242.816 B | -1,6 % |
+| SQLite-Schreibzeit | 32,86 s | 27,60 s | -16,0 % |
+| SQLite-Allokationen | 5,59 GiB | 5,04 GiB | -9,8 % |
+| nachträglicher Indexaufbau | - | 0,84 s | - |
+
+Gegenüber der ursprünglichen Ausgangsbasis beträgt die Laufzeitverbesserung insgesamt 6,8 %.
+Alle Workload- und Tabellenzähler bleiben identisch. Die Datenbank ist mit 783.376.384 Bytes etwas
+kleiner, weil die gesammelt aufgebauten Indizes kompakter gepackt sind. Alle sechs erwarteten
+Sekundärindizes sind vorhanden, `integrity_check=ok`, `foreign_key_check` liefert keine Zeile und
+alle Exportinvarianten bleiben erfüllt.
+
+## Optimierung 3: allokationsarmer OBJ-Export
+
+`BuildingPart.WriteObj` formatiert Double-Koordinaten und Vertexindizes über wiederverwendete
+Stack-Puffer direkt in den `StreamWriter`. Im Batch-Pfad entfällt außerdem der 95.337-mal
+wiederholte Verzeichnis-Check, weil `Program.cs` den vorhandenen GML-Ausgabeordner bereits vor dem
+Lauf validiert. Andere Aufrufer behalten über den Defaultparameter weiterhin die sichere
+Verzeichniserzeugung.
+
+| Kennzahl | Vor OBJ-Optimierung | Finaler Stand | Änderung |
+|---|---:|---:|---:|
+| Source-OBJ-Zeit | 18,74 s | 17,24 s | -8,0 % |
+| Source-OBJ-Allokationen | 2.775.998.848 B | 1.144.143.296 B | -58,8 % |
+| Gesamtallokationen | 54.725.242.816 B | 53.409.454.592 B | -2,4 % |
+
+Der abschließende DDn-Lauf benötigt 98,90 s bei 147.968.000 Bytes Peak Working Set. Gegenüber der
+ursprünglichen Baseline sind das 9,7 % weniger Laufzeit, 48,0 % weniger Peak-Speicher und 3,9 %
+weniger Gesamtallokationen. Alle Ergebniszähler, Integritätsprüfungen und Exportinvarianten bleiben
+unverändert.
+
+## Optimierung 4: direkter XmlReader-DTO-Parser
+
+Der gebäudeweise Reader erzeugt keinen temporären LINQ-to-XML-Baum mehr. Building-, Part-,
+Surface-, Polygon- und Ring-Daten werden direkt aus dem vorwärts laufenden `XmlReader` in die
+flachen DTO-Arrays übertragen. Nicht akzeptierte Gebäudefunktionen überspringen ihre nachfolgende
+Geometrie entsprechend der CityGML-Schema-Reihenfolge, bevor DTO-Listen entstehen.
+
+| Kennzahl | XElement-Streaming | Direkter XmlReader | Änderung |
+|---|---:|---:|---:|
+| Reader-Zeit | 28,05 s | 15,50 s | -44,7 % |
+| Reader-Allokationen | 22.973.768.824 B | 5.064.319.832 B | -78,0 % |
+| Gesamtlaufzeit | 98,75 s | 84,05 s | -14,9 % |
+| Gesamtallokationen | 51.648.966.568 B | 33.732.459.736 B | -34,7 % |
+| Gen2 Collections | 57 | 26 | -54,4 % |
+
+Gegenüber der ursprünglichen Baseline sinkt die Laufzeit damit um 23,3 %, der Peak Working Set um
+49,2 % und die Gesamtallokation um 39,3 %. Zusätzlich zum regulären `TestKlein`-Lauf wurde ein
+vollständig ausschließender Funktionsfilter geprüft; er erzeugt erwartungsgemäß keine Buildings,
+BuildingParts oder OBJ-Dateien. DDn behält alle Zähler und die Datenbankgröße von 783.376.384 Bytes
+bei; `--verify` ist erfolgreich.
+
+## DDn-Release-Baseline
+
+Konfiguration:
+
+- getrimmter, selbstenthaltener Release-Publish mit ReadyToRun
+- .NET 10.0.10, Windows x64
+- 16 logische Prozessoren, Workstation GC
+- `decimals=3`
+- `point-threshold=0.05`
+- `plane-threshold=0.02`
+- Functions `1000,1100,9998`
+
+Workload:
+
+| Kennzahl | Wert |
+|---|---:|
+| GML-Dateien | 99 |
+| Eingabegröße | 4.491.928.843 Bytes |
+| Buildings | 82.937 |
+| Eingabe-BuildingParts | 95.337 |
+| Surfaces | 1.144.438 |
+| Punkte | 6.385.647 |
+| erfolgreich geheilte BuildingParts | 74.473 |
+| fehlgeschlagene BuildingParts | 20.864 |
+| Ausgabe-Solids | 74.878 |
+| Source-OBJ-Dateien | 95.337 |
+| Source-OBJ-Größe | 0,251 GiB |
+| SQLite-Größe | 787.767.296 Bytes |
+
+Gesamtmessung:
+
+| Kennzahl | Wert |
+|---|---:|
+| Laufzeit | 109,54 s |
+| CPU-Zeit | 106,59 s |
+| Peak Working Set | 284,52 MB |
+| Allokationen | 55.587.769.840 Bytes |
+| Gen0 / Gen1 / Gen2 | 6.719 / 674 / 112 |
+
+Äußere Phasen:
+
+| Phase | Laufzeit | Allokationen |
+|---|---:|---:|
+| ReadCityGml | 38,44 s | 23,04 GiB |
+| SqliteWrite | 32,89 s | 5,58 GiB |
+| Healing | 20,72 s | 20,37 GiB |
+| SourceObjExport | 17,05 s | 2,58 GiB |
+| DatabaseSetup | 0,03 s | < 0,01 GiB |
+
+Healer-Phasen:
+
+| Phase | Laufzeit | Allokationen |
+|---|---:|---:|
+| CoordinateRepair | 6,75 s | 3,66 GiB |
+| CollinearCleanup | 4,55 s | 6,32 GiB |
+| SurfaceIngest | 4,11 s | 3,78 GiB |
+| InitialGeometry | 2,49 s | 2,34 GiB |
+| SurfaceExport | 1,05 s | 2,18 GiB |
+| StitchingAndBoundaryAlignment | 0,97 s | 1,19 GiB |
+| SurfaceMerge | 0,56 s | 0,47 GiB |
+| HoleClosing | 0,01 s | < 0,01 GiB |
+
+Die separat ausgeführte Prüfung der 0,734-GiB-Datenbank dauerte 2,51 Sekunden. Ergebnis:
+`integrity_check=ok` und jeweils null Verstöße gegen alle sechs Exportinvarianten.
+
+## Interpretation
+
+Die aktuelle Laufzeit ist bereits gut, der GC-Druck ist aber hoch: Die kumulierten Allokationen
+entsprechen mehr als dem Zwölffachen der GML-Eingabegröße. Die Messung bestätigt als erste
+Optimierungsziele:
+
+1. GML-Reader gebäudeweise streamen und dessen temporäre XML-/DTO-Allokationen reduzieren.
+2. Healer-Workspace über BuildingParts hinweg wiederverwenden.
+3. Allokationen in `CollinearCleanup`, `CoordinateRepair`, `SurfaceIngest` und `SurfaceExport`
+   gezielt reduzieren.
+4. PosList- und OBJ-Formatierung ohne temporäre Zeichenkette je Punkt implementieren.
+
+Jeder weitere Performance-Umbau wird zuerst mit `TestKlein` validiert und anschließend mit denselben
+DDn-Parametern gegen diese Baseline verglichen.

@@ -60,7 +60,7 @@ public static class Healer
     /// unveränderte Original), damit Aufrufer einheitlich auf das QualityResult zugreifen können.
     /// </summary>
     public static bool TryHeal(in Precision precision, BuildingPart buildingPart,
-        out BuildingPart[] healedBuildingParts)
+        out BuildingPart[] healedBuildingParts, HealingMetrics? metrics = null)
     {
         healedBuildingParts = [buildingPart];
 
@@ -71,50 +71,68 @@ public static class Healer
         {
             var mesh = new SolidMesh(buildingPart.Points, buildingPart.Anchor);
 
-            if (!InitialGeometry.TryPrepare(in precision, buildingPart, mesh, out var perSurfaceRings))
+            bool prepared;
+            SurfaceRingData?[] perSurfaceRings;
+            using (metrics?.Measure(HealingPhase.InitialGeometry) ?? default)
+                prepared = InitialGeometry.TryPrepare(
+                    in precision, buildingPart, mesh, out perSurfaceRings);
+            if (!prepared)
                 return false;
 
-            if (!SurfaceIngest.TryIngestAll(in precision, mesh, buildingPart, perSurfaceRings))
+            bool ingested;
+            using (metrics?.Measure(HealingPhase.SurfaceIngest) ?? default)
+                ingested = SurfaceIngest.TryIngestAll(
+                    in precision, mesh, buildingPart, perSurfaceRings);
+            if (!ingested)
                 return false;
 
             List<int> openHalfEdges = [];
             bool boundariesAligned = false;
-            for (int guard = 0; guard < 16; guard++)
+            using (metrics?.Measure(HealingPhase.StitchingAndBoundaryAlignment) ?? default)
             {
-                if (!Stitching.TryStitchAll(mesh, out openHalfEdges))
-                    return false;
-                if (!HoleClosing.TryAlignOpenBoundaries(
-                    in precision, mesh, openHalfEdges, out bool changed))
-                    return false;
-                if (!changed)
+                for (int guard = 0; guard < 16; guard++)
                 {
-                    boundariesAligned = true;
-                    break;
+                    if (!Stitching.TryStitchAll(mesh, out openHalfEdges))
+                        return false;
+                    if (!HoleClosing.TryAlignOpenBoundaries(
+                        in precision, mesh, openHalfEdges, out bool changed))
+                        return false;
+                    if (!changed)
+                    {
+                        boundariesAligned = true;
+                        break;
+                    }
                 }
             }
             if (!boundariesAligned)
                 return false;
 
-            if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges))
-                return false;
+            using (metrics?.Measure(HealingPhase.HoleClosing) ?? default)
+                if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges))
+                    return false;
 
             // Neue Lochflächen (eine plane Surface oder mehrere Ear-Clipping-Dreiecke) werden erst
             // durch diesen vollständigen Durchlauf orientiert und ihrer Solid-Komponente zugeordnet.
             if (openHalfEdges.Count > 0)
             {
-                if (!Stitching.TryStitchAll(mesh, out var remainingOpen) || remainingOpen.Count != 0)
-                    return false;
+                using (metrics?.Measure(HealingPhase.Restitching) ?? default)
+                    if (!Stitching.TryStitchAll(mesh, out var remainingOpen)
+                        || remainingOpen.Count != 0)
+                        return false;
             }
 
-            SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, buildingPart);
+            using (metrics?.Measure(HealingPhase.SurfaceMerge) ?? default)
+                SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, buildingPart);
 
             // Eigene Hauptphase: solid-weite Kantenvereinfachung mit gemeinsamer, transaktionaler
             // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.
-            if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh))
-                return false;
+            using (metrics?.Measure(HealingPhase.CollinearCleanup) ?? default)
+                if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh))
+                    return false;
 
-            if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh))
-                return false;
+            using (metrics?.Measure(HealingPhase.CoordinateRepair) ?? default)
+                if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh))
+                    return false;
 
 #if DEBUG
             // Netz-Snapshot VOR dem Export -- nuetzlich, weil Export (Ring-Rekonstruktion) bei einem
@@ -123,7 +141,10 @@ public static class Healer
             mesh.WriteObj(debugName, System.IO.Path.GetDirectoryName(Environment.ProcessPath), "mesh");
 #endif
 
-            bool exported = Export.SurfaceExport.TryCreateHealedBuildingParts(in precision, buildingPart, mesh, out healedBuildingParts);
+            bool exported;
+            using (metrics?.Measure(HealingPhase.SurfaceExport) ?? default)
+                exported = Export.SurfaceExport.TryCreateHealedBuildingParts(
+                    in precision, buildingPart, mesh, out healedBuildingParts);
 #if DEBUG
             if (exported)
             {

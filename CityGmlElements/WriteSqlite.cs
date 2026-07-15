@@ -41,6 +41,9 @@ public static class WriteSqlite
         create table RepairActions(Id integer primary key, OwnerType text not null, OwnerId integer not null,
             OwnerSubIndex integer not null default -1, Code text not null, Outcome text not null, Stage text not null,
             TargetKind text not null, TargetGmlId text, ResolvedIssueCodes text, Parameters text);
+        """;
+
+    private const string IndexSchema = """
         create index Buildings_FileId_ix on Buildings(FileId);
         create index BuildingParts_BuildingId_ix on BuildingParts(BuildingId);
         create index Surfaces_BuildingPartId_ix on Surfaces(BuildingPartId);
@@ -63,6 +66,7 @@ public static class WriteSqlite
     public sealed class SqliteWriteContext : IDisposable
     {
         private readonly SqliteCommand _file;
+        private readonly SqliteCommand _fileUpdate;
         private readonly SqliteCommand _building;
         private readonly SqliteCommand _buildingUpdate;
         private readonly SqliteCommand _part;
@@ -77,6 +81,9 @@ public static class WriteSqlite
             _file = Prepare(connection, transaction,
                 "insert into CityGmlFiles(Filename,IsValid,Log) values(@name,@valid,@log) returning Id",
                 ("@name", SqliteType.Text), ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _fileUpdate = Prepare(connection, transaction,
+                "update CityGmlFiles set IsValid=@valid,Log=@log where Id=@id",
+                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text), ("@id", SqliteType.Integer));
             _building = Prepare(connection, transaction,
                 "insert into Buildings(BuildingIdGml,FileId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log) returning Id",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
@@ -137,6 +144,16 @@ public static class WriteSqlite
         {
             Set(_file, "@name", value.Filename); Set(_file, "@valid", value.IsValid ? 1 : 0); Set(_file, "@log", value.Log);
             int id = ExecuteId(_file); InsertQuality("CityGmlFile", id, -1, value.Quality); return id;
+        }
+
+        public void CompleteFile(int id, CityGmlFile value)
+        {
+            Set(_fileUpdate, "@valid", value.IsValid ? 1 : 0);
+            Set(_fileUpdate, "@log", value.Log);
+            Set(_fileUpdate, "@id", id);
+            if (_fileUpdate.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException($"CityGmlFile {id} not found.");
+            InsertQuality("CityGmlFile", id, -1, value.Quality);
         }
 
         public int InsertBuilding(int parent, Building value)
@@ -203,7 +220,8 @@ public static class WriteSqlite
         public void Dispose()
         {
             _repair.Dispose(); _issue.Dispose(); _ring.Dispose(); _polygon.Dispose(); _surface.Dispose();
-            _part.Dispose(); _buildingUpdate.Dispose(); _building.Dispose(); _file.Dispose();
+            _part.Dispose(); _buildingUpdate.Dispose(); _building.Dispose();
+            _fileUpdate.Dispose(); _file.Dispose();
         }
     }
 
@@ -222,7 +240,10 @@ public static class WriteSqlite
             connection = new SqliteConnection(builder.ToString()); connection.Open();
             using (var pragma = connection.CreateCommand())
             {
-                pragma.CommandText = "PRAGMA foreign_keys=ON";
+                // Die sichtbare Datenbank entsteht erst nach einem vollständig erfolgreichen Lauf
+                // durch atomisches Umbenennen der Temp-Datei. Für diese wegwerfbare Arbeitsdatei
+                // sind persistentes Journal und synchrone Flushes daher nicht erforderlich.
+                pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF";
                 pragma.ExecuteNonQuery();
             }
             using var transaction = connection.BeginTransaction();
@@ -239,7 +260,23 @@ public static class WriteSqlite
         }
     }
 
+    /// <summary>
+    /// Erstellt die nur für Abfragen benötigten Sekundärindizes gesammelt nach dem Import. Dadurch
+    /// müssen sie nicht während jedes einzelnen Hierarchie-Inserts gepflegt werden.
+    /// </summary>
+    public static void CompleteDatabase(SqliteConnection connection)
+    {
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = IndexSchema;
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
     public static bool WriteToSqlite(SqliteWriteContext context, CityGmlFile file, out int id) { id = context.InsertFile(file); return true; }
+    public static void CompleteCityGmlFile(SqliteWriteContext context, int id, CityGmlFile file)
+        => context.CompleteFile(id, file);
     public static bool WriteToSqlite(SqliteWriteContext context, int fileId, Building building, out int id) { id = context.InsertBuilding(fileId, building); return true; }
     public static bool TryUpdateBuildingValidity(SqliteWriteContext context, int id, bool valid, string log) { context.UpdateBuildingValidity(id, valid, log); return true; }
 
@@ -307,11 +344,14 @@ public static class WriteSqlite
             ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> values,
             System.Runtime.Intrinsics.Vector256<double> anchor, StringBuilder target)
         {
+            Span<char> buffer = stackalloc char[384];
             foreach (var relative in values)
             {
                 var point = relative + anchor;
                 if (target.Length > 0) target.Append(' ');
-                target.Append(precision.FormatXYZ(point));
+                if (!precision.TryFormatXYZ(point, buffer, out int charsWritten))
+                    throw new InvalidOperationException("The XYZ coordinate exceeds the formatting buffer.");
+                target.Append(buffer[..charsWritten]);
             }
         }
     }

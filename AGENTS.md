@@ -14,12 +14,18 @@ dotnet build CityGmlHealer.slnx
 
 # Ausführen (CLI-Einstiegspunkt)
 dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
+
+# Reproduzierbarer TestKlein-Integrationslauf auf einer temporaeren Kopie
+.\tools\Test-CityGmlHealer.ps1 -TestDataPath "E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestKlein"
 ```
 
 - Argumente: Ordner mit `*.gml`-Dateien (Pflicht), `--decimals`, `--point-threshold`, `--plane-threshold`, `--functions` (Filter auf CityGML-Gebäudefunktions-Codes, z. B. 1000 = Wohngebäude).
 - Es gibt **keine Testprojekte** in der Solution.
 - Zielframework ist **net10.0** (CityGmlGeometry) bzw. **net10.0-windows** (übrige Projekte, wegen `SQLitePCLRaw.bundle_winsqlite3`). Nur x64.
 - Reale Startargumente für das Debugging stehen in `citygml2sqlite/Properties/launchSettings.json` (verweist auf lokale Testdaten unter `E:\Arbeit\...`).
+- `--metrics[=<json-path>]` schreibt Laufzeit-, Allokations-, Workload- und Healer-Phasenmessungen;
+  `--verify` prüft danach SQLite-Integrität und Exportinvarianten. Die aktuelle Release-Baseline für
+  `TestKlein` und `DDn` steht in `doc/PerformanceBaseline.md`.
 
 ## Architektur
 
@@ -33,7 +39,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
 
 2. **CityGmlElements** — CityGML-Domänenmodell und I/O.
    - `Elements/`: `CityGmlFile` → `Building` → `BuildingPart` → `Surface` → `Polygon` → `LinearRing`; `SurfaceType` (Ground/Roof/Wall).
-   - `ReadCityGml`: XML-Parsing (LINQ to XML, CityGML-1.0-Namespaces), filtert Gebäude nach Funktionscodes.
+   - `ReadCityGml`: gebäudeweises, DOM-freies XML-Streaming direkt in DTOs; filtert Gebäude nach Funktionscodes.
    - `Quality/`: versionsneutrales, an die CityGML Quality ADE angelehntes Modell aus `QualityResult`, lokalisierten `QualityIssue`s und getrennten `RepairAction`s.
    - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3).
 

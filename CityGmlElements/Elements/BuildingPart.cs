@@ -33,24 +33,33 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
         return true;
     }
 
-    public bool WriteObj(string? directoryPath = null, string? suffix = null)
+    public bool WriteObj(string? directoryPath = null, string? suffix = null,
+        bool ensureDirectoryExists = true)
     {
         bool hasValidLayout = HasValidLayout();
         string id = $"{BuildingGmlId}{(string.IsNullOrEmpty(PartGmlId) ? "" : $"_{PartGmlId}")}";
         string filename = $"{id}{(string.IsNullOrEmpty(suffix) ? "_buildingPart" : $"_{suffix}")}.obj";
         string filePath = string.IsNullOrEmpty(directoryPath) ? filename : Path.Combine(directoryPath, filename);
         string? directory = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        if (ensureDirectoryExists && !string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
 
         using var writer = new StreamWriter(filePath, false, System.Text.Encoding.UTF8);
         writer.WriteLine("# CityGmlHealer OBJ export");
         writer.WriteLine($"o {id}");
         if (Points.Length == 0) writer.WriteLine("# No source vertices are available.");
         var culture = System.Globalization.CultureInfo.InvariantCulture;
+        Span<char> numberBuffer = stackalloc char[32];
         foreach (var relative in Points)
         {
             var point = relative + Anchor;
-            writer.WriteLine($"v {point[0].ToString("R", culture)} {point[1].ToString("R", culture)} {point[2].ToString("R", culture)}");
+            writer.Write("v ");
+            WriteDouble(writer, point[0], culture, numberBuffer);
+            writer.Write(' ');
+            WriteDouble(writer, point[1], culture, numberBuffer);
+            writer.Write(' ');
+            WriteDouble(writer, point[2], culture, numberBuffer);
+            writer.WriteLine();
         }
 
         if (!hasValidLayout)
@@ -71,12 +80,27 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
                     int end = RingPointIndices[ring + 1];
                     writer.WriteLine($"g {surface.SurfaceType}_{polygon.GmlId}");
                     writer.Write("f");
-                    for (int point = start; point < end; point++) writer.Write($" {point + 1}");
+                    for (int point = start; point < end; point++)
+                    {
+                        writer.Write(' ');
+                        if (!(point + 1).TryFormat(numberBuffer, out int charsWritten,
+                            provider: culture))
+                            throw new InvalidOperationException("The OBJ vertex index exceeds the formatting buffer.");
+                        writer.Write(numberBuffer[..charsWritten]);
+                    }
                     writer.WriteLine();
                 }
                 globalPolygon++;
             }
         }
         return true;
+
+        static void WriteDouble(StreamWriter target, double value,
+            IFormatProvider formatProvider, Span<char> buffer)
+        {
+            if (!value.TryFormat(buffer, out int charsWritten, "R", formatProvider))
+                throw new InvalidOperationException("The OBJ coordinate exceeds the formatting buffer.");
+            target.Write(buffer[..charsWritten]);
+        }
     }
 }

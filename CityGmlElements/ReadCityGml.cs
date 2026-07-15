@@ -2,21 +2,30 @@ using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 using CityGmlGeometry;
 
-using System.Runtime.Intrinsics;
 using System.Xml;
-using System.Xml.Linq;
 
 namespace CityGmlElements;
 
 /// <summary>Versionsneutraler CityGML-Reader für die in der Healing-Pipeline benötigte Building-Geometrie.</summary>
-public static class ReadCityGml
+public static partial class ReadCityGml
 {
-    private static readonly XNamespace Gml = "http://www.opengis.net/gml";
+    private const string GmlNamespace = "http://www.opengis.net/gml";
 
-    public static CityGmlFile ReadCityGmlFile(in Precision precision, in string gmlFilePath, string[] buildingFunctions)
+    /// <summary>
+    /// Öffnet eine CityGML-Datei für die gebäudeweise Verarbeitung. Der Reader hält nie mehr als
+    /// das aktuell gelesene <see cref="Building"/> im Speicher. Sein endgültiges Dateiergebnis steht
+    /// nach dem Ende der Enumeration in <see cref="BuildingReader.Result"/>.
+    /// </summary>
+    public static bool TryOpenCityGmlFile(in Precision precision, string gmlFilePath,
+        string[] buildingFunctions, out BuildingReader buildingReader, out CityGmlFile file)
     {
+        buildingReader = null!;
         if (string.IsNullOrWhiteSpace(gmlFilePath) || !File.Exists(gmlFilePath))
-            return new CityGmlFile(gmlFilePath ?? string.Empty, [], FailedFileQuality("IO_FILE_NOT_FOUND", gmlFilePath));
+        {
+            file = new CityGmlFile(gmlFilePath ?? string.Empty, [],
+                FailedFileQuality("IO_FILE_NOT_FOUND", gmlFilePath));
+            return false;
+        }
 
         var acceptedFunctions = buildingFunctions.Length == 0
             ? null
@@ -24,221 +33,129 @@ public static class ReadCityGml
 
         try
         {
-            using var stream = new FileStream(gmlFilePath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                bufferSize: 128 * 1024, FileOptions.SequentialScan);
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings
-            {
-                DtdProcessing = DtdProcessing.Prohibit,
-                IgnoreComments = true,
-                IgnoreProcessingInstructions = true,
-                CloseInput = false,
-            });
-            var buildings = new List<Building>();
-            while (reader.Read())
-            {
-                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Building"
-                    || !reader.NamespaceURI.Contains("citygml", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var element = (XElement)XNode.ReadFrom(reader);
-                if (TryReadBuilding(in precision, acceptedFunctions, element, buildings.Count, out var building))
-                    buildings.Add(building);
-            }
-
-            var issues = new List<QualityIssue>();
-            if (buildings.Count == 0 || !buildings.Any(static building => building.IsValid))
-                issues.Add(Issue("SE_CITYMODEL_NO_VALID_BUILDINGS", GeometryTargetKind.CityModel));
-            return new CityGmlFile(Path.GetFileName(gmlFilePath), [.. buildings], CreateQuality(issues, []));
+            buildingReader = new BuildingReader(in precision, gmlFilePath, acceptedFunctions);
+            file = buildingReader.Result;
+            return true;
         }
         catch (Exception exception) when (exception is XmlException or IOException or UnauthorizedAccessException)
         {
-            return new CityGmlFile(Path.GetFileName(gmlFilePath), [],
+            file = new CityGmlFile(Path.GetFileName(gmlFilePath), [],
                 FailedFileQuality("XML_READ_FAILED", exception.Message));
+            return false;
         }
     }
 
-    private static bool TryReadBuilding(in Precision precision, HashSet<string>? acceptedFunctions,
-        XElement element, int buildingIndex, out Building building)
+    /// <summary>
+    /// Zustandsbehafteter Vorwärtsreader. Ein <c>false</c> von <see cref="TryReadNext"/> bedeutet
+    /// entweder reguläres Dateiende (<see cref="Succeeded"/> ist dann <c>true</c>) oder einen
+    /// Lese-/XML-Fehler. So kann der Aufrufer die gesamte Dateitransaktion atomar committen oder
+    /// zurückrollen, ohne alle Buildings gleichzeitig vorzuhalten.
+    /// </summary>
+    public sealed class BuildingReader : IDisposable
     {
-        building = null!;
-        if (acceptedFunctions is not null)
+        private readonly Precision _precision;
+        private readonly string _fileName;
+        private readonly HashSet<string>? _acceptedFunctions;
+        private readonly FileStream _stream;
+        private readonly XmlReader _reader;
+        private int _buildingCount;
+        private bool _hasValidBuilding;
+        private bool _completed;
+        private bool _disposed;
+
+        internal BuildingReader(in Precision precision, string path, HashSet<string>? acceptedFunctions)
         {
-            bool accepted = element.Elements().Where(static child => child.Name.LocalName == "function")
-                .Select(static child => NormalizeFunction(child.Value))
-                .Any(acceptedFunctions.Contains);
-            if (!accepted) return false;
-        }
-
-        var issues = new List<QualityIssue>();
-        var repairs = new List<RepairAction>();
-        string? originalId = element.Attribute(Gml + "id")?.Value.Trim();
-        string buildingId = EnsureId(originalId, $"building_{buildingIndex}", GeometryTargetKind.Building, issues, repairs);
-        var attributes = ReadAttributes(element);
-        var parts = new List<BuildingPart>();
-        var partContainers = element.Elements().Where(static child => child.Name.LocalName == "consistsOfBuildingPart");
-        int partIndex = 0;
-        foreach (var container in partContainers)
-        {
-            var partElement = container.Elements().FirstOrDefault(static child => child.Name.LocalName == "BuildingPart");
-            if (partElement is null) continue;
-            parts.Add(ReadBuildingPart(in precision, partElement, buildingId, partIndex++));
-        }
-
-        if (parts.Count == 0)
-            parts.Add(ReadGeometryOwner(in precision, element, buildingId, null, attributes));
-        if (!parts.Any(static part => part.IsValid))
-            issues.Add(Issue("SE_BUILDING_NO_VALID_BUILDING_PARTS", GeometryTargetKind.Building, buildingId));
-
-        building = new Building(buildingId, attributes, [.. parts], CreateQuality(issues, repairs));
-        return true;
-    }
-
-    private static BuildingPart ReadBuildingPart(in Precision precision, XElement element,
-        string buildingId, int partIndex)
-    {
-        var issues = new List<QualityIssue>();
-        var repairs = new List<RepairAction>();
-        string? originalId = element.Attribute(Gml + "id")?.Value.Trim();
-        string partId = EnsureId(originalId, $"{buildingId}__part_{partIndex}",
-            GeometryTargetKind.BuildingPart, issues, repairs);
-        return ReadGeometryOwner(in precision, element, buildingId, partId, ReadAttributes(element), issues, repairs);
-    }
-
-    private static BuildingPart ReadGeometryOwner(in Precision precision, XElement element,
-        string buildingId, string? partId, Dictionary<string, string> attributes,
-        List<QualityIssue>? ownerIssues = null, List<RepairAction>? ownerRepairs = null)
-    {
-        ownerIssues ??= [];
-        ownerRepairs ??= [];
-        var points = new List<Vector256<double>>();
-        var surfacePolygonOffsets = new List<int> { 0 };
-        var polygonRingOffsets = new List<int> { 0 };
-        var ringPointOffsets = new List<int> { 0 };
-        var surfaces = ReadSurfaces(in precision, element, points, surfacePolygonOffsets,
-            polygonRingOffsets, ringPointOffsets, out var min, out var max);
-
-        AddBuildingPartStructureIssues(surfaces, partId ?? buildingId, ownerIssues);
-        if (points.Count == 0)
-            min = max = Vector256<double>.Zero;
-
-        // Ein einziges, dauerhaftes Koordinatensystem fuer die gesamte weitere Pipeline. Der Anchor
-        // liegt selbst auf dem konfigurierten Dezimalraster; damit ist spaeteres Runden relativer
-        // Koordinaten exakt aequivalent zum Runden der absoluten Exportkoordinaten.
-        var anchor = min + ((max - min) * 0.5);
-        double anchorScale = double.Exp10(precision.Decimals);
-        anchor = Vector256.Round(anchor * anchorScale) / anchorScale;
-        if (points.Count != 0)
-        {
-            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(points);
-            for (int i = 0; i < span.Length; i++)
-                span[i] -= anchor;
-            min -= anchor;
-            max -= anchor;
-        }
-
-        return new BuildingPart(buildingId, partId, attributes, CreateQuality(ownerIssues, ownerRepairs),
-            anchor, min, max, [.. points], [.. surfacePolygonOffsets], [.. polygonRingOffsets],
-            [.. ringPointOffsets], surfaces);
-    }
-
-    private static Surface[] ReadSurfaces(in Precision precision, XElement parent,
-        List<Vector256<double>> points, List<int> surfacePolygonOffsets,
-        List<int> polygonRingOffsets, List<int> ringPointOffsets,
-        out Vector256<double> min, out Vector256<double> max)
-    {
-        var surfaces = new List<Surface>();
-        min = Vector256.Create(double.MaxValue);
-        max = Vector256.Create(double.MinValue);
-
-        foreach (var boundedBy in parent.Elements().Where(static child => child.Name.LocalName == "boundedBy"))
-        {
-            var surfaceElement = boundedBy.Elements().FirstOrDefault(static child =>
-                child.Name.LocalName is "GroundSurface" or "WallSurface" or "RoofSurface");
-            if (surfaceElement is null) continue;
-            int surfaceIndex = surfaces.Count;
-            SurfaceType type = surfaceElement.Name.LocalName switch
+            _precision = precision;
+            _fileName = Path.GetFileName(path);
+            _acceptedFunctions = acceptedFunctions;
+            _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 128 * 1024, FileOptions.SequentialScan);
+            try
             {
-                "GroundSurface" => SurfaceType.Ground,
-                "RoofSurface" => SurfaceType.Roof,
-                _ => SurfaceType.Wall,
-            };
-            var surfaceIssues = new List<QualityIssue>();
-            var surfaceRepairs = new List<RepairAction>();
-            string surfaceId = EnsureId(surfaceElement.Attribute(Gml + "id")?.Value.Trim(),
-                $"surface_{surfaceIndex}", GeometryTargetKind.Surface, surfaceIssues, surfaceRepairs);
-            var polygons = new List<Polygon>();
-
-            foreach (var polygonElement in surfaceElement.Descendants()
-                .Where(static descendant => descendant.Name.LocalName == "Polygon"))
-            {
-                int polygonIndex = polygonRingOffsets.Count - 1;
-                var polygonIssues = new List<QualityIssue>();
-                var polygonRepairs = new List<RepairAction>();
-                string polygonId = EnsureId(polygonElement.Attribute(Gml + "id")?.Value.Trim(),
-                    $"{surfaceId}__polygon_{polygons.Count}", GeometryTargetKind.Polygon,
-                    polygonIssues, polygonRepairs);
-                var rings = new List<LinearRing>();
-
-                var exterior = polygonElement.Elements().FirstOrDefault(static child => child.Name.LocalName == "exterior");
-                if (exterior is null)
+                _reader = XmlReader.Create(_stream, new XmlReaderSettings
                 {
-                    polygonIssues.Add(Issue(QualityCodes.PolygonMissingExterior, GeometryTargetKind.Polygon, polygonId,
-                        surfaceIndex, polygonIndex));
-                    rings.Add(InvalidRing(QualityCodes.PolygonMissingExterior, surfaceId, surfaceIndex, polygonIndex, 0));
-                    ringPointOffsets.Add(points.Count);
-                }
-                else
-                {
-                    rings.Add(ReadRing(in precision, exterior, points, ringPointOffsets, ref min, ref max,
-                        surfaceId, surfaceIndex, polygonIndex, 0, polygonIssues));
-                }
-
-                foreach (var interior in polygonElement.Elements().Where(static child => child.Name.LocalName == "interior"))
-                    rings.Add(ReadRing(in precision, interior, points, ringPointOffsets, ref min, ref max,
-                        surfaceId, surfaceIndex, polygonIndex, rings.Count, polygonIssues));
-
-                polygonRingOffsets.Add(ringPointOffsets.Count - 1);
-                polygons.Add(new Polygon(polygonId, CreateQuality(polygonIssues, polygonRepairs), [.. rings]));
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    IgnoreComments = true,
+                    IgnoreProcessingInstructions = true,
+                    CloseInput = false,
+                });
             }
-
-            if (polygons.Count == 0 || !polygons.Any(static polygon => polygon.Quality.IsValid))
-                surfaceIssues.Add(Issue(QualityCodes.SurfaceNoValidPolygons, GeometryTargetKind.Surface,
-                    surfaceId, surfaceIndex));
-            else if (polygons.Any(static polygon => !polygon.Quality.IsValid))
-                surfaceIssues.Add(Issue(QualityCodes.SurfaceInvalidPolygon, GeometryTargetKind.Surface,
-                    surfaceId, surfaceIndex));
-            surfacePolygonOffsets.Add(polygonRingOffsets.Count - 1);
-            surfaces.Add(new Surface(type, surfaceId, ReadAttributes(surfaceElement),
-                CreateQuality(surfaceIssues, surfaceRepairs), [.. polygons]));
+            catch
+            {
+                _stream.Dispose();
+                throw;
+            }
+            Result = new CityGmlFile(_fileName, [], QualityResult.NotValidated);
         }
-        return [.. surfaces];
-    }
 
-    private static LinearRing ReadRing(in Precision precision, XElement ringContainer,
-        List<Vector256<double>> points, List<int> ringPointOffsets,
-        ref Vector256<double> min, ref Vector256<double> max, string surfaceId,
-        int surfaceIndex, int polygonIndex, int ringIndex, List<QualityIssue> polygonIssues)
-    {
-        string? posList = ringContainer.Descendants().FirstOrDefault(static element => element.Name.LocalName == "posList")?.Value;
-        var target = new GeometryTarget(GeometryTargetKind.LinearRing, surfaceId,
-            surfaceIndex, polygonIndex, ringIndex);
-        string? errorCode = null;
-        if (string.IsNullOrWhiteSpace(posList)
-            || !LinearRing.TryParsePosList(in precision, posList, points, out errorCode,
-                out bool closureAdjusted, ref min, ref max))
+        public bool Succeeded { get; private set; }
+
+        public CityGmlFile Result { get; private set; }
+
+        public bool TryReadNext(out Building building)
         {
-            string code = errorCode ?? QualityCodes.XmlInvalidPosList;
-            var issue = new QualityIssue(code, QualitySeverity.Error, QualityStage.Import, target, []);
-            polygonIssues.Add(new QualityIssue(QualityCodes.PolygonInvalidRing, QualitySeverity.Error,
-                QualityStage.Import, target, [new("cause", code)]));
-            ringPointOffsets.Add(points.Count);
-            return new LinearRing(new QualityResult(ValidationStatus.Invalid, [issue], []));
+            building = null!;
+            if (_completed) return false;
+
+            try
+            {
+                while (_reader.Read())
+                {
+                    if (_reader.NodeType != XmlNodeType.Element || _reader.LocalName != "Building"
+                        || !_reader.NamespaceURI.Contains("citygml", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (!TryReadBuilding(in _precision, _acceptedFunctions, _reader,
+                        _buildingCount, out building))
+                        continue;
+
+                    _buildingCount++;
+                    _hasValidBuilding |= building.IsValid;
+                    return true;
+                }
+
+                CompleteSuccessfully();
+            }
+            catch (Exception exception) when (exception is XmlException or IOException or UnauthorizedAccessException)
+            {
+                CompleteWithFailure("XML_READ_FAILED", exception.Message);
+            }
+            return false;
         }
 
-        ringPointOffsets.Add(points.Count);
-        if (!closureAdjusted) return new LinearRing(QualityResult.Valid);
-        var repair = new RepairAction(QualityCodes.RingClosureAdjusted, RepairOutcome.Applied,
-            QualityStage.Import, target, [], []);
-        return new LinearRing(new QualityResult(ValidationStatus.Valid, [], [repair]));
+        public void Dispose()
+        {
+            if (!_completed)
+                CompleteWithFailure("XML_READ_ABORTED", "CityGML reading was stopped before the end of the file.");
+            DisposeResources();
+        }
+
+        private void CompleteSuccessfully()
+        {
+            var issues = new List<QualityIssue>();
+            if (_buildingCount == 0 || !_hasValidBuilding)
+                issues.Add(Issue("SE_CITYMODEL_NO_VALID_BUILDINGS", GeometryTargetKind.CityModel));
+            Result = new CityGmlFile(_fileName, [], CreateQuality(issues, []));
+            Succeeded = true;
+            _completed = true;
+            DisposeResources();
+        }
+
+        private void CompleteWithFailure(string code, string? detail)
+        {
+            Result = new CityGmlFile(_fileName, [], FailedFileQuality(code, detail));
+            Succeeded = false;
+            _completed = true;
+            DisposeResources();
+        }
+
+        private void DisposeResources()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _reader.Dispose();
+            _stream.Dispose();
+        }
     }
 
     private static LinearRing InvalidRing(string code, string id, int surface, int polygon, int ring)
@@ -247,13 +164,27 @@ public static class ReadCityGml
 
     private static void AddBuildingPartStructureIssues(Surface[] surfaces, string id, List<QualityIssue> issues)
     {
-        var valid = surfaces.Where(static surface => surface.Quality.IsValid).ToArray();
-        if (valid.Length == 0) issues.Add(Issue(QualityCodes.BuildingPartNoValidSurfaces, GeometryTargetKind.BuildingPart, id));
-        if (!valid.Any(static surface => surface.SurfaceType == SurfaceType.Ground))
+        int validCount = 0;
+        int wallCount = 0;
+        bool hasGround = false;
+        bool hasRoof = false;
+        foreach (var surface in surfaces)
+        {
+            if (!surface.Quality.IsValid) continue;
+            validCount++;
+            switch (surface.SurfaceType)
+            {
+                case SurfaceType.Ground: hasGround = true; break;
+                case SurfaceType.Roof: hasRoof = true; break;
+                case SurfaceType.Wall: wallCount++; break;
+            }
+        }
+        if (validCount == 0) issues.Add(Issue(QualityCodes.BuildingPartNoValidSurfaces, GeometryTargetKind.BuildingPart, id));
+        if (!hasGround)
             issues.Add(Issue(QualityCodes.BuildingPartMissingGround, GeometryTargetKind.BuildingPart, id));
-        if (!valid.Any(static surface => surface.SurfaceType == SurfaceType.Roof))
+        if (!hasRoof)
             issues.Add(Issue(QualityCodes.BuildingPartMissingRoof, GeometryTargetKind.BuildingPart, id));
-        if (valid.Count(static surface => surface.SurfaceType == SurfaceType.Wall) < 3)
+        if (wallCount < 3)
             issues.Add(Issue(QualityCodes.BuildingPartTooFewWalls, GeometryTargetKind.BuildingPart, id));
     }
 
@@ -269,18 +200,6 @@ public static class ReadCityGml
         return fallback;
     }
 
-    private static Dictionary<string, string> ReadAttributes(XElement element)
-    {
-        var attributes = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var attribute in element.Elements().Where(static child => child.Name.LocalName.EndsWith("Attribute", StringComparison.Ordinal)))
-        {
-            string? name = attribute.Attribute("name")?.Value;
-            var value = attribute.Elements().FirstOrDefault(static child => child.Name.LocalName == "value");
-            if (!string.IsNullOrWhiteSpace(name) && value is not null) attributes[name] = value.Value.Trim();
-        }
-        return attributes;
-    }
-
     private static string NormalizeFunction(string value)
     {
         value = value.Trim();
@@ -289,8 +208,16 @@ public static class ReadCityGml
     }
 
     private static QualityResult CreateQuality(List<QualityIssue> issues, List<RepairAction> repairs)
-        => new(issues.Any(static issue => issue.Severity == QualitySeverity.Error)
-            ? ValidationStatus.Invalid : ValidationStatus.Valid, [.. issues], [.. repairs]);
+    {
+        var status = ValidationStatus.Valid;
+        foreach (var issue in issues)
+        {
+            if (issue.Severity != QualitySeverity.Error) continue;
+            status = ValidationStatus.Invalid;
+            break;
+        }
+        return new QualityResult(status, [.. issues], [.. repairs]);
+    }
 
     private static QualityIssue Issue(string code, GeometryTargetKind kind, string? id = null,
         int surface = -1, int polygon = -1, int ring = -1)

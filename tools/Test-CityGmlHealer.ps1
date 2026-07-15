@@ -1,0 +1,96 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$TestDataPath,
+    [int]$ExpectedBuildings = 14,
+    [int]$ExpectedInputBuildingParts = 19,
+    [int]$ExpectedHealed = 10,
+    [int]$ExpectedFailed = 9,
+    [int]$ExpectedOutputSolids = 10,
+    [int]$Decimals = 3,
+    [double]$PointThreshold = 0.05,
+    [double]$PlaneThreshold = 0.02,
+    [string]$Functions = '1000,1100,9998'
+)
+
+$ErrorActionPreference = 'Stop'
+$repository = Split-Path -Parent $PSScriptRoot
+$source = (Resolve-Path -LiteralPath $TestDataPath).Path
+$temporary = Join-Path ([IO.Path]::GetTempPath()) ("CityGmlHealer-Test-" + [Guid]::NewGuid().ToString('N'))
+$metricsPath = Join-Path $temporary 'metrics.json'
+
+try {
+    New-Item -ItemType Directory -Path $temporary | Out-Null
+    Get-ChildItem -LiteralPath $source -Filter '*.gml' -File |
+        Copy-Item -Destination $temporary
+
+    & dotnet build (Join-Path $repository 'CityGmlHealer.slnx') -c Debug -p:Platform=x64
+    if ($LASTEXITCODE -ne 0) { throw "Debug build failed with exit code $LASTEXITCODE." }
+
+    $arguments = @(
+        'run', '--no-build', '--no-launch-profile', '-c', 'Debug', '-p:Platform=x64',
+        '--project', (Join-Path $repository 'citygml2sqlite'), '--', $temporary,
+        "--decimals=$Decimals", "--point-threshold=$PointThreshold",
+        "--plane-threshold=$PlaneThreshold", "--functions=$Functions",
+        "--metrics=$metricsPath", '--verify'
+    )
+    & dotnet @arguments
+    if ($LASTEXITCODE -ne 0) { throw "Integration run failed with exit code $LASTEXITCODE." }
+
+    if (-not (Test-Path -LiteralPath $metricsPath)) { throw 'Metrics report was not created.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $temporary 'BuildingParts.db'))) { throw 'Database was not created.' }
+
+    $metrics = Get-Content -LiteralPath $metricsPath -Raw | ConvertFrom-Json
+    if ($metrics.Workload.Buildings -ne $ExpectedBuildings) {
+        throw "Expected $ExpectedBuildings buildings, got $($metrics.Workload.Buildings)."
+    }
+    if ($metrics.Workload.InputBuildingParts -ne $ExpectedInputBuildingParts) {
+        throw "Expected $ExpectedInputBuildingParts BuildingParts, got $($metrics.Workload.InputBuildingParts)."
+    }
+    if ($metrics.Workload.HealedInputBuildingParts -ne $ExpectedHealed -or
+        $metrics.Workload.FailedInputBuildingParts -ne $ExpectedFailed -or
+        $metrics.Workload.OutputSolids -ne $ExpectedOutputSolids) {
+        throw 'Healing result differs from the TestKlein baseline.'
+    }
+    if (($metrics.Workload.HealedInputBuildingParts + $metrics.Workload.FailedInputBuildingParts) -ne
+        $metrics.Workload.InputBuildingParts) {
+        throw 'Not every input BuildingPart reached a terminal healed/failed state.'
+    }
+    if ($metrics.Workload.SourceObjFiles -ne $metrics.Workload.InputBuildingParts) {
+        throw 'Source OBJ count differs from input BuildingPart count.'
+    }
+
+    [pscustomobject]@{
+        Buildings = $metrics.Workload.Buildings
+        InputBuildingParts = $metrics.Workload.InputBuildingParts
+        Healed = $metrics.Workload.HealedInputBuildingParts
+        Failed = $metrics.Workload.FailedInputBuildingParts
+        OutputSolids = $metrics.Workload.OutputSolids
+        ElapsedMilliseconds = [math]::Round($metrics.Runtime.ElapsedMilliseconds, 2)
+        PeakWorkingSetMB = [math]::Round($metrics.Runtime.PeakWorkingSetBytes / 1MB, 2)
+        AllocatedMB = [math]::Round($metrics.Runtime.AllocatedBytes / 1MB, 2)
+    } | Format-List
+
+    $metrics.BatchPhases |
+        Sort-Object ElapsedMilliseconds -Descending |
+        Select-Object Phase, Calls,
+            @{Name='ElapsedMs';Expression={[math]::Round($_.ElapsedMilliseconds, 2)}},
+            @{Name='AllocatedMB';Expression={[math]::Round($_.AllocatedBytes / 1MB, 2)}} |
+        Format-Table -AutoSize
+
+    $metrics.HealingPhases |
+        Sort-Object ElapsedMilliseconds -Descending |
+        Select-Object Phase, Calls,
+            @{Name='ElapsedMs';Expression={[math]::Round($_.ElapsedMilliseconds, 2)}},
+            @{Name='AllocatedMB';Expression={[math]::Round($_.AllocatedBytes / 1MB, 2)}} |
+        Format-Table -AutoSize
+}
+finally {
+    if (Test-Path -LiteralPath $temporary) {
+        $resolvedTemporary = (Resolve-Path -LiteralPath $temporary).Path
+        $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        if (-not $resolvedTemporary.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to remove directory outside the system temp path: $resolvedTemporary"
+        }
+        Remove-Item -LiteralPath $resolvedTemporary -Recurse -Force
+    }
+}
