@@ -1,4 +1,5 @@
 using CityGmlElements.Elements;
+using CityGmlHealer;
 
 using System.Diagnostics;
 using System.Runtime;
@@ -29,6 +30,7 @@ internal sealed class RunMetrics
     private readonly long[] _elapsedTicks = new long[Enum.GetValues<BatchPhase>().Length];
     private readonly long[] _allocatedBytes = new long[Enum.GetValues<BatchPhase>().Length];
     private readonly long[] _calls = new long[Enum.GetValues<BatchPhase>().Length];
+    private readonly Dictionary<(string Phase, string Reason), long> _healingFailures = [];
 
     public CityGmlHealer.HealingMetrics Healing { get; } = new();
 
@@ -64,6 +66,24 @@ internal sealed class RunMetrics
         }
     }
 
+    public void RecordHealingFailure(HealingResult result)
+    {
+        string phase = result.FailedPhase?.ToString() ?? "InputValidation";
+        string reason = result.Issues.SelectMany(static issue => issue.Parameters)
+            .FirstOrDefault(static parameter => parameter.Name == "reason")?.Value
+            ?? result.Status.ToString();
+        var key = (phase, reason);
+        _healingFailures.TryGetValue(key, out long count);
+        _healingFailures[key] = count + 1;
+    }
+
+    public void RecordInputFailure(string reason)
+    {
+        var key = ("InputValidation", reason);
+        _healingFailures.TryGetValue(key, out long count);
+        _healingFailures[key] = count + 1;
+    }
+
     public void Write(string path, BenchmarkSettings settings, string databasePath)
     {
         string? directory = Path.GetDirectoryName(path);
@@ -97,7 +117,12 @@ internal sealed class RunMetrics
                 SourceObjFiles, HealedObjFiles,
                 File.Exists(databasePath) ? new FileInfo(databasePath).Length : 0),
             GetBatchMeasurements(),
-            [.. Healing.GetMeasurements()]);
+            [.. Healing.GetMeasurements()],
+            [.. _healingFailures
+                .OrderBy(static item => item.Key.Phase, StringComparer.Ordinal)
+                .ThenBy(static item => item.Key.Reason, StringComparer.Ordinal)
+                .Select(static item => new HealingFailureMeasurement(
+                    item.Key.Phase, item.Key.Reason, item.Value))]);
 
         using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
         JsonSerializer.Serialize(stream, report, MetricsJsonContext.Default.BenchmarkReport);
@@ -161,7 +186,8 @@ internal sealed record BenchmarkReport(
     EnvironmentMeasurement Environment,
     WorkloadMeasurement Workload,
     BatchPhaseMeasurement[] BatchPhases,
-    CityGmlHealer.HealingPhaseMeasurement[] HealingPhases);
+    CityGmlHealer.HealingPhaseMeasurement[] HealingPhases,
+    HealingFailureMeasurement[] HealingFailures);
 
 internal sealed record RuntimeMeasurement(
     double ElapsedMilliseconds, double CpuMilliseconds, long PeakWorkingSetBytes,
@@ -180,6 +206,8 @@ internal sealed record WorkloadMeasurement(
 
 internal sealed record BatchPhaseMeasurement(
     string Phase, long Calls, double ElapsedMilliseconds, long AllocatedBytes);
+
+internal sealed record HealingFailureMeasurement(string Phase, string Reason, long Count);
 
 [JsonSerializable(typeof(BenchmarkReport))]
 [JsonSourceGenerationOptions(WriteIndented = true)]

@@ -332,7 +332,13 @@ internal class Program
                 Console.WriteLine($"    Invalid before healing: {partLabel} ({buildingPart.Quality.ToLogString()})");
 #endif
                 failedParts++;
-                if (metrics is not null) metrics.FailedInputBuildingParts++;
+                if (metrics is not null)
+                {
+                    metrics.FailedInputBuildingParts++;
+                    metrics.RecordInputFailure(buildingPart.HasValidLayout()
+                        ? "input-quality-invalid"
+                        : "input-layout-invalid");
+                }
                 string detail = buildingPart.HasValidLayout()
                     ? buildingPart.Quality.ToLogString()
                     : "inconsistent geometry layout";
@@ -352,7 +358,11 @@ internal class Program
                 Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ {healingResult.ToLogString()}");
 #endif
                 failedParts++;
-                if (metrics is not null) metrics.FailedInputBuildingParts++;
+                if (metrics is not null)
+                {
+                    metrics.FailedInputBuildingParts++;
+                    metrics.RecordHealingFailure(healingResult);
+                }
                 failureMessages.Add($"BuildingPart {partLabel}: {healingResult.ToLogString()}.");
                 invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Failed,
                     healingResult.Issues));

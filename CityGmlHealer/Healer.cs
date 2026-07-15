@@ -34,9 +34,9 @@ namespace CityGmlHealer;
 ///   Plane-Fit durch vollständige Neu-Triangulation der vereinigten Randpolygone. Gemeinsame Nähte,
 ///   innere Strukturen und reine Seam-Vertices entfallen; 3D-Punkte werden dabei NICHT bewegt. Eine
 ///   Lochflaeche (SurfaceType.None) darf dabei mit JEDEM Nachbarn verschmelzen (nicht nur
-///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ. Zwei urspruengliche
-///   attribuierte Surfaces werden nicht verschmolzen, weil geometrieabhaengige Attribute dadurch
-///   unbemerkt veralten koennten.</item>
+///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ. Bei zwei urspruenglichen
+///   Surfaces gleichen Typs ueberlebt deterministisch die mit dem kleineren Quellindex; ihre ID und
+///   Attribute bleiben erhalten, die Metadaten der entfallenden Surface werden vorerst ignoriert.</item>
 /// <item><see cref="CollinearCleanup"/> als eigene solid-weite Vereinfachungsphase: Jede physische
 ///   Solidkante wird auf entfernbaren Zwischenvertices untersucht. Bei einem Treffer werden alle
 ///   angrenzenden Surfaces gemeinsam und transaktional ohne diesen Vertex neu trianguliert. Dieser
@@ -170,7 +170,7 @@ public static class Healer
 
             currentPhase = HealingPhase.SurfaceMerge;
             using (metrics?.Measure(HealingPhase.SurfaceMerge) ?? default)
-                SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, buildingPart);
+                SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh);
 
             // Eigene Hauptphase: solid-weite Kantenvereinfachung mit gemeinsamer, transaktionaler
             // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.

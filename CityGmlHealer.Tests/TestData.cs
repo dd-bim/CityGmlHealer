@@ -66,6 +66,23 @@ internal static class TestData
         """;
     }
 
+    public static string SurfaceWithAttribute(string type, string id, string exterior,
+        string attribute, params string[] interiors)
+        => Surface(type, id, exterior, interiors).Replace(
+            $"{type}-attribute", attribute, StringComparison.Ordinal);
+
+    public static string ClosedBoxWithSplitAttributedSouthWallGeometry()
+        => string.Concat(
+            Surface("GroundSurface", "ground", "0 0 0 0 10 0 10 10 0 10 0 0 0 0 0"),
+            Surface("RoofSurface", "roof", "0 0 10 10 0 10 10 10 10 0 10 10 0 0 10"),
+            SurfaceWithAttribute("WallSurface", "south-left",
+                "0 0 0 5 0 0 5 0 10 0 0 10 0 0 0", "keep-left"),
+            SurfaceWithAttribute("WallSurface", "south-right",
+                "5 0 0 10 0 0 10 0 10 5 0 10 5 0 0", "discard-right"),
+            Surface("WallSurface", "east", "10 0 0 10 10 0 10 10 10 10 0 10 10 0 0"),
+            Surface("WallSurface", "north", "10 10 0 0 10 0 0 10 10 10 10 10 10 10 0"),
+            Surface("WallSurface", "west", "0 10 0 0 0 0 0 0 10 0 10 10 0 10 0"));
+
     public static string ValidFiveSurfaceGeometry()
         => string.Concat(
             Surface("GroundSurface", "ground", "0 0 0 10 0 0 10 10 0 0 10 0 0 0 0"),

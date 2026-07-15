@@ -6,6 +6,7 @@ param(
     [int]$ExpectedHealed = 10,
     [int]$ExpectedFailed = 9,
     [int]$ExpectedOutputSolids = 10,
+    [string]$ExpectedFailureProfile = 'SurfaceIngest|no-interior-triangles=1;SurfaceIngest|vertex-grid-inconsistent=8',
     [int]$Decimals = 3,
     [double]$PointThreshold = 0.05,
     [double]$PlaneThreshold = 0.02,
@@ -25,6 +26,10 @@ try {
 
     & dotnet build (Join-Path $repository 'CityGmlHealer.slnx') -c Debug -p:Platform=x64
     if ($LASTEXITCODE -ne 0) { throw "Debug build failed with exit code $LASTEXITCODE." }
+
+    & dotnet test (Join-Path $repository 'CityGmlHealer.Tests\CityGmlHealer.Tests.csproj') `
+        -c Debug -p:Platform=x64 --no-build --no-restore
+    if ($LASTEXITCODE -ne 0) { throw "Unit/regression tests failed with exit code $LASTEXITCODE." }
 
     $arguments = @(
         'run', '--no-build', '--no-launch-profile', '-c', 'Debug', '-p:Platform=x64',
@@ -59,12 +64,32 @@ try {
         throw 'Source OBJ count differs from input BuildingPart count.'
     }
 
+    $actualFailures = @{}
+    foreach ($failure in $metrics.HealingFailures) {
+        $actualFailures["$($failure.Phase)|$($failure.Reason)"] = [long]$failure.Count
+    }
+    $expectedFailures = @{}
+    foreach ($entry in ($ExpectedFailureProfile -split ';' | Where-Object { $_ })) {
+        $separator = $entry.LastIndexOf('=')
+        if ($separator -le 0) { throw "Invalid failure-profile entry: $entry" }
+        $expectedFailures[$entry.Substring(0, $separator)] = [long]$entry.Substring($separator + 1)
+    }
+    $actualFailureJson = $actualFailures | ConvertTo-Json -Compress
+    $expectedFailureJson = $expectedFailures | ConvertTo-Json -Compress
+    if ($actualFailures.Count -ne $expectedFailures.Count -or
+        @($expectedFailures.Keys | Where-Object {
+            -not $actualFailures.ContainsKey($_) -or $actualFailures[$_] -ne $expectedFailures[$_]
+        }).Count -ne 0) {
+        throw "Healing failure profile differs. Expected $expectedFailureJson, got $actualFailureJson."
+    }
+
     [pscustomobject]@{
         Buildings = $metrics.Workload.Buildings
         InputBuildingParts = $metrics.Workload.InputBuildingParts
         Healed = $metrics.Workload.HealedInputBuildingParts
         Failed = $metrics.Workload.FailedInputBuildingParts
         OutputSolids = $metrics.Workload.OutputSolids
+        FailureProfile = $actualFailureJson
         ElapsedMilliseconds = [math]::Round($metrics.Runtime.ElapsedMilliseconds, 2)
         PeakWorkingSetMB = [math]::Round($metrics.Runtime.PeakWorkingSetBytes / 1MB, 2)
         AllocatedMB = [math]::Round($metrics.Runtime.AllocatedBytes / 1MB, 2)

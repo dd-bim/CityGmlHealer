@@ -24,14 +24,14 @@ public static class SurfaceMerge
     private readonly record struct CandidatePair(int First, int Second);
     private sealed record RingInfo(VertexRing Ring, Vector128<double>[] Points, double AbsoluteArea);
 
-    public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh, BuildingPart buildingPart)
+    public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh)
     {
         while (true)
         {
             bool mergedAny = false;
             foreach (var candidate in CollectCandidatePairs(mesh))
             {
-                if (!TryMergePair(in precision, mesh, buildingPart, candidate))
+                if (!TryMergePair(in precision, mesh, candidate))
                     continue;
                 mergedAny = true;
 #if DEBUG
@@ -86,23 +86,16 @@ public static class SurfaceMerge
     }
 
     private static bool TryMergePair(
-        in Precision precision, SolidMesh mesh, BuildingPart buildingPart, CandidatePair candidate)
+        in Precision precision, SolidMesh mesh, CandidatePair candidate)
     {
         var first = mesh.Blocks[candidate.First];
         var second = mesh.Blocks[candidate.Second];
         if (first.TriangleIndices.Count == 0 || second.TriangleIndices.Count == 0
             || first.ComponentId != second.ComponentId
-            || !TypesCompatible(first.SurfaceType, second.SurfaceType, out var mergedType)
-            || !AttributesCompatible(buildingPart, first, second))
+            || !TypesCompatible(first.SurfaceType, second.SurfaceType, out var mergedType))
             return false;
 
-        SurfaceBlock primary, secondary;
-        if (first.SurfaceType == SurfaceType.None && second.SurfaceType != SurfaceType.None)
-            (primary, secondary) = (second, first);
-        else if (second.SurfaceType == SurfaceType.None && first.SurfaceType != SurfaceType.None)
-            (primary, secondary) = (first, second);
-        else
-            (primary, secondary) = first.Index <= second.Index ? (first, second) : (second, first);
+        (SurfaceBlock primary, SurfaceBlock secondary) = SelectSurvivor(first, second);
 
         PlaneKind kind = mergedType switch
         {
@@ -144,16 +137,24 @@ public static class SurfaceMerge
     }
 
     /// <summary>
-    /// Attribuierte urspruengliche Surfaces werden nicht zusammengefasst: Auch identische Werte
-    /// koennen geometrieabhaengig sein (z. B. Flaecheninhalt) und waeren nach dem Merge veraltet.
-    /// Attributlose Original-Surfaces sowie synthetische Lochflaechen duerfen regulär verschmelzen.
+    /// Eine synthetische Lochfläche entfällt immer zugunsten einer semantischen Surface. Bei zwei
+    /// Original-Surfaces gleichen Typs bleibt die frühere Eingabe-Surface bestehen; damit sind ID
+    /// und die vorerst nicht ausgewerteten Attribute unabhängig von Hash-/Kandidatenreihenfolgen
+    /// deterministisch. Der Blockindex dient nur für synthetische bzw. gleichrangige Restfälle.
     /// </summary>
-    private static bool AttributesCompatible(BuildingPart buildingPart, SurfaceBlock first, SurfaceBlock second)
+    private static (SurfaceBlock primary, SurfaceBlock secondary) SelectSurvivor(
+        SurfaceBlock first, SurfaceBlock second)
     {
-        if (first.SourceSurfaceIndex < 0 || second.SourceSurfaceIndex < 0)
-            return true;
-        return buildingPart.Surfaces[first.SourceSurfaceIndex].Attributes.Count == 0
-            && buildingPart.Surfaces[second.SourceSurfaceIndex].Attributes.Count == 0;
+        if (first.SurfaceType == SurfaceType.None && second.SurfaceType != SurfaceType.None)
+            return (second, first);
+        if (second.SurfaceType == SurfaceType.None && first.SurfaceType != SurfaceType.None)
+            return (first, second);
+
+        int firstSource = first.SourceSurfaceIndex >= 0 ? first.SourceSurfaceIndex : int.MaxValue;
+        int secondSource = second.SourceSurfaceIndex >= 0 ? second.SourceSurfaceIndex : int.MaxValue;
+        if (firstSource != secondSource)
+            return firstSource < secondSource ? (first, second) : (second, first);
+        return first.Index <= second.Index ? (first, second) : (second, first);
     }
 
     private static bool TryFitGroups(

@@ -320,7 +320,10 @@ public static class CoordinateRepair
             ((ulong)key.X * 0x9E3779B185EBCA87UL)
             ^ ((ulong)key.Y * 0xC2B2AE3D27D4EB4FUL)
             ^ ((ulong)key.Z * 0x165667B19E3779F9UL));
-        int slot = (int)(hash ^ (hash >> 32)) & (slots.Length - 1);
+        // Der Hash darf bewusst die vorzeichenbehaftete int-Grenze überschreiten. Das Projekt prüft
+        // arithmetische Overflows auch in Release; die Reduktion auf die Tabellengröße ist hier die
+        // beabsichtigte Bitinterpretation und keine numerische Konvertierung.
+        int slot = unchecked((int)(hash ^ (hash >> 32))) & (slots.Length - 1);
         while (true)
         {
             int entry = slots[slot];

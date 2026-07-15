@@ -24,6 +24,10 @@ Dateien im Originalordner bleiben unverändert. Festgeschriebene Erwartungen:
 - genau ein Source-OBJ je Eingabe-BuildingPart
 - SQLite `integrity_check=ok`
 - keine Verletzung der Validitätskette Building -> BuildingPart -> Surface -> Polygon -> LinearRing
+- alle MSTest-Regressionsprüfungen erfolgreich
+- exaktes Fehlerprofil: 8 x `SurfaceIngest/vertex-grid-inconsistent` und
+  1 x `SurfaceIngest/no-interior-triangles`; damit werden Verschiebungen zwischen Pipelinephasen
+  sichtbar, auch wenn die Gesamtzahl der Fehler zufällig gleich bleibt
 
 Getrimmter Release-Publish, Einzelmessung:
 
