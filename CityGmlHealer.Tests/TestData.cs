@@ -74,6 +74,17 @@ internal static class TestData
             Surface("WallSurface", "wall-1", "0 0 0 0 0 10 10 0 10 10 0 0 0 0 0"),
             Surface("WallSurface", "wall-2", "10 0 0 10 0 10 10 10 10 10 10 0 10 0 0"),
             Surface("WallSurface", "wall-3", "10 10 0 10 10 10 0 10 10 0 10 0 10 10 0"));
+
+    public static string ClosedBoxWithCollinearEdgeGeometry()
+        => string.Concat(
+            Surface("GroundSurface", "ground", "0 0 0 0 10 0 10 10 0 10 0 0 0 0 0"),
+            Surface("RoofSurface", "roof", "0 0 10 10 0 10 10 10 10 0 10 10 0 0 10"),
+            Surface("WallSurface", "south",
+                "0 0 0 10 0 0 10 0 10 0 0 10 0 0 5 0 0 0"),
+            Surface("WallSurface", "east", "10 0 0 10 10 0 10 10 10 10 0 10 10 0 0"),
+            Surface("WallSurface", "north", "10 10 0 0 10 0 0 10 10 10 10 10 10 10 0"),
+            Surface("WallSurface", "west",
+                "0 10 0 0 0 0 0 0 5 0 0 10 0 10 10 0 10 0"));
 }
 
 internal sealed class TemporaryDirectory : IDisposable

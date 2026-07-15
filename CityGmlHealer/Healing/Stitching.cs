@@ -353,11 +353,22 @@ public static class Stitching
     internal static bool TryCollectFixedRing(SolidMesh mesh, SurfaceBlock block, int start, out int[] ring)
     {
         ring = [];
-        if (start < 0 || start >= mesh.TriVerts.Count
-            || !mesh.IsFixed(start)
-            || mesh.TriSurface[SolidMesh.TriangleOf(start)] != block.Index)
+        var byOrigin = new Dictionary<int, int>();
+        if (!TryBuildFixedRingIndex(mesh, block, byOrigin))
             return false;
+        var result = new List<int>(byOrigin.Count);
+        if (!TryCollectFixedRing(mesh, block, start, byOrigin, result))
+            return false;
+        ring = [.. result];
+        return true;
+    }
 
+    /// <summary>Baut den eindeutigen Origin→Fixed-Halbkante-Index eines Blocks einmalig auf. Der
+    /// Aufrufer darf Dictionary und Kapazität über viele Blocks hinweg wiederverwenden.</summary>
+    internal static bool TryBuildFixedRingIndex(
+        SolidMesh mesh, SurfaceBlock block, Dictionary<int, int> byOrigin)
+    {
+        byOrigin.Clear();
         // Lokale Origin -> fixierte Halbkante. Mehr als eine ausgehende Randkante desselben Blocks
         // an einem Vertex wäre eine Verzweigung/non-manifold Kontur und darf nicht durch willkürliche
         // Wahl der "ersten" Kante verborgen werden.
@@ -365,7 +376,6 @@ public static class Stitching
         // reiner Zahlenbereich nach mesh-weitem Slot-Recycling nicht mehr verlässlich ist (genau das
         // war die Ursache für die vielen scheinbar offenen Randkanten bei eigentlich geschlossenen
         // Gebäuden).
-        var byOrigin = new Dictionary<int, int>();
         foreach (int t in block.TriangleIndices)
         {
             for (int c = 0; c < 3; c++)
@@ -379,16 +389,26 @@ public static class Stitching
                     return false;
             }
         }
+        return true;
+    }
 
-        var result = new List<int>();
-        var visited = new BitSet(mesh.TriangleCount * 3);
+    /// <summary>Läuft einen Ring über einen bereits validierten Fixed-Kantenindex ab. Die
+    /// funktionale Origin→Kante-Abbildung benötigt kein separates Visited-Bitset: jeder fremde
+    /// Zyklus überschreitet den durch die Indexgröße begrenzten Guard.</summary>
+    internal static bool TryCollectFixedRing(
+        SolidMesh mesh, SurfaceBlock block, int start,
+        Dictionary<int, int> byOrigin, List<int> result)
+    {
+        result.Clear();
+        if (start < 0 || start >= mesh.TriVerts.Count
+            || !mesh.IsFixed(start)
+            || mesh.TriSurface[SolidMesh.TriangleOf(start)] != block.Index)
+            return false;
+
         int current = start;
         int guard = byOrigin.Count + 1;
         while (guard-- > 0)
         {
-            if (visited.Contains(current))
-                return false;
-            visited.Set(current);
             result.Add(current);
 
             int dest = mesh.DestVertex(current);
@@ -396,7 +416,6 @@ public static class Stitching
             {
                 if (result.Count < 3)
                     return false;
-                ring = [.. result];
                 return true;
             }
 

@@ -155,6 +155,32 @@ Alle übrigen Workload-Zähler bleiben gleich; `integrity_check`, `foreign_key_c
 Exportinvarianten sind weiterhin erfolgreich. Die Kontrollmessung erfolgte per normalem
 Release-Build und ersetzt deshalb nicht die getrimmte ReadyToRun-Performancebaseline.
 
+## Optimierung 6: wiederverwendeter CollinearCleanup-Workspace
+
+`CollinearCleanup` baut den Fixed-Kantenindex einer Surface nur noch einmal pro Durchlauf auf und
+verwendet ihn für alle ihre Boundary-Ringe. Kanten-Owner und Vertex-Inzidenzen sind kompakte
+Werttypen in wiederverwendeten Dictionaries; die früheren Ownerarrays, `PhysicalEdge`-Objekte und
+LINQ-`Distinct`/`OrderBy`-Pipelines entfallen. Kandidaten-, Removal-, Ring- und Dreiecks-Scratch wird
+über sämtliche Vereinfachungsbatches eines BuildingParts wiederverwendet. Ringdaten werden direkt
+in exakt dimensionierte Arrays geschrieben; Commit und Rollback benötigen keine `ToArray()`-
+Snapshots mehr.
+
+DDn-Vergleich im normalen x64-Release-Build:
+
+| Kennzahl | Vorher | Optimiert | Änderung |
+|---|---:|---:|---:|
+| CollinearCleanup-Allokationen | 6,32 GiB | 2.875.753.912 B (2,68 GiB) | ca. -57,6 % |
+| CollinearCleanup-Laufzeit | 4,52 s | 4,41 s | ca. -2,4 % |
+| Gesamtallokationen des Laufs | 32.264,75 MiB | 28.334,83 MiB | -12,2 % |
+
+Eine zusätzlich geprüfte rein sortierbasierte Variante reduzierte die Phasenallokation nur um
+weitere 1,6 %, erhöhte die Phasenzeit aber auf 5,07 s; sie wurde deshalb nicht übernommen.
+`TestKlein` entfernt weiterhin 21 Solidkanten-Vertices und behält alle Ergebniszähler. Ein
+synthetischer geschlossener Solid prüft zusätzlich, dass ein gemeinsamer kollinearer Vertex aus
+beiden angrenzenden Walls entfernt wird und das Netz danach geschlossen bleibt. DDn bleibt bei
+74.474 erfolgreichen, 20.863 fehlgeschlagenen BuildingParts und 74.879 Ausgabe-Solids;
+`integrity_check`, `foreign_key_check` und alle Exportinvarianten sind erfolgreich.
+
 ## DDn-Release-Baseline
 
 Konfiguration:
