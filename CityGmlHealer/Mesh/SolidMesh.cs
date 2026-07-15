@@ -196,12 +196,19 @@ public sealed partial class SolidMesh
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsFixed(int halfEdge) => _fixedEdges.Contains(halfEdge);
 
-    /// <summary>Läuft von einer Randkante aus entlang des Ghost-Bereichs zur nächsten Randkante desselben Rings (Standard-Boundary-Walk über Twin/Next).</summary>
+    /// <summary>
+    /// Läuft von einer realen Randkante über die beiden Ghost-Speichen zur nächsten realen
+    /// Randkante DESSELBEN Ghost-Fächers. Anders als ein Origin→Kante-Index bleibt dieser Walk auch
+    /// eindeutig, wenn mehrere Polygonringe denselben virtuellen Vertex berühren.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int NextBoundaryHalfEdge(int boundaryHalfEdge)
     {
-        int twin = Twin(boundaryHalfEdge);
-        return NextInTriangle(twin);
+        int ghostBoundary = Twin(boundaryHalfEdge);
+        int outgoingSpoke = PrevInTriangle(ghostBoundary);
+        int incomingSpoke = Twin(outgoingSpoke);
+        int nextGhostBoundary = PrevInTriangle(incomingSpoke);
+        return Twin(nextGhostBoundary);
     }
 
     // -----------------------------------------------------------------

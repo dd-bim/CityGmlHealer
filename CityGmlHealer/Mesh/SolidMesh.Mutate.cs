@@ -7,10 +7,83 @@ using System.Runtime.Intrinsics;
 namespace CityGmlHealer.Mesh;
 
 /// <summary>
-/// Lokale, transaktional vorvalidierbare Mutationen fuer den Randabgleich im HoleClosing.
+/// Transaktional vorvalidierbare Topologie-Mutationen fuer den Randabgleich im HoleClosing.
 /// </summary>
 public sealed partial class SolidMesh
 {
+    /// <summary>
+    /// Vereinigt zwei virtuelle Vertex-Identitäten topologisch, ohne eine Koordinate zu verändern.
+    /// Jede Surface behält über <see cref="SurfaceBlock.OriginalPointOfVertex"/> weiterhin ihre
+    /// eigene Originalkoordinate. Die Operation wird nur zugelassen, wenn kein Block bereits beide
+    /// IDs enthält; andernfalls könnte eine Kante oder ein Dreieck kollabieren.
+    /// </summary>
+    internal bool TryAliasVertices(
+        IReadOnlyDictionary<int, int> aliases,
+        IReadOnlySet<int>? ignoredBlocks = null)
+    {
+        if (aliases.Count == 0)
+            return true;
+
+        int Resolve(int vertex)
+        {
+            int guard = aliases.Count + 1;
+            while (guard-- > 0 && aliases.TryGetValue(vertex, out int canonical))
+                vertex = canonical;
+            return guard >= 0 ? vertex : -1;
+        }
+
+        foreach (var block in Blocks)
+        {
+            if (ignoredBlocks?.Contains(block.Index) == true)
+                continue;
+            var resolvedVertices = new HashSet<int>();
+            var sourceVertices = new HashSet<int>();
+            foreach (int triangle in block.TriangleIndices)
+            {
+                int start = triangle * 3;
+                for (int corner = 0; corner < 3; corner++)
+                {
+                    int vertex = _triVerts[start + corner];
+                    if (vertex == GhostVertex || !sourceVertices.Add(vertex))
+                        continue;
+                    int resolved = Resolve(vertex);
+                    if ((uint)resolved >= (uint)VertexCount || !resolvedVertices.Add(resolved))
+                        return false;
+                }
+            }
+        }
+
+        foreach (var block in Blocks)
+        {
+            if (ignoredBlocks?.Contains(block.Index) == true)
+                continue;
+            foreach (int triangle in block.TriangleIndices)
+            {
+                int start = triangle * 3;
+                for (int corner = 0; corner < 3; corner++)
+                    if (_triVerts[start + corner] != GhostVertex)
+                        _triVerts[start + corner] = Resolve(_triVerts[start + corner]);
+            }
+
+            foreach (var (vertex, original) in block.OriginalPointOfVertex.ToArray())
+            {
+                int resolved = Resolve(vertex);
+                if (resolved == vertex)
+                    continue;
+                block.OriginalPointOfVertex.Remove(vertex);
+                block.OriginalPointOfVertex[resolved] = original;
+            }
+            for (int groupIndex = 0; groupIndex < block.PlaneFitGroups.Count; groupIndex++)
+            {
+                var group = block.PlaneFitGroups[groupIndex];
+                var vertices = group.Vertices.Select(Resolve).Distinct().ToArray();
+                block.PlaneFitGroups[groupIndex] = new PlaneFitGroup(
+                    group.OriginalPointIndices, vertices);
+            }
+        }
+        return true;
+    }
+
     /// <summary>Findet eine reale fixierte Randkante eines Blocks ohne Sitzungs-/VertexIncident-Zustand.</summary>
     internal int FindFixedBoundaryEdge(SurfaceBlock block, int a, int b)
     {

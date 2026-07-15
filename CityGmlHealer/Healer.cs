@@ -121,15 +121,22 @@ public static class Healer
             {
                 for (int guard = 0; guard < 16; guard++)
                 {
-                    if (!Stitching.TryStitchAll(mesh, out openHalfEdges))
+                    if (!Stitching.TryStitchAll(mesh, out openHalfEdges, out var stitchingFailure))
                         return HealingResult.Failure(buildingPart, HealingStatus.Failed,
-                            currentPhase, "stitching-failed");
-                    if (!HoleClosing.TryAlignOpenBoundaries(
-                        in precision, mesh, openHalfEdges, out bool changed))
-                        return HealingResult.Failure(buildingPart, HealingStatus.Failed,
-                            currentPhase, "boundary-alignment-failed",
-                            new QualityParameter("iteration", guard.ToString(
+                            currentPhase, stitchingFailure.Reason,
+                            new QualityParameter("block", stitchingFailure.Block.ToString(
+                                System.Globalization.CultureInfo.InvariantCulture)),
+                            new QualityParameter("edge", stitchingFailure.Edge.ToString(
                                 System.Globalization.CultureInfo.InvariantCulture)));
+                    if (!HoleClosing.TryAlignOpenBoundaries(
+                        in precision, mesh, openHalfEdges, out bool changed,
+                        out var alignmentFailure))
+                        return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                            currentPhase, alignmentFailure.Reason,
+                            new QualityParameter("iteration", Invariant(guard)),
+                            new QualityParameter("block", Invariant(alignmentFailure.Block)),
+                            new QualityParameter("edge", Invariant(alignmentFailure.Edge)),
+                            new QualityParameter("vertex", Invariant(alignmentFailure.Vertex)));
                     if (!changed)
                     {
                         boundariesAligned = true;
@@ -157,9 +164,13 @@ public static class Healer
                 currentPhase = HealingPhase.Restitching;
                 using (metrics?.Measure(HealingPhase.Restitching) ?? default)
                 {
-                    if (!Stitching.TryStitchAll(mesh, out var remainingOpen))
+                    if (!Stitching.TryStitchAll(mesh, out var remainingOpen, out var stitchingFailure))
                         return HealingResult.Failure(buildingPart, HealingStatus.Failed,
-                            currentPhase, "restitching-failed");
+                            currentPhase, stitchingFailure.Reason,
+                            new QualityParameter("block", stitchingFailure.Block.ToString(
+                                System.Globalization.CultureInfo.InvariantCulture)),
+                            new QualityParameter("edge", stitchingFailure.Edge.ToString(
+                                System.Globalization.CultureInfo.InvariantCulture)));
                     if (remainingOpen.Count != 0)
                         return HealingResult.Failure(buildingPart, HealingStatus.Failed,
                             currentPhase, "open-boundaries-remain",
@@ -196,12 +207,17 @@ public static class Healer
             currentPhase = HealingPhase.SurfaceExport;
             bool exported;
             BuildingPart[] healedBuildingParts;
+            Export.SurfaceExport.SurfaceExportFailure exportFailure;
             using (metrics?.Measure(HealingPhase.SurfaceExport) ?? default)
                 exported = Export.SurfaceExport.TryCreateHealedBuildingParts(
-                    in precision, buildingPart, mesh, out healedBuildingParts);
+                    in precision, buildingPart, mesh, out healedBuildingParts,
+                    out exportFailure);
             if (!exported)
                 return HealingResult.Failure(buildingPart, HealingStatus.Failed,
-                    currentPhase, "surface-export-failed");
+                    currentPhase, exportFailure.Reason,
+                    new QualityParameter("block", Invariant(exportFailure.Block)),
+                    new QualityParameter("triangle", Invariant(exportFailure.Triangle)),
+                    new QualityParameter("ring", Invariant(exportFailure.Ring)));
             if (healedBuildingParts.Length == 0)
                 return HealingResult.Failure(buildingPart, HealingStatus.Failed,
                     currentPhase, "surface-export-empty");
@@ -226,6 +242,9 @@ public static class Healer
                 new QualityParameter("message", ex.Message));
         }
     }
+
+    private static string Invariant(int value)
+        => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Kompatibler bool-Adapter. Neue Aufrufer sollten <see cref="Heal"/> verwenden, damit
     /// die strukturierte Fehlerphase und die QualityIssues nicht verloren gehen.</summary>

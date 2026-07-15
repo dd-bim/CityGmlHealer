@@ -3,6 +3,7 @@ using CityGmlElements.Elements;
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
 
+using CityGmlHealer.Grid;
 using CityGmlHealer.Mesh;
 
 using System.Runtime.Intrinsics;
@@ -11,9 +12,10 @@ namespace CityGmlHealer.Healing;
 
 /// <summary>
 /// Phase 4 (nach Stitching, VOR Merge): gleicht zunächst unterschiedliche kollineare Segmentierungen
-/// offener Surface-Ränder durch lokale Real-/Ghost-Kantensplits an. Nach erneutem Stitching sind nur
-/// noch echte Lochränder übrig. Diese werden strikt je Solid-Komponente zu geschlossenen Zyklen
-/// zusammengesetzt; Kanten verschiedener Solids dürfen niemals gemeinsam ein Loch bilden.
+/// offener Surface-Ränder durch transaktionale Neu-Triangulation der betroffenen Surfaces an. Nach
+/// erneutem Stitching sind nur noch echte Lochränder übrig. Diese werden strikt je Solid-Komponente
+/// zu geschlossenen Zyklen zusammengesetzt; Kanten verschiedener Solids dürfen niemals gemeinsam
+/// ein Loch bilden.
 ///
 /// Design (Nutzer-Vorgabe): ein Loch wird GENAU WIE eine normale Flächen-Erzeugung behandelt (siehe
 /// <see cref="SurfaceIngest"/>) -- die Kette der offenen Randkanten gibt direkt die Polygongrenze vor,
@@ -36,17 +38,31 @@ namespace CityGmlHealer.Healing;
 public static class HoleClosing
 {
     private sealed record BoundarySplitPlan(int Block, int Origin, int Destination, List<(double t, int vertex)> Vertices);
+    private sealed record BoundaryReplacement(SurfaceBlock Original, SurfaceBlock Temporary);
+
+    internal readonly record struct BoundaryAlignmentFailure(
+        string Reason, int Block = -1, int Edge = -1, int Vertex = -1);
 
     /// <summary>
     /// Vereinheitlicht kollineare offene Ränder, bevor sie als echte Löcher interpretiert werden.
-    /// Für A-C gegenüber A-B-C wird B ausschließlich in die gröbere Kante eingefügt. Alle Kandidaten
-    /// werden vor dem ersten Split geprüft; <paramref name="changed"/> verlangt danach ein erneutes
-    /// vollständiges Stitching.
+    /// Für A-C gegenüber A-B-C wird B ausschließlich in die gröbere Kontur eingefügt. Alle Kandidaten
+    /// und Ersatz-CDTs werden vor dem gemeinsamen Commit geprüft; <paramref name="changed"/> verlangt
+    /// danach ein erneutes vollständiges Stitching.
     /// </summary>
     public static bool TryAlignOpenBoundaries(
         in Precision precision, SolidMesh mesh, List<int> openHalfEdges, out bool changed)
+        => TryAlignOpenBoundaries(
+            in precision, mesh, openHalfEdges, out changed, out _);
+
+    internal static bool TryAlignOpenBoundaries(
+        in Precision precision,
+        SolidMesh mesh,
+        List<int> openHalfEdges,
+        out bool changed,
+        out BoundaryAlignmentFailure failure)
     {
         changed = false;
+        failure = default;
         if (openHalfEdges.Count < 2)
             return true;
 
@@ -70,7 +86,8 @@ public static class HoleClosing
         foreach (int edge in openHalfEdges)
         {
             int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
-            if (blockIndex < 0) return false;
+            if (blockIndex < 0)
+                return Fail(out failure, "boundary-without-surface", blockIndex, edge);
             int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
             var splits = new List<(double t, int vertex)>();
 
@@ -83,7 +100,10 @@ public static class HoleClosing
                 bool supportedByCollinearForeignEdge = false;
                 foreach (var (_, other, otherBlock) in vertexEdges)
                 {
-                    if (otherBlock == blockIndex) continue;
+                    if (otherBlock == blockIndex
+                        || otherBlock < 0
+                        || mesh.Blocks[otherBlock].ComponentId != mesh.Blocks[blockIndex].ComponentId)
+                        continue;
                     if (TryParameterOnLine(in precision, mesh, a, b, other))
                     {
                         supportedByCollinearForeignEdge = true;
@@ -93,7 +113,7 @@ public static class HoleClosing
                 if (!supportedByCollinearForeignEdge)
                     continue;
                 if (!mesh.CanSplitBoundaryEdge(in precision, edge, vertex))
-                    return false;
+                    return Fail(out failure, "boundary-edge-not-splittable", blockIndex, edge, vertex);
                 splits.Add((t, vertex));
             }
 
@@ -102,33 +122,485 @@ public static class HoleClosing
             splits.Sort(static (x, y) => x.t.CompareTo(y.t));
             for (int i = 1; i < splits.Count; i++)
                 if (splits[i - 1].vertex == splits[i].vertex || splits[i - 1].t == splits[i].t)
-                    return false;
+                    return Fail(out failure, "ambiguous-boundary-split", blockIndex, edge, splits[i].vertex);
             plans.Add(new BoundarySplitPlan(blockIndex, a, b, splits));
         }
 
-        // Ab hier ist der gesamte Batch vorvalidiert. Pro Plan wird immer der noch verbleibende
-        // rechte Teil v_i-B weitergespalten; andere lokale Splits dürfen Kanten-Slots verschieben,
-        // deshalb wird die erste Kante über ihr Vertex-Paar erneut gesucht.
+        if (plans.Count == 0)
+            return true;
+
+        // Die gesamte betroffene Surface wird aus ihrer um die neuen Randvertices erweiterten
+        // Kontur constrained neu trianguliert. Mehrere nur toleranz-kollineare Punkte können eine
+        // ursprünglich gerade Kante leicht knicken; sukzessive Real/Ghost-Splits würden dann von
+        // der nach jedem Split veränderten lokalen CDT abhängen. Die Neu-Triangulation verarbeitet
+        // dagegen alle Randconstraints gemeinsam und wird erst nach vollständigem Erfolg committed.
+        int generatedVertexCount = mesh.GeneratedVertexCount;
+        var replacements = new List<BoundaryReplacement>();
+        var aliases = new Dictionary<int, int>();
+        var planGroups = plans.GroupBy(static plan => plan.Block)
+            .OrderBy(static group => group.Key)
+            .Select(static group => group.ToArray())
+            .ToArray();
+        foreach (var blockPlans in planGroups)
+        {
+            NormalizePlans(blockPlans, aliases);
+            var original = mesh.Blocks[blockPlans[0].Block];
+            if (!TryBuildAlignedSurfaceData(
+                in precision, mesh, original, blockPlans, aliases,
+                out var data, out string buildFailure))
+            {
+                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
+                return Fail(out failure, $"aligned-boundary-{buildFailure}", original.Index, -1);
+            }
+
+            var temporary = new SurfaceBlock
+            {
+                Index = mesh.Blocks.Count,
+                SourceSurfaceIndex = original.SourceSurfaceIndex,
+                SurfaceType = original.SurfaceType,
+                Start = mesh.TriangleCount,
+                Plane = original.Plane,
+                ComponentId = original.ComponentId,
+            };
+            temporary.PlaneFitGroups.AddRange(original.PlaneFitGroups);
+            mesh.Blocks.Add(temporary);
+            replacements.Add(new BoundaryReplacement(original, temporary));
+            if (!SurfaceIngest.TryIngestOne(
+                in precision, mesh, temporary, data, out var ingestFailure))
+            {
+                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
+                return Fail(out failure,
+                    $"aligned-boundary-{ingestFailure.Reason}", original.Index, -1);
+            }
+            temporary.Count = temporary.TriangleIndices.Count;
+        }
+
+        // Eine Alias-Gruppe kann in einer weiteren Surface bereits gemeinsam vorkommen. Diese
+        // Surface darf nicht blind umindiziert werden, weil dabei Dreiecke kollabieren könnten;
+        // auch sie wird deshalb vor dem Commit aus ihren kanonisierten Ringen neu trianguliert.
+        int originalBlockCount = mesh.Blocks.Count - replacements.Count;
+        var replacedBlockIndices = replacements
+            .Select(static replacement => replacement.Original.Index)
+            .ToHashSet();
+        for (int blockIndex = 0; blockIndex < originalBlockCount; blockIndex++)
+        {
+            if (replacedBlockIndices.Contains(blockIndex)
+                || !BlockHasAliasCollision(mesh, mesh.Blocks[blockIndex], aliases))
+                continue;
+            var original = mesh.Blocks[blockIndex];
+            if (!TryBuildAliasedSurfaceData(
+                mesh, original, aliases, out var data, out bool collapsedEntirely))
+            {
+                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
+                return Fail(out failure, "aliased-boundary-build-failed", blockIndex, -1);
+            }
+            var temporary = new SurfaceBlock
+            {
+                Index = mesh.Blocks.Count,
+                SourceSurfaceIndex = original.SourceSurfaceIndex,
+                SurfaceType = original.SurfaceType,
+                Start = mesh.TriangleCount,
+                Plane = original.Plane,
+                ComponentId = original.ComponentId,
+            };
+            temporary.PlaneFitGroups.AddRange(original.PlaneFitGroups);
+            mesh.Blocks.Add(temporary);
+            replacements.Add(new BoundaryReplacement(original, temporary));
+            replacedBlockIndices.Add(blockIndex);
+            if (!collapsedEntirely
+                && !SurfaceIngest.TryIngestOne(in precision, mesh, temporary, data))
+            {
+                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
+                return Fail(out failure, "aliased-boundary-triangulation-failed", blockIndex, -1);
+            }
+            temporary.Count = temporary.TriangleIndices.Count;
+        }
+
+        foreach (var replacement in replacements)
+            NormalizeFitGroups(replacement.Temporary, aliases);
+        if (!mesh.TryAliasVertices(aliases, replacedBlockIndices))
+        {
+            RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
+            return Fail(out failure, "unsafe-inserted-vertex-alias", -1, -1);
+        }
+        foreach (var replacement in replacements)
+            CommitBoundaryReplacement(mesh, replacement);
+        for (int index = replacements.Count - 1; index >= 0; index--)
+            mesh.Blocks.RemoveAt(replacements[index].Temporary.Index);
+
+#if DEBUG
+        foreach (var plan in plans)
+            HealerDiagnostics.BoundaryVerticesInserted += plan.Vertices.Count;
+#endif
+        changed = true;
+        return true;
+
+        static void NormalizePlans(BoundarySplitPlan[] group, Dictionary<int, int> aliases)
+        {
+            for (int planIndex = 0; planIndex < group.Length; planIndex++)
+            {
+                var plan = group[planIndex];
+                for (int vertexIndex = 0; vertexIndex < plan.Vertices.Count; vertexIndex++)
+                {
+                    var item = plan.Vertices[vertexIndex];
+                    plan.Vertices[vertexIndex] = (item.t, ResolveAlias(item.vertex, aliases));
+                }
+            }
+        }
+    }
+
+    private static int ResolveAlias(int vertex, IReadOnlyDictionary<int, int> aliases)
+    {
+        while (aliases.TryGetValue(vertex, out int canonical))
+            vertex = canonical;
+        return vertex;
+    }
+
+    private static bool BlockHasAliasCollision(
+        SolidMesh mesh, SurfaceBlock block, IReadOnlyDictionary<int, int> aliases)
+    {
+        var source = new HashSet<int>();
+        var resolved = new HashSet<int>();
+        foreach (int triangle in block.TriangleIndices)
+        {
+            int start = triangle * 3;
+            for (int corner = 0; corner < 3; corner++)
+            {
+                int vertex = mesh.TriVerts[start + corner];
+                if (vertex == SolidMesh.GhostVertex || !source.Add(vertex))
+                    continue;
+                if (!resolved.Add(ResolveAlias(vertex, aliases)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryBuildAliasedSurfaceData(
+        SolidMesh mesh,
+        SurfaceBlock block,
+        IReadOnlyDictionary<int, int> aliases,
+        out SurfaceRingData data,
+        out bool collapsedEntirely)
+    {
+        data = null!;
+        collapsedEntirely = false;
+        var polygons = new List<SurfacePolygonData>(block.BoundaryRingStarts.Count);
+        foreach (int start in block.BoundaryRingStarts)
+        {
+            if (!Stitching.TryCollectFixedRing(mesh, block, start, out var edges))
+                return false;
+            var vertices = new List<int>(edges.Length);
+            var originals = new List<int>(edges.Length);
+            foreach (int edge in edges)
+            {
+                int source = mesh.OriginVertex(edge);
+                int vertex = ResolveAlias(source, aliases);
+                if (vertices.Count > 0 && vertices[^1] == vertex)
+                    continue;
+                vertices.Add(vertex);
+                originals.Add(vertex == source ? mesh.GetOriginalPointIndex(block, source) : -1);
+            }
+            if (vertices.Count > 1 && vertices[0] == vertices[^1])
+            {
+                vertices.RemoveAt(vertices.Count - 1);
+                originals.RemoveAt(originals.Count - 1);
+            }
+            if (vertices.Count < 3)
+                continue;
+            polygons.Add(new SurfacePolygonData(
+                new VertexRing([.. vertices], [.. originals]), []));
+        }
+        if (polygons.Count == 0)
+        {
+            collapsedEntirely = true;
+            data = new SurfaceRingData(block.Plane, []);
+            return true;
+        }
+        data = new SurfaceRingData(block.Plane, [.. polygons]);
+        return true;
+    }
+
+    private static void NormalizeFitGroups(
+        SurfaceBlock block, IReadOnlyDictionary<int, int> aliases)
+    {
+        for (int groupIndex = 0; groupIndex < block.PlaneFitGroups.Count; groupIndex++)
+        {
+            var group = block.PlaneFitGroups[groupIndex];
+            var vertices = group.Vertices
+                .Select(vertex => ResolveAlias(vertex, aliases))
+                .Distinct()
+                .ToArray();
+            block.PlaneFitGroups[groupIndex] = new PlaneFitGroup(
+                group.OriginalPointIndices, vertices);
+        }
+    }
+
+    private static bool TryBuildAlignedSurfaceData(
+        in Precision precision,
+        SolidMesh mesh,
+        SurfaceBlock block,
+        BoundarySplitPlan[] plans,
+        Dictionary<int, int> aliases,
+        out SurfaceRingData data,
+        out string failure)
+    {
+        data = null!;
+        failure = string.Empty;
+        var byEdge = new Dictionary<(int a, int b), BoundarySplitPlan>(plans.Length);
         foreach (var plan in plans)
         {
-            var block = mesh.Blocks[plan.Block];
-            int edge = mesh.FindFixedBoundaryEdge(block, plan.Origin, plan.Destination);
-            if (edge < 0)
-                return false;
-            foreach (var (_, vertex) in plan.Vertices)
+            var key = plan.Origin < plan.Destination
+                ? (plan.Origin, plan.Destination)
+                : (plan.Destination, plan.Origin);
+            if (!byEdge.TryAdd(key, plan))
             {
-                if (!mesh.TrySplitBoundaryEdge(in precision, edge, vertex, out _, out int second))
-                    return false;
-                edge = second;
-#if DEBUG
-                HealerDiagnostics.BoundaryVerticesInserted++;
-#endif
+                failure = "duplicate-split-plan";
+                return false;
             }
         }
 
-        changed = plans.Count > 0;
+        var rings = new List<(List<int> Vertices, List<int> Originals)>(
+            block.BoundaryRingStarts.Count);
+        var inserted = new BitSet(mesh.VertexCount);
+        foreach (var plan in plans)
+            foreach (var (_, vertex) in plan.Vertices)
+                inserted.Set(vertex);
+        int consumedPlans = 0;
+        foreach (int start in block.BoundaryRingStarts)
+        {
+            if (!Stitching.TryCollectFixedRing(mesh, block, start, out var edges))
+            {
+                failure = "fixed-ring-invalid";
+                return false;
+            }
+            var vertices = new List<int>(edges.Length + plans.Sum(static p => p.Vertices.Count));
+            var originals = new List<int>(vertices.Capacity);
+            foreach (int edge in edges)
+            {
+                int origin = mesh.OriginVertex(edge);
+                int destination = mesh.DestVertex(edge);
+                Add(origin, mesh.GetOriginalPointIndex(block, origin));
+                var key = origin < destination ? (origin, destination) : (destination, origin);
+                if (!byEdge.TryGetValue(key, out var plan))
+                    continue;
+
+                consumedPlans++;
+                if (plan.Origin == origin)
+                {
+                    foreach (var (_, vertex) in plan.Vertices)
+                        Add(vertex, mesh.GetOriginalPointIndex(block, vertex));
+                }
+                else
+                {
+                    for (int i = plan.Vertices.Count - 1; i >= 0; i--)
+                    {
+                        int vertex = plan.Vertices[i].vertex;
+                        Add(vertex, mesh.GetOriginalPointIndex(block, vertex));
+                    }
+                }
+            }
+            if (vertices.Count < 3)
+            {
+                failure = "ring-too-small";
+                return false;
+            }
+            rings.Add((vertices, originals));
+
+            void Add(int vertex, int original)
+            {
+                vertices.Add(vertex);
+                originals.Add(original);
+            }
+        }
+        if (consumedPlans != plans.Length || rings.Count == 0)
+        {
+            failure = "split-plan-not-consumed";
+            return false;
+        }
+        foreach (var ring in rings)
+        {
+            for (int index = 0; index < ring.Vertices.Count; index++)
+            {
+                int resolved = ResolveAlias(ring.Vertices[index], aliases);
+                if (resolved == ring.Vertices[index])
+                    continue;
+                ring.Vertices[index] = resolved;
+                ring.Originals[index] = -1;
+            }
+            for (int index = ring.Vertices.Count - 1; index > 0; index--)
+                if (ring.Vertices[index] == ring.Vertices[index - 1])
+                {
+                    ring.Vertices.RemoveAt(index);
+                    ring.Originals.RemoveAt(index);
+                }
+        }
+        if (!CanonicalizeProjectedGridCollisions(
+            in precision, mesh, block, rings, inserted, aliases, out failure))
+            return false;
+
+        var polygons = new SurfacePolygonData[rings.Count];
+        for (int index = 0; index < rings.Count; index++)
+        {
+            var ring = rings[index];
+            if (ring.Vertices.Count < 3)
+            {
+                failure = "canonical-ring-too-small";
+                return false;
+            }
+            polygons[index] = new SurfacePolygonData(
+                new VertexRing([.. ring.Vertices], [.. ring.Originals]), []);
+        }
+        data = new SurfaceRingData(block.Plane, [.. polygons]);
         return true;
     }
+
+    /// <summary>
+    /// Ein auf die grobe Surface projizierter Fremdvertex kann auf demselben Decimals-Rasterpunkt
+    /// wie ein vorhandener Randvertex landen, obwohl ihre ursprünglichen 3D-Koordinaten wegen des
+    /// Ebenenfehlers nicht global dedupliziert wurden. Innerhalb dieser Surface sind beide Positionen
+    /// identisch. Die fremde ID gewinnt, weil genau sie die Topologie mit der Nachbar-Surface teilt;
+    /// die Originalpunkte selbst werden weder ersetzt noch gemittelt.
+    /// </summary>
+    private static bool CanonicalizeProjectedGridCollisions(
+        in Precision precision,
+        SolidMesh mesh,
+        SurfaceBlock block,
+        List<(List<int> Vertices, List<int> Originals)> rings,
+        BitSet inserted,
+        Dictionary<int, int> aliases,
+        out string failure)
+    {
+        failure = string.Empty;
+        var min = Vector128.Create(double.MaxValue);
+        var max = Vector128.Create(double.MinValue);
+        foreach (var ring in rings)
+            foreach (int vertex in ring.Vertices)
+            {
+                var point = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, vertex));
+                min = Vector128.Min(min, point);
+                max = Vector128.Max(max, point);
+            }
+        if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
+        {
+            failure = "grid-unavailable";
+            return false;
+        }
+
+        var vertexAtGridPoint = new Dictionary<(long X, long Y), int>();
+        var replacement = new Dictionary<int, int>();
+        foreach (var ring in rings)
+            foreach (int vertex in ring.Vertices)
+            {
+                var point = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, vertex));
+                var gp = grid.ToGrid(point);
+                var key = (gp[0], gp[1]);
+                if (!vertexAtGridPoint.TryGetValue(key, out int existing))
+                {
+                    vertexAtGridPoint.Add(key, vertex);
+                    continue;
+                }
+                if (existing == vertex)
+                    continue;
+
+                bool existingInserted = inserted.Contains(existing);
+                bool currentInserted = inserted.Contains(vertex);
+                if (!existingInserted && !currentInserted)
+                {
+                    failure = "existing-grid-coordinate-collision";
+                    return false;
+                }
+                if (existingInserted && currentInserted)
+                {
+                    int canonical = Math.Min(existing, vertex);
+                    int discarded = Math.Max(existing, vertex);
+                    aliases[discarded] = canonical;
+                    replacement[discarded] = canonical;
+                    vertexAtGridPoint[key] = canonical;
+                    continue;
+                }
+                if (currentInserted)
+                {
+                    replacement[existing] = vertex;
+                    vertexAtGridPoint[key] = vertex;
+                }
+                else
+                    replacement[vertex] = existing;
+            }
+
+        foreach (var ring in rings)
+        {
+            for (int index = 0; index < ring.Vertices.Count; index++)
+            {
+                int vertex = ring.Vertices[index];
+                if (replacement.TryGetValue(vertex, out int canonical))
+                {
+                    ring.Vertices[index] = canonical;
+                    ring.Originals[index] = mesh.GetOriginalPointIndex(block, canonical);
+                }
+            }
+            for (int index = ring.Vertices.Count - 1; index > 0; index--)
+                if (ring.Vertices[index] == ring.Vertices[index - 1])
+                {
+                    ring.Vertices.RemoveAt(index);
+                    ring.Originals.RemoveAt(index);
+                }
+            if (ring.Vertices.Count > 1 && ring.Vertices[0] == ring.Vertices[^1])
+            {
+                ring.Vertices.RemoveAt(ring.Vertices.Count - 1);
+                ring.Originals.RemoveAt(ring.Originals.Count - 1);
+            }
+        }
+        return true;
+    }
+
+    private static void CommitBoundaryReplacement(SolidMesh mesh, BoundaryReplacement replacement)
+    {
+        var original = replacement.Original;
+        var temporary = replacement.Temporary;
+        foreach (int triangle in original.TriangleIndices.ToArray())
+            mesh.DeleteTriangle(triangle);
+
+        original.BoundaryRingStarts.Clear();
+        original.ExteriorBoundaryRingStarts.Clear();
+        original.InteriorBoundaryRingStarts.Clear();
+        original.OriginalPointOfVertex.Clear();
+        foreach (int triangle in temporary.TriangleIndices.ToArray())
+            mesh.ReassignTriangleSurface(triangle, original.Index);
+        original.BoundaryRingStarts.AddRange(temporary.BoundaryRingStarts);
+        original.ExteriorBoundaryRingStarts.AddRange(temporary.ExteriorBoundaryRingStarts);
+        original.InteriorBoundaryRingStarts.AddRange(temporary.InteriorBoundaryRingStarts);
+        foreach (var item in temporary.OriginalPointOfVertex)
+            original.OriginalPointOfVertex.Add(item.Key, item.Value);
+        original.Start = temporary.Start;
+        original.Count = original.TriangleIndices.Count;
+        original.FullyStitched = false;
+    }
+
+    private static void RollbackBoundaryReplacements(
+        SolidMesh mesh, List<BoundaryReplacement> replacements, int generatedVertexCount)
+    {
+        for (int index = replacements.Count - 1; index >= 0; index--)
+        {
+            var temporary = replacements[index].Temporary;
+            foreach (int triangle in temporary.TriangleIndices.ToArray())
+                mesh.DeleteTriangle(triangle);
+            mesh.Blocks.RemoveAt(temporary.Index);
+        }
+        mesh.TruncateGeneratedVertices(generatedVertexCount);
+    }
+
+    private static bool Fail(
+        out BoundaryAlignmentFailure failure,
+        string reason,
+        int block,
+        int edge,
+        int vertex = -1)
+    {
+        failure = new BoundaryAlignmentFailure(reason, block, edge, vertex);
+        return false;
+    }
+
 
     private static bool TryParameterOnSegment(
         in Precision precision, SolidMesh mesh, int a, int b, int vertex, out double t)

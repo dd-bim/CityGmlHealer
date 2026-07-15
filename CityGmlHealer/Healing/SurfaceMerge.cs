@@ -22,7 +22,6 @@ namespace CityGmlHealer.Healing;
 public static class SurfaceMerge
 {
     private readonly record struct CandidatePair(int First, int Second);
-    private sealed record RingInfo(VertexRing Ring, Vector128<double>[] Points, double AbsoluteArea);
 
     public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh)
     {
@@ -109,7 +108,7 @@ public static class SurfaceMerge
         groups.AddRange(secondary.PlaneFitGroups);
         if (!TryFitGroups(in precision, mesh, groups, kind, primary.Plane, out var refitted))
             return false;
-        if (!TryBuildMergedSurfaceData(mesh, primary, secondary, refitted, out var data))
+        if (!TryBuildUnionSurfaceData(mesh, primary, secondary, refitted, out var data))
             return false;
 
         var temporary = new SurfaceBlock
@@ -195,7 +194,13 @@ public static class SurfaceMerge
         return true;
     }
 
-    private static bool TryBuildMergedSurfaceData(
+    /// <summary>
+    /// Übergibt bewusst ALLE gerichteten Randconstraints beider Teilflächen an die temporäre CDT.
+    /// Gemeinsame Nähte liegen gegensinnig vor und heben ihren Winding-Übergang auf; Überlappungen
+    /// erhalten |W| &gt; 1 und bleiben Teil der Union. Eine vorweggenommene manuelle Randvereinigung
+    /// würde genau diese Heilungsinformation verlieren.
+    /// </summary>
+    private static bool TryBuildUnionSurfaceData(
         SolidMesh mesh,
         SurfaceBlock primary,
         SurfaceBlock secondary,
@@ -203,142 +208,40 @@ public static class SurfaceMerge
         out SurfaceRingData data)
     {
         data = null!;
-        var edgeOwners = new Dictionary<(int a, int b), List<(SurfaceBlock block, int edge)>>();
-        if (!CollectEdges(mesh, primary, edgeOwners) || !CollectEdges(mesh, secondary, edgeOwners))
+        Plane targetPlane = plane;
+        var polygons = new List<SurfacePolygonData>(
+            primary.BoundaryRingStarts.Count + secondary.BoundaryRingStarts.Count);
+        if (!AddBlockRings(primary) || !AddBlockRings(secondary) || polygons.Count == 0)
             return false;
+        data = new SurfaceRingData(targetPlane, [.. polygons]);
+        return true;
 
-        var boundaryEdges = new List<(SurfaceBlock block, int edge)>();
-        foreach (var owners in edgeOwners.Values)
+        bool AddBlockRings(SurfaceBlock block)
         {
-            if (owners.Count == 1)
+            bool reverse = block.Plane.NormalDot(targetPlane) < 0;
+            foreach (int start in block.BoundaryRingStarts)
             {
-                boundaryEdges.Add(owners[0]);
-                continue;
-            }
-            if (owners.Count != 2 || owners[0].block == owners[1].block)
-                return false;
-            // Genau eine Kante beider Teilflächen: gemeinsame Naht, fällt vollständig weg.
-        }
-        if (boundaryEdges.Count < 3)
-            return false;
-
-        var byOrigin = new Dictionary<int, (SurfaceBlock block, int edge)>(boundaryEdges.Count);
-        foreach (var item in boundaryEdges)
-            if (!byOrigin.TryAdd(mesh.OriginVertex(item.edge), item))
-                return false;
-
-        var visited = new BitSet(mesh.TriangleCount * 3);
-        var exteriors = new List<RingInfo>();
-        var interiors = new List<RingInfo>();
-        foreach (var start in boundaryEdges)
-        {
-            if (visited.Contains(start.edge)) continue;
-            var vertices = new List<int>();
-            var originals = new List<int>();
-            var points = new List<Vector128<double>>();
-            var current = start;
-            int startVertex = mesh.OriginVertex(start.edge);
-            int guard = boundaryEdges.Count + 1;
-            while (guard-- > 0 && !visited.Contains(current.edge))
-            {
-                visited.Set(current.edge);
-                int vertex = mesh.OriginVertex(current.edge);
-                vertices.Add(vertex);
-                int original = mesh.GetOriginalPointIndex(current.block, vertex);
-                if (original < 0) original = mesh.GetOriginalPointIndex(primary, vertex);
-                if (original < 0) original = mesh.GetOriginalPointIndex(secondary, vertex);
-                originals.Add(original);
-                points.Add(plane.ProjectToLocal(original >= 0
-                    ? mesh.OriginalPoints[original]
-                    : mesh.GetSearchPoint(vertex)));
-                int destination = mesh.DestVertex(current.edge);
-                if (destination == startVertex) break;
-                if (!byOrigin.TryGetValue(destination, out current))
+                if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges)
+                    || ringEdges.Length < 3)
                     return false;
+
+                var vertices = new int[ringEdges.Length];
+                var originals = new int[ringEdges.Length];
+                for (int i = 0; i < ringEdges.Length; i++)
+                {
+                    int sourceIndex = reverse ? ringEdges.Length - 1 - i : i;
+                    int edge = ringEdges[sourceIndex];
+                    int vertex = reverse ? mesh.DestVertex(edge) : mesh.OriginVertex(edge);
+                    vertices[i] = vertex;
+                    int original = mesh.GetOriginalPointIndex(block, vertex);
+                    if (original < 0) original = mesh.GetOriginalPointIndex(primary, vertex);
+                    if (original < 0) original = mesh.GetOriginalPointIndex(secondary, vertex);
+                    originals[i] = original;
+                }
+                polygons.Add(new SurfacePolygonData(new VertexRing(vertices, originals), []));
             }
-            if (vertices.Count < 3 || mesh.DestVertex(current.edge) != startVertex)
-                return false;
-
-            double signedArea = SignedArea(points);
-            if (Math.Abs(signedArea) <= 1e-20)
-                return false;
-            var info = new RingInfo(
-                new VertexRing([.. vertices], [.. originals]), [.. points], Math.Abs(signedArea));
-            if (signedArea > 0) exteriors.Add(info); else interiors.Add(info);
+            return true;
         }
-        if (visited.Count != boundaryEdges.Count || exteriors.Count == 0)
-            return false;
-
-        exteriors.Sort(static (a, b) => b.AbsoluteArea.CompareTo(a.AbsoluteArea));
-        var holesByExterior = new List<VertexRing>[exteriors.Count];
-        for (int i = 0; i < holesByExterior.Length; i++) holesByExterior[i] = [];
-        foreach (var hole in interiors)
-        {
-            int owner = -1;
-            double ownerArea = double.MaxValue;
-            var sample = hole.Points[0];
-            for (int i = 0; i < exteriors.Count; i++)
-            {
-                if (exteriors[i].AbsoluteArea >= ownerArea || !PointInRing(exteriors[i].Points, sample))
-                    continue;
-                owner = i;
-                ownerArea = exteriors[i].AbsoluteArea;
-            }
-            if (owner < 0) return false;
-            holesByExterior[owner].Add(hole.Ring);
-        }
-
-        var polygons = new SurfacePolygonData[exteriors.Count];
-        for (int i = 0; i < polygons.Length; i++)
-            polygons[i] = new SurfacePolygonData(exteriors[i].Ring, [.. holesByExterior[i]]);
-        data = new SurfaceRingData(plane, polygons);
-        return true;
-    }
-
-    private static bool CollectEdges(
-        SolidMesh mesh,
-        SurfaceBlock block,
-        Dictionary<(int a, int b), List<(SurfaceBlock block, int edge)>> owners)
-    {
-        foreach (int start in block.BoundaryRingStarts)
-        {
-            if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring))
-                return false;
-            foreach (int edge in ring)
-            {
-                int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
-                var key = a < b ? (a, b) : (b, a);
-                if (!owners.TryGetValue(key, out var list)) owners[key] = list = [];
-                list.Add((block, edge));
-            }
-        }
-        return true;
-    }
-
-    private static double SignedArea(List<Vector128<double>> points)
-    {
-        double area = 0;
-        for (int i = 0; i < points.Count; i++)
-        {
-            var a = points[i];
-            var b = points[(i + 1) % points.Count];
-            area += (a[0] * b[1]) - (b[0] * a[1]);
-        }
-        return area * 0.5;
-    }
-
-    private static bool PointInRing(Vector128<double>[] ring, Vector128<double> point)
-    {
-        bool inside = false;
-        var a = ring[^1];
-        foreach (var b in ring)
-        {
-            if ((a[1] > point[1]) != (b[1] > point[1])
-                && point[0] < ((b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1])) + a[0])
-                inside = !inside;
-            a = b;
-        }
-        return inside;
     }
 
     private static void CommitTemporary(

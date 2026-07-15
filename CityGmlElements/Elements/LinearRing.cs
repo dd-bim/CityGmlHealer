@@ -57,11 +57,11 @@ public sealed record LinearRing(QualityResult Quality)
             return false;
         }
 
-        if (lengthSquared > precision.DecimalsThresholdSquared)
-        {
-            points[first] = (points[^1] + points[first]) * 0.5;
-            closureAdjusted = true;
-        }
+        // Der letzte GML-Punkt wiederholt nur den topologischen Ringanfang. Liegt er innerhalb der
+        // Punkttoleranz, wird ausschließlich diese Wiederholung entfernt; die erste tatsächlich
+        // gespeicherte Originalkoordinate bleibt unverändert. Eine Mittelung würde BuildingPart.Points
+        // bereits vor der globalen Deduplizierung zu einer künstlichen Koordinatenquelle machen.
+        closureAdjusted = lengthSquared > precision.DecimalsThresholdSquared;
 
         points.RemoveAt(points.Count - 1);
         return true;

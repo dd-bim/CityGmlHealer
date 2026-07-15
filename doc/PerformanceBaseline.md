@@ -18,26 +18,24 @@ Dateien im Originalordner bleiben unverändert. Festgeschriebene Erwartungen:
 
 - 14 Buildings
 - 19 Eingabe-BuildingParts
-- 10 erfolgreich geheilte BuildingParts
-- 9 fehlgeschlagene BuildingParts
-- 10 Ausgabe-Solids
+- 19 erfolgreich geheilte BuildingParts
+- 0 fehlgeschlagene BuildingParts
+- 26 Ausgabe-Solids
 - genau ein Source-OBJ je Eingabe-BuildingPart
 - SQLite `integrity_check=ok`
 - keine Verletzung der Validitätskette Building -> BuildingPart -> Surface -> Polygon -> LinearRing
 - alle MSTest-Regressionsprüfungen erfolgreich
-- exaktes Fehlerprofil: 8 x `SurfaceIngest/vertex-grid-inconsistent` und
-  1 x `SurfaceIngest/no-interior-triangles`; damit werden Verschiebungen zwischen Pipelinephasen
-  sichtbar, auch wenn die Gesamtzahl der Fehler zufällig gleich bleibt
+- leeres Healing-Fehlerprofil; jeder neue fehlgeschlagene Pipelinepfad bricht den Test ab
 
-Getrimmter Release-Publish, Einzelmessung:
+Release-x64-Einzelmessung nach Wiederherstellung der Winding-Klassifikation:
 
 | Kennzahl | Wert |
 |---|---:|
-| Laufzeit | 165,53 ms |
-| CPU-Zeit | 171,88 ms |
-| Peak Working Set | 47,62 MB |
-| Allokationen | 18,45 MB |
-| Gen0 / Gen1 / Gen2 | 2 / 1 / 0 |
+| Laufzeit | 371,01 ms |
+| CPU-Zeit | 375,00 ms |
+| Peak Working Set | 48,62 MB |
+| Allokationen | 24,31 MB |
+| Gen0 / Gen1 / Gen2 | 3 / 1 / 0 |
 
 Die kleine Datei dient primär der Korrektheitsregression, nicht als stabiler Mikrobenchmark.
 

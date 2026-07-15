@@ -152,6 +152,27 @@ public sealed class ReadCityGmlTests
         Assert.IsTrue(part.HasValidLayout());
     }
 
+    [TestMethod]
+    public void ToleratedClosingCoordinateDoesNotReplaceOrAverageRingOrigin()
+    {
+        using var temporary = new TemporaryDirectory();
+        string geometry = TestData.Surface("GroundSurface", "ground",
+            "0 0 0 2 0 0 2 2 0 0 2 0 0 0 0.04");
+        string path = temporary.Write("tolerated-closure.gml",
+            TestData.CityModel(TestData.Building("tolerated-closure", geometry, "1000")));
+
+        var part = ReadAll(path, [], out _)[0].BuildingParts[0];
+
+        Assert.HasCount(4, part.Points);
+        Assert.AreEqual(0.0, part.Anchor[0] + part.Points[0][0]);
+        Assert.AreEqual(0.0, part.Anchor[1] + part.Points[0][1]);
+        Assert.AreEqual(0.0, part.Anchor[2] + part.Points[0][2]);
+        Assert.AreEqual(0.0, part.Min[2]);
+        Assert.AreEqual(0.0, part.Max[2]);
+        Assert.IsTrue(part.Surfaces[0].Polygons[0].LinearRings[0].Quality.Repairs.Any(
+            static repair => repair.Code == QualityCodes.RingClosureAdjusted));
+    }
+
     private static List<Building> ReadAll(string path, string[] functions, out CityGmlFile file)
     {
         Assert.IsTrue(ReadCityGml.TryOpenCityGmlFile(in Precision, path, functions,

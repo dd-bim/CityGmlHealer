@@ -38,9 +38,10 @@ public sealed class SurfaceExportTests
 
         Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, original, mesh, out var rings));
         Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, original, rings));
-        Assert.HasCount(1, mesh.Blocks);
-        Assert.HasCount(2, mesh.Blocks[0].ExteriorBoundaryRingStarts);
-        mesh.Blocks[0].ComponentId = 0;
+        Assert.HasCount(2, mesh.Blocks);
+        Assert.IsTrue(mesh.Blocks.All(static block => block.ExteriorBoundaryRingStarts.Count == 1));
+        foreach (var block in mesh.Blocks)
+            block.ComponentId = 0;
         Assert.IsTrue(CoordinateRepair.TryRecalculateMultiPlanePoints(in Precision, mesh));
 
         Assert.IsTrue(SurfaceExport.TryCreateHealedBuildingParts(

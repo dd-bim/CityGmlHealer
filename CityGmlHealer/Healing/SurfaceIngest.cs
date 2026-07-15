@@ -58,13 +58,21 @@ public static class SurfaceIngest
             };
             AddFitGroup(block, data);
             mesh.Blocks.Add(block);
+            int generatedVertexCount = mesh.GeneratedVertexCount;
 
             if (!TryIngestOne(in precision, mesh, block, data, out failure))
             {
+                if (failure.Reason is "too-few-unique-vertices" or "all-points-collinear"
+                    or "empty-winding-surface")
+                {
+                    RollbackEmptyBlock(mesh, block, generatedVertexCount);
+                    continue;
+                }
                 failedSurfaceIndex = si;
                 return false;
             }
             block.Count = mesh.TriangleCount - block.Start;
+            SplitDisconnectedPatches(mesh, block);
         }
 
         return true;
@@ -77,7 +85,7 @@ public static class SurfaceIngest
     internal static bool TryIngestOne(in Precision precision, SolidMesh mesh, SurfaceBlock block, SurfaceRingData data)
         => TryIngestOne(in precision, mesh, block, data, out _);
 
-    private static bool TryIngestOne(
+    internal static bool TryIngestOne(
         in Precision precision, SolidMesh mesh, SurfaceBlock block, SurfaceRingData data,
         out SurfaceIngestFailure failure)
     {
@@ -106,17 +114,36 @@ public static class SurfaceIngest
             return false;
         }
 
-        var local2d = new Vector128<double>[globalIndices.Count];
+        // Pro virtueller Vertex-ID wird innerhalb dieser Surface genau EINE unveränderte
+        // Originalkoordinate als 2D-Realisierung verwendet. Weitere Mitglieder derselben globalen
+        // Deduplizierungsgruppe sind Plane-Fit-Beobachtungen, aber keine zweite geometrische Lage
+        // derselben virtuellen ID. Die erste Ringvorkommnis ist deterministisch und wird nicht
+        // gemittelt.
+        var seenGlobal = new BitSet(mesh.VertexCount);
+        var uniqueGlobal = new List<int>(globalIndices.Count);
+        var uniqueLocal = new List<Vector128<double>>(globalIndices.Count);
         var min = Vector128.Create(double.MaxValue);
         var max = Vector128.Create(double.MinValue);
         for (int i = 0; i < globalIndices.Count; i++)
         {
+            int global = globalIndices[i];
             int original = originalIndices[i];
+            if (original >= 0)
+                block.OriginalPointOfVertex.TryAdd(global, original);
+            if (!seenGlobal.Add(global))
+                continue;
             var point = original >= 0 ? mesh.OriginalPoints[original] : mesh.GetSearchPoint(globalIndices[i]);
             var p2d = plane.ProjectToLocal(point);
-            local2d[i] = p2d;
+            uniqueGlobal.Add(global);
+            uniqueLocal.Add(p2d);
             min = Vector128.Min(min, p2d);
             max = Vector128.Max(max, p2d);
+        }
+
+        if (uniqueGlobal.Count < 3)
+        {
+            failure = new("too-few-unique-vertices");
+            return false;
         }
 
         if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
@@ -125,29 +152,15 @@ public static class SurfaceIngest
             return false;
         }
 
-        // Keine zweite Deduplizierung: gleiche globale IDs werden nur einmal trianguliert. Treffen
-        // verschiedene globale IDs auf dieselbe Rasterkoordinate, darf hier nicht heimlich
-        // "erster gewinnt" gelten; das waere eine zweite, auf 2D-Projektion beruhende Identitaet.
-        var gridOwner = new Dictionary<(long, long), int>(globalIndices.Count);
-        var gridOfVertex = new Dictionary<int, Vector128<long>>(globalIndices.Count);
-        var seenGlobal = new BitSet(mesh.VertexCount);
-        var uniqueGlobal = new List<int>(globalIndices.Count);
-        var uniqueGridPoints = new List<Vector128<long>>(globalIndices.Count);
-        for (int i = 0; i < globalIndices.Count; i++)
+        // Keine zweite Deduplizierung: Treffen VERSCHIEDENE globale IDs auf dieselbe 2D-
+        // Rasterkoordinate, bleibt das ein echter Konflikt. Mehrere Originalpunkte EINER virtuellen
+        // ID wurden dagegen oben bereits absichtlich auf deren Surface-Realisierung reduziert.
+        var gridOwner = new Dictionary<(long, long), int>(uniqueGlobal.Count);
+        var uniqueGridPoints = new List<Vector128<long>>(uniqueGlobal.Count);
+        for (int i = 0; i < uniqueGlobal.Count; i++)
         {
-            int global = globalIndices[i];
-            int original = originalIndices[i];
-            if (original >= 0) block.OriginalPointOfVertex.TryAdd(global, original);
-            var g = grid.ToGrid(local2d[i]);
-            if (seenGlobal.IsSet(global))
-            {
-                if (gridOfVertex[global] != g)
-                {
-                    failure = new("vertex-grid-inconsistent", ElementIndex: global);
-                    return false;
-                }
-                continue;
-            }
+            int global = uniqueGlobal[i];
+            var g = grid.ToGrid(uniqueLocal[i]);
             var key = (g.GetElement(0), g.GetElement(1));
             if (gridOwner.TryGetValue(key, out int existing) && existing != global)
             {
@@ -156,16 +169,7 @@ public static class SurfaceIngest
                 return false;
             }
             gridOwner[key] = global;
-            gridOfVertex[global] = g;
-            seenGlobal.Set(global);
-            uniqueGlobal.Add(global);
             uniqueGridPoints.Add(g);
-        }
-
-        if (uniqueGlobal.Count < 3)
-        {
-            failure = new("too-few-unique-vertices");
-            return false;
         }
 
         // Ersten nicht-kollinearen dritten Punkt suchen, CCW-Reihenfolge herstellen.
@@ -220,7 +224,7 @@ public static class SurfaceIngest
                     return false;
         }
 
-        return TryClassifyAndBuildGhosts(mesh, block, data, out failure);
+        return TryClassifyAndBuildGhosts(mesh, block, out failure);
     }
 
     private static bool TryConstrainRing(
@@ -273,34 +277,29 @@ public static class SurfaceIngest
     }
 
     /// <summary>
-    /// Klassifiziert die fertige CDT anhand der erhaltenen Polygonhierarchie. Nur Dreiecke innerhalb
-    /// eines Exterior-Rings und außerhalb seiner Interior-Ringe bleiben real. Aus jeder Real↔Void-
-    /// Schnittkante wird anschließend ein expliziter Randzyklus samt Ghost-Fächer aufgebaut.
+    /// Klassifiziert die fertige CDT ausschließlich aus den GERICHTETEN Constraint-Kanten. Von allen
+    /// äußeren Ghost-Dreiecken wird Winding 0 propagiert; beim Überqueren einer gerichteten Fixed-
+    /// Kante ändert sich die Zahl um ±1. Damit sind XML-Rollen, Ringorientierungsfehler,
+    /// Selbstüberschneidungen und Überlappungen keine Vorbedingungen mehr: real bleibt exakt W != 0.
+    /// Aus jeder Real↔Void-Schnittkante wird anschließend ein expliziter Randzyklus samt Ghost-Fächer.
     /// </summary>
     private static bool TryClassifyAndBuildGhosts(
-        SolidMesh mesh, SurfaceBlock block, SurfaceRingData data,
-        out SurfaceIngestFailure failure)
+        SolidMesh mesh, SurfaceBlock block, out SurfaceIngestFailure failure)
     {
         failure = default;
+        var winding = ClassifyByWinding(mesh, block);
         var kept = new BitSet(mesh.TriangleCount);
         foreach (int triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-
-            int baseEdge = triangle * 3;
-            var a = mesh.GetSessionGridPoint(mesh.TriVerts[baseEdge]);
-            var b = mesh.GetSessionGridPoint(mesh.TriVerts[baseEdge + 1]);
-            var c = mesh.GetSessionGridPoint(mesh.TriVerts[baseEdge + 2]);
-            double x = ((double)a[0] + b[0] + c[0]) / 3.0;
-            double y = ((double)a[1] + b[1] + c[1]) / 3.0;
-            if (IsInsideSurface(mesh, data, x, y))
+            if (winding[triangle] != 0)
                 kept.Set(triangle);
         }
 
         if (kept.Count == 0)
         {
-            failure = new("no-interior-triangles");
+            failure = new("empty-winding-surface");
             return false;
         }
 
@@ -353,54 +352,108 @@ public static class SurfaceIngest
         return true;
     }
 
-    private static bool IsInsideSurface(SolidMesh mesh, SurfaceRingData data, double x, double y)
+    private static int[] ClassifyByWinding(SolidMesh mesh, SurfaceBlock block)
     {
-        foreach (var polygon in data.Polygons)
+        int triangleCount = mesh.TriangleCount;
+        var winding = new int[triangleCount];
+        var nextWinding = new int[triangleCount];
+        Array.Fill(winding, int.MinValue);
+        Array.Fill(nextWinding, int.MinValue);
+
+        var finalized = new BitSet(triangleCount);
+        var nextLevelSet = new BitSet(triangleCount);
+        var currentLevel = new List<int>();
+        var nextLevel = new List<int>();
+        var touched = new List<int>();
+        var flood = new Queue<int>();
+
+        foreach (int triangle in block.TriangleIndices)
         {
-            if (!IsInsideRing(mesh, polygon.Exterior, x, y))
+            if (!mesh.IsGhostTriangle(triangle))
                 continue;
-
-            bool inHole = false;
-            foreach (var hole in polygon.Holes)
-            {
-                if (!IsInsideRing(mesh, hole, x, y))
-                    continue;
-                inHole = true;
-                break;
-            }
-            if (!inHole)
-                return true;
+            winding[triangle] = 0;
+            currentLevel.Add(triangle);
         }
-        return false;
-    }
 
-    private static bool IsInsideRing(SolidMesh mesh, VertexRing ring, double x, double y)
-    {
-        bool inside = false;
-        int previous = ring.Vertices[^1];
-        var a = mesh.GetSessionGridPoint(previous);
-        foreach (int vertex in ring.Vertices)
+        while (currentLevel.Count > 0)
         {
-            var b = mesh.GetSessionGridPoint(vertex);
-            if ((a[1] > y) != (b[1] > y)
-                && x < (((double)b[0] - a[0]) * (y - a[1]) / ((double)b[1] - a[1])) + a[0])
-                inside = !inside;
-            a = b;
+            nextLevelSet.Clear();
+            nextLevel.Clear();
+
+            foreach (int seed in currentLevel)
+            {
+                if (!finalized.Add(seed))
+                    continue;
+
+                flood.Clear();
+                flood.Enqueue(seed);
+                while (flood.TryDequeue(out int triangle))
+                {
+                    int currentWinding = winding[triangle];
+                    int baseEdge = triangle * 3;
+                    for (int corner = 0; corner < 3; corner++)
+                    {
+                        int edge = baseEdge + corner;
+                        int twin = mesh.Twin(edge);
+                        int neighbor = SolidMesh.TriangleOf(twin);
+                        if (!BelongsToBlock(mesh, block, neighbor) || finalized.Contains(neighbor))
+                            continue;
+
+                        int delta = 0;
+                        if (mesh.IsFixed(edge)) delta--;
+                        if (mesh.IsFixed(twin)) delta++;
+                        if (delta == 0)
+                        {
+                            winding[neighbor] = currentWinding;
+                            finalized.Set(neighbor);
+                            flood.Enqueue(neighbor);
+                            continue;
+                        }
+
+                        int target = currentWinding + delta;
+                        int pending = nextWinding[neighbor];
+                        if (pending == int.MinValue)
+                        {
+                            nextWinding[neighbor] = target;
+                            touched.Add(neighbor);
+                            if (nextLevelSet.Add(neighbor))
+                                nextLevel.Add(neighbor);
+                        }
+                        else if (Math.Abs(target) > Math.Abs(pending))
+                        {
+                            nextWinding[neighbor] = target;
+                        }
+                    }
+                }
+            }
+
+            currentLevel.Clear();
+            foreach (int triangle in nextLevel)
+            {
+                if (finalized.Contains(triangle))
+                    continue;
+                winding[triangle] = nextWinding[triangle];
+                currentLevel.Add(triangle);
+            }
+            foreach (int triangle in touched)
+                nextWinding[triangle] = int.MinValue;
+            touched.Clear();
         }
-        return inside;
+
+        return winding;
     }
+
+    private static bool BelongsToBlock(SolidMesh mesh, SurfaceBlock block, int triangle)
+        => (uint)triangle < (uint)mesh.TriSurface.Count
+            && mesh.TriSurface[triangle] == block.Index
+            && !mesh.DeletedTriangles.Contains(triangle);
 
     private static bool TryBuildBoundaryRings(
         SolidMesh mesh, List<int> boundaryEdges, out List<int[]> rings)
     {
         rings = [];
-        var byOrigin = new Dictionary<int, int>(boundaryEdges.Count);
-        foreach (int edge in boundaryEdges)
-        {
-            if (!byOrigin.TryAdd(mesh.OriginVertex(edge), edge))
-                return false;
-        }
-
+        var remaining = new BitSet(mesh.TriangleCount * 3);
+        foreach (int edge in boundaryEdges) remaining.Set(edge);
         var visited = new BitSet(mesh.TriangleCount * 3);
         foreach (int start in boundaryEdges)
         {
@@ -413,12 +466,19 @@ public static class SurfaceIngest
             while (guard-- > 0 && !visited.Contains(current))
             {
                 visited.Set(current);
+                remaining.Unset(current);
                 ring.Add(current);
                 int destination = mesh.DestVertex(current);
                 if (destination == mesh.OriginVertex(start))
                     break;
-                if (!byOrigin.TryGetValue(destination, out current))
+
+                int breakEdge = mesh.Twin(current);
+                int next = mesh.Twin(SolidMesh.PrevInTriangle(breakEdge));
+                while (next != breakEdge && !remaining.Contains(next))
+                    next = mesh.Twin(SolidMesh.PrevInTriangle(next));
+                if (next == breakEdge)
                     return false;
+                current = next;
             }
 
             if (ring.Count < 3 || mesh.DestVertex(ring[^1]) != mesh.OriginVertex(start))
@@ -426,6 +486,124 @@ public static class SurfaceIngest
             rings.Add([.. ring]);
         }
         return rings.Count > 0 && visited.Count == boundaryEdges.Count;
+    }
+
+    private static void RollbackEmptyBlock(
+        SolidMesh mesh, SurfaceBlock block, int generatedVertexCount)
+    {
+        foreach (int triangle in block.TriangleIndices.ToArray())
+            mesh.DeleteTriangle(triangle);
+        mesh.Blocks.RemoveAt(block.Index);
+        mesh.TruncateGeneratedVertices(generatedVertexCount);
+    }
+
+    /// <summary>
+    /// Eine semantische CityGML-Surface darf mehrere getrennte Polygone enthalten. Für Stitching
+    /// sind das jedoch unabhängige Patches: Sie können zu verschiedenen Solids gehören oder relativ
+    /// zur gemeinsamen Fit-Ebene unterschiedliche Flip-Paritäten benötigen. Jeder Zusammenhang
+    /// erhält daher einen eigenen SurfaceBlock mit demselben SourceSurfaceIndex; der Export führt
+    /// diese Patches innerhalb eines Ausgabe-Solids wieder semantisch zusammen.
+    /// </summary>
+    private static void SplitDisconnectedPatches(SolidMesh mesh, SurfaceBlock block)
+    {
+        var componentOfTriangle = new int[mesh.TriangleCount];
+        Array.Fill(componentOfTriangle, -1);
+        var components = new List<List<int>>();
+        var queue = new Queue<int>();
+
+        foreach (int seed in block.TriangleIndices)
+        {
+            if (mesh.IsGhostTriangle(seed) || componentOfTriangle[seed] >= 0)
+                continue;
+            int component = components.Count;
+            var triangles = new List<int>();
+            components.Add(triangles);
+            componentOfTriangle[seed] = component;
+            queue.Enqueue(seed);
+            while (queue.TryDequeue(out int triangle))
+            {
+                triangles.Add(triangle);
+                int baseEdge = triangle * 3;
+                for (int corner = 0; corner < 3; corner++)
+                {
+                    int neighbor = SolidMesh.TriangleOf(mesh.Twin(baseEdge + corner));
+                    if ((uint)neighbor >= (uint)componentOfTriangle.Length
+                        || componentOfTriangle[neighbor] >= 0
+                        || mesh.TriSurface[neighbor] != block.Index
+                        || mesh.IsGhostTriangle(neighbor))
+                        continue;
+                    componentOfTriangle[neighbor] = component;
+                    queue.Enqueue(neighbor);
+                }
+            }
+        }
+
+        if (components.Count <= 1)
+            return;
+
+        var blocks = new SurfaceBlock[components.Count];
+        blocks[0] = block;
+        for (int component = 1; component < components.Count; component++)
+        {
+            var patch = new SurfaceBlock
+            {
+                Index = mesh.Blocks.Count,
+                SourceSurfaceIndex = block.SourceSurfaceIndex,
+                SurfaceType = block.SurfaceType,
+                Start = components[component].Min(),
+                Plane = block.Plane,
+            };
+            foreach (var item in block.OriginalPointOfVertex)
+                patch.OriginalPointOfVertex.Add(item.Key, item.Value);
+            patch.PlaneFitGroups.AddRange(block.PlaneFitGroups);
+            mesh.Blocks.Add(patch);
+            blocks[component] = patch;
+        }
+
+        // Ringstarts gehören über ihr reales Startdreieck eindeutig zu einer Komponente.
+        DistributeRingStarts(block.BoundaryRingStarts,
+            static patch => patch.BoundaryRingStarts);
+        DistributeRingStarts(block.ExteriorBoundaryRingStarts,
+            static patch => patch.ExteriorBoundaryRingStarts);
+        DistributeRingStarts(block.InteriorBoundaryRingStarts,
+            static patch => patch.InteriorBoundaryRingStarts);
+
+        // Reale Dreiecke und die an ihren Randkanten hängenden Ghost-Dreiecke gemeinsam umhängen.
+        for (int component = 1; component < components.Count; component++)
+        {
+            var patch = blocks[component];
+            var movedGhosts = new BitSet(mesh.TriangleCount);
+            foreach (int triangle in components[component])
+            {
+                int baseEdge = triangle * 3;
+                for (int corner = 0; corner < 3; corner++)
+                {
+                    int neighbor = SolidMesh.TriangleOf(mesh.Twin(baseEdge + corner));
+                    if (mesh.IsGhostTriangle(neighbor))
+                        movedGhosts.Set(neighbor);
+                }
+                mesh.ReassignTriangleSurface(triangle, patch.Index);
+            }
+            foreach (int ghost in movedGhosts)
+                mesh.ReassignTriangleSurface(ghost, patch.Index);
+            patch.Count = patch.TriangleIndices.Count;
+        }
+        block.Count = block.TriangleIndices.Count;
+
+        void DistributeRingStarts(
+            List<int> source,
+            Func<SurfaceBlock, List<int>> destination)
+        {
+            var starts = source.ToArray();
+            source.Clear();
+            foreach (int start in starts)
+            {
+                int component = componentOfTriangle[SolidMesh.TriangleOf(start)];
+                if ((uint)component >= (uint)blocks.Length)
+                    throw new InvalidOperationException("Boundary ring has no real Winding component.");
+                destination(blocks[component]).Add(start);
+            }
+        }
     }
 
     private static Int128 SignedArea2(SolidMesh mesh, int[] ring)

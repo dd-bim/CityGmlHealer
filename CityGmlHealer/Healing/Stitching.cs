@@ -34,6 +34,7 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 public static class Stitching
 {
+    internal readonly record struct StitchingFailure(string Reason, int Block = -1, int Edge = -1);
     private readonly record struct EdgeOwner(int Block, int HalfEdge);
     private readonly record struct SurfacePair(EdgeOwner First, EdgeOwner Second, bool SameDirection);
 
@@ -43,8 +44,13 @@ public static class Stitching
     /// Randzyklen bildet (mehrere Flächen können gemeinsam den Rand EINES Lochs bilden).
     /// </summary>
     public static bool TryStitchAll(SolidMesh mesh, out List<int> openHalfEdges)
+        => TryStitchAll(mesh, out openHalfEdges, out _);
+
+    internal static bool TryStitchAll(
+        SolidMesh mesh, out List<int> openHalfEdges, out StitchingFailure failure)
     {
         openHalfEdges = [];
+        failure = default;
         int blockCount = mesh.Blocks.Count;
         if (blockCount == 0)
             return true;
@@ -58,7 +64,10 @@ public static class Stitching
             foreach (int start in block.BoundaryRingStarts)
             {
                 if (!TryCollectFixedRing(mesh, block, start, out var ring))
+                {
+                    failure = new("fixed-ring-invalid", bi, start);
                     return false;
+                }
                 rings.Add(ring);
             }
             ringsPerBlock[bi] = rings;
@@ -74,7 +83,10 @@ public static class Stitching
                 foreach (int he in ring)
                 {
                     if (seenBoundaryEdges.Contains(he))
+                    {
+                        failure = new("boundary-edge-repeated", bi, he);
                         return false;
+                    }
                     seenBoundaryEdges.Set(he);
                     int a = mesh.OriginVertex(he), b = mesh.DestVertex(he);
                     var key = a < b ? (a, b) : (b, a);
@@ -132,7 +144,10 @@ public static class Stitching
             }
 
             if (list[0].Block == list[1].Block)
+            {
+                failure = new("same-block-edge-owners", list[0].Block, list[0].HalfEdge);
                 return false;
+            }
 
             // Koplanare Flächen, deren reale Dreiecke auf derselben Seite der gemeinsamen Kante
             // liegen, überdecken sich. Sie bleiben getrennt und sind keine Solid-Nachbarn.
@@ -161,7 +176,11 @@ public static class Stitching
                 if (componentOwners.Count != 2
                     || componentOwners[0].Block == componentOwners[1].Block
                     || !CanPair(mesh, componentOwners[0], componentOwners[1]))
+                {
+                    failure = new("ambiguous-edge-owners", componentOwners[0].Block,
+                        componentOwners[0].HalfEdge);
                     return false;
+                }
                 AddPair(mesh, componentOwners[0], componentOwners[1], pairs, pairedHalfEdges);
             }
         }
@@ -193,13 +212,36 @@ public static class Stitching
         int componentId = 0;
         var componentMembers = new List<int>();
 
+        // Zuerst ausschließlich Ground-Komponenten verankern. Eine kombinierte Schleife würde bei
+        // kleinerem Blockindex versehentlich ein Roof wählen, obwohl dieselbe Shell einen eindeutig
+        // nach unten orientierten Ground besitzt.
         for (int bi = 0; bi < blockCount; bi++)
         {
-            if (visited[bi] || !IsOrientationLocked(mesh.Blocks[bi]))
+            if (visited[bi] || mesh.Blocks[bi].SurfaceType != SurfaceType.Ground)
                 continue;
             componentMembers.Clear();
             if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
+            {
+                failure = new("orientation-conflict", bi);
                 return false;
+            }
+            foreach (int m in componentMembers)
+                componentOf[m] = componentId;
+            componentId++;
+        }
+        // Komponenten ohne Ground an einem eindeutig aufwärts zeigenden Roof verankern. Nur die
+        // gewählte Wurzel bleibt dabei unverändert; andere Roof-Flächen derselben Shell dürfen die
+        // Topologie durchaus zum Flip zwingen (z. B. Untersichten/komplexe Dachgeometrien).
+        for (int bi = 0; bi < blockCount; bi++)
+        {
+            if (visited[bi] || !IsUpwardRoof(mesh.Blocks[bi]))
+                continue;
+            componentMembers.Clear();
+            if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
+            {
+                failure = new("orientation-conflict", bi);
+                return false;
+            }
             foreach (int m in componentMembers)
                 componentOf[m] = componentId;
             componentId++;
@@ -210,7 +252,10 @@ public static class Stitching
                 continue;
             componentMembers.Clear();
             if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
+            {
+                failure = new("orientation-conflict", bi);
                 return false;
+            }
             foreach (int m in componentMembers)
                 componentOf[m] = componentId;
             componentId++;
@@ -290,9 +335,8 @@ public static class Stitching
         return cosine < -1e-8;
     }
 
-    private static bool IsOrientationLocked(SurfaceBlock block)
-        => block.SurfaceType == SurfaceType.Ground
-            || (block.SurfaceType == SurfaceType.Roof && block.Plane.Normal[2] > 0.5);
+    private static bool IsUpwardRoof(SurfaceBlock block)
+        => block.SurfaceType == SurfaceType.Roof && block.Plane.Normal[2] > 0.5;
 
     /// <summary>
     /// BFS-Paritätspropagation ab <paramref name="root"/>: <paramref name="root"/> selbst bekommt
@@ -327,8 +371,8 @@ public static class Stitching
 
                 if (!visited[neighbor])
                 {
-                    if (expectedFlip && IsOrientationLocked(mesh.Blocks[neighbor]))
-                        return false; // Ground bzw. sicher aufwärts orientiertes Roof sind gesperrt
+                    if (expectedFlip && mesh.Blocks[neighbor].SurfaceType == SurfaceType.Ground)
+                        return false; // Ground ist konstruktiv nach unten orientiert und gesperrt.
 
                     visited[neighbor] = true;
                     flip[neighbor] = expectedFlip;
@@ -336,9 +380,7 @@ public static class Stitching
                     queue.Enqueue(neighbor);
                 }
                 else if (flip[neighbor] != expectedFlip)
-                {
                     return false; // Paritaetswiderspruch zwischen zwei bereits besuchten Flaechen
-                }
             }
         }
 
@@ -346,18 +388,29 @@ public static class Stitching
     }
 
     /// <summary>
-    /// Läuft den Ring ab <paramref name="start"/> über die fixierte Real↔Ghost-Randkette ab. Pro
-    /// Ursprung darf innerhalb des Blocks exakt eine ausgehende Fixed-Kante existieren; eine
-    /// Verzweigung wird als non-manifold abgelehnt, statt willkürlich eine Fortsetzung auszuwählen.
+    /// Läuft den Ring ab <paramref name="start"/> über dessen eigene Real↔Ghost-Randkette ab. Die
+    /// Ghost-Topologie bestimmt die Fortsetzung eindeutig; mehrere Ringe dürfen denselben Vertex
+    /// berühren, ohne dadurch fälschlich als non-manifold zu gelten.
     /// </summary>
     internal static bool TryCollectFixedRing(SolidMesh mesh, SurfaceBlock block, int start, out int[] ring)
     {
         ring = [];
-        var byOrigin = new Dictionary<int, int>();
-        if (!TryBuildFixedRingIndex(mesh, block, byOrigin))
+        if (start < 0 || start >= mesh.TriVerts.Count || !mesh.IsFixed(start)
+            || mesh.TriSurface[SolidMesh.TriangleOf(start)] != block.Index)
             return false;
-        var result = new List<int>(byOrigin.Count);
-        if (!TryCollectFixedRing(mesh, block, start, byOrigin, result))
+
+        var result = new List<int>();
+        int current = start;
+        int guard = block.TriangleIndices.Count + 1;
+        do
+        {
+            if (guard-- <= 0 || !mesh.IsFixed(current)
+                || mesh.TriSurface[SolidMesh.TriangleOf(current)] != block.Index)
+                return false;
+            result.Add(current);
+            current = mesh.NextBoundaryHalfEdge(current);
+        } while (current != start);
+        if (result.Count < 3)
             return false;
         ring = [.. result];
         return true;

@@ -294,6 +294,18 @@ public static partial class ReadCityGml
         AddBuildingPartStructureIssues(surfaces, partId ?? buildingId, issues);
         if (geometry.Points.Count == 0)
             geometry.Min = geometry.Max = Vector256<double>.Zero;
+        else
+        {
+            // Ringabschluss-Wiederholungen werden beim Import verworfen. Die BoundingBox darf daher
+            // nicht von einer nicht gespeicherten, lediglich toleranznahen Schlusskoordinate abhängen.
+            geometry.Min = Vector256.Create(double.MaxValue);
+            geometry.Max = Vector256.Create(double.MinValue);
+            foreach (var point in geometry.Points)
+            {
+                geometry.Min = Vector256.Min(geometry.Min, point);
+                geometry.Max = Vector256.Max(geometry.Max, point);
+            }
+        }
         var anchor = geometry.Min + ((geometry.Max - geometry.Min) * 0.5);
         double scale = double.Exp10(precision.Decimals);
         anchor = Vector256.Round(anchor * scale) / scale;
