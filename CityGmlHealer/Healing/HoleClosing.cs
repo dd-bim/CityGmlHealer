@@ -3,27 +3,24 @@ using CityGmlElements.Elements;
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
 
-using CityGmlHealer.Grid;
 using CityGmlHealer.Mesh;
 
 using System.Runtime.Intrinsics;
 
-using static CityGmlGeometry.VectorExtensions;
-
 namespace CityGmlHealer.Healing;
 
 /// <summary>
-/// Phase 4 (nach Stitching, VOR Merge -- Nutzer-Vorgabe: Merge braucht dann keine Loch-Sonderregeln
-/// mehr): jede von <see cref="Stitching"/> übrig gelassene offene Randkante gehört zu einem echten
-/// Loch im Solid. Mehrere offene Kanten (ggf. von verschiedenen Flächen) können gemeinsam den Rand
-/// EINES Lochs bilden -- <see cref="GroupIntoCycles"/> setzt sie zu geschlossenen Zyklen zusammen.
+/// Phase 4 (nach Stitching, VOR Merge): gleicht zunächst unterschiedliche kollineare Segmentierungen
+/// offener Surface-Ränder durch lokale Real-/Ghost-Kantensplits an. Nach erneutem Stitching sind nur
+/// noch echte Lochränder übrig. Diese werden strikt je Solid-Komponente zu geschlossenen Zyklen
+/// zusammengesetzt; Kanten verschiedener Solids dürfen niemals gemeinsam ein Loch bilden.
 ///
 /// Design (Nutzer-Vorgabe): ein Loch wird GENAU WIE eine normale Flächen-Erzeugung behandelt (siehe
 /// <see cref="SurfaceIngest"/>) -- die Kette der offenen Randkanten gibt direkt die Polygongrenze vor,
 /// ihre (bereits vorhandenen, globalen) Punkte bestimmen die Ebene (<see cref="PlaneKind.General"/>).
 /// Lässt sich KEINE gemeinsame Ebene für den ganzen Rand fitten (komplexer, nicht-planarer Defekt --
-/// häufig bei größeren fehlenden Bereichen), greift <see cref="TryEarClip"/> (Nutzer-Vorgabe): das
-/// Loch wird Ohr-für-Ohr verkleinert, JEDES Ohr wird eine eigene, trivial plane Dreiecksfläche --
+/// häufig bei größeren fehlenden Bereichen), greift <see cref="TryEarClip"/>: Erst wird die GESAMTE
+/// Triangulation validiert, danach wird JEDES Ohr eine eigene, trivial plane Dreiecksfläche --
 /// beim nachfolgenden <see cref="SurfaceMerge"/> sollte der Großteil dieser Splitter-Dreiecke mit
 /// ihren jeweiligen Nachbarn wieder zu wenigen echten Flächen verschmelzen.
 ///
@@ -38,16 +35,167 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 public static class HoleClosing
 {
+    private sealed record BoundarySplitPlan(int Block, int Origin, int Destination, List<(double t, int vertex)> Vertices);
+
+    /// <summary>
+    /// Vereinheitlicht kollineare offene Ränder, bevor sie als echte Löcher interpretiert werden.
+    /// Für A-C gegenüber A-B-C wird B ausschließlich in die gröbere Kante eingefügt. Alle Kandidaten
+    /// werden vor dem ersten Split geprüft; <paramref name="changed"/> verlangt danach ein erneutes
+    /// vollständiges Stitching.
+    /// </summary>
+    public static bool TryAlignOpenBoundaries(
+        in Precision precision, SolidMesh mesh, List<int> openHalfEdges, out bool changed)
+    {
+        changed = false;
+        if (openHalfEdges.Count < 2)
+            return true;
+
+        var incident = new Dictionary<int, List<(int edge, int other, int block)>>();
+        foreach (int edge in openHalfEdges)
+        {
+            int block = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
+            int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
+            AddIncident(a, edge, b, block);
+            AddIncident(b, edge, a, block);
+        }
+
+        void AddIncident(int vertex, int edge, int other, int block)
+        {
+            if (!incident.TryGetValue(vertex, out var list))
+                incident[vertex] = list = [];
+            list.Add((edge, other, block));
+        }
+
+        var plans = new List<BoundarySplitPlan>();
+        foreach (int edge in openHalfEdges)
+        {
+            int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
+            if (blockIndex < 0) return false;
+            int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
+            var splits = new List<(double t, int vertex)>();
+
+            foreach (var (vertex, vertexEdges) in incident)
+            {
+                if (vertex == a || vertex == b
+                    || !TryParameterOnSegment(in precision, mesh, a, b, vertex, out double t))
+                    continue;
+
+                bool supportedByCollinearForeignEdge = false;
+                foreach (var (_, other, otherBlock) in vertexEdges)
+                {
+                    if (otherBlock == blockIndex) continue;
+                    if (TryParameterOnLine(in precision, mesh, a, b, other))
+                    {
+                        supportedByCollinearForeignEdge = true;
+                        break;
+                    }
+                }
+                if (!supportedByCollinearForeignEdge)
+                    continue;
+                if (!mesh.CanSplitBoundaryEdge(in precision, edge, vertex))
+                    return false;
+                splits.Add((t, vertex));
+            }
+
+            if (splits.Count == 0)
+                continue;
+            splits.Sort(static (x, y) => x.t.CompareTo(y.t));
+            for (int i = 1; i < splits.Count; i++)
+                if (splits[i - 1].vertex == splits[i].vertex || splits[i - 1].t == splits[i].t)
+                    return false;
+            plans.Add(new BoundarySplitPlan(blockIndex, a, b, splits));
+        }
+
+        // Ab hier ist der gesamte Batch vorvalidiert. Pro Plan wird immer der noch verbleibende
+        // rechte Teil v_i-B weitergespalten; andere lokale Splits dürfen Kanten-Slots verschieben,
+        // deshalb wird die erste Kante über ihr Vertex-Paar erneut gesucht.
+        foreach (var plan in plans)
+        {
+            var block = mesh.Blocks[plan.Block];
+            int edge = mesh.FindFixedBoundaryEdge(block, plan.Origin, plan.Destination);
+            if (edge < 0)
+                return false;
+            foreach (var (_, vertex) in plan.Vertices)
+            {
+                if (!mesh.TrySplitBoundaryEdge(in precision, edge, vertex, out _, out int second))
+                    return false;
+                edge = second;
+#if DEBUG
+                HealerDiagnostics.BoundaryVerticesInserted++;
+#endif
+            }
+        }
+
+        changed = plans.Count > 0;
+        return true;
+    }
+
+    private static bool TryParameterOnSegment(
+        in Precision precision, SolidMesh mesh, int a, int b, int vertex, out double t)
+    {
+        var pa = mesh.GetSearchPoint(a);
+        var direction = mesh.GetSearchPoint(b) - pa;
+        double lengthSquared = Vector256.Dot(direction, direction);
+        if (!(lengthSquared > 1e-20))
+        {
+            t = 0;
+            return false;
+        }
+        var offset = mesh.GetSearchPoint(vertex) - pa;
+        t = Vector256.Dot(offset, direction) / lengthSquared;
+        if (!(t > 1e-10 && t < 1.0 - 1e-10))
+            return false;
+        var difference = offset - (direction * t);
+        return Vector256.Dot(difference, difference) <= precision.PointThresholdSquared;
+    }
+
+    private static bool TryParameterOnLine(
+        in Precision precision, SolidMesh mesh, int a, int b, int vertex)
+    {
+        var pa = mesh.GetSearchPoint(a);
+        var direction = mesh.GetSearchPoint(b) - pa;
+        double lengthSquared = Vector256.Dot(direction, direction);
+        if (!(lengthSquared > 1e-20))
+            return false;
+        var offset = mesh.GetSearchPoint(vertex) - pa;
+        var difference = offset - (direction * (Vector256.Dot(offset, direction) / lengthSquared));
+        return Vector256.Dot(difference, difference) <= precision.PointThresholdSquared;
+    }
+
     public static bool TryCloseRemainingHoles(in Precision precision, SolidMesh mesh, List<int> openHalfEdges)
     {
         if (openHalfEdges.Count == 0)
             return true;
 
-        var allCycles = GroupIntoCycles(mesh, openHalfEdges);
-        foreach (var cycle in allCycles)
+        int initialBlockCount = mesh.Blocks.Count;
+
+        var byComponent = new Dictionary<int, List<int>>();
+        foreach (int edge in openHalfEdges)
         {
-            if (!TryFillHole(in precision, mesh, cycle))
+            int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
+            if (blockIndex < 0)
                 return false;
+            int component = mesh.Blocks[blockIndex].ComponentId;
+            if (component < 0) return false;
+            if (!byComponent.TryGetValue(component, out var edges))
+                byComponent[component] = edges = [];
+            edges.Add(edge);
+        }
+
+        foreach (var (component, edges) in byComponent)
+        {
+            var cycles = GroupIntoCycles(mesh, edges);
+            if (cycles.Count == 0)
+            {
+                RollbackNewBlocks(mesh, initialBlockCount);
+                return false;
+            }
+            foreach (var cycle in cycles)
+                if (!TryFillHole(in precision, mesh, cycle, component))
+                {
+                    RollbackNewBlocks(mesh, initialBlockCount);
+                    return false;
+                }
         }
 
         return true;
@@ -81,11 +229,15 @@ public static class HoleClosing
             var vertices = new List<int> { mesh.OriginVertex(start) };
             int current = start;
             int guard = openHalfEdges.Count + 16;
+            bool closed = false;
             while (guard-- > 0)
             {
                 int dest = mesh.DestVertex(current);
                 if (dest == vertices[0])
-                    break; // Zyklus geschlossen
+                {
+                    closed = true;
+                    break;
+                }
 
                 vertices.Add(dest);
 
@@ -122,17 +274,19 @@ public static class HoleClosing
                 current = next;
             }
 
+            if (!closed)
+                return [];
             cycles.Add(vertices);
         }
 
-        return cycles;
+        return consumed.Count == openHalfEdges.Count ? cycles : [];
     }
 
     /// <summary>
     /// Versucht zuerst EINE gemeinsame Ebene für die ganze Randschleife (Normalfall). Gelingt das
     /// nicht, greift <see cref="TryEarClip"/> (siehe Typ-Doku).
     /// </summary>
-    private static bool TryFillHole(in Precision precision, SolidMesh mesh, List<int> cycle)
+    private static bool TryFillHole(in Precision precision, SolidMesh mesh, List<int> cycle, int componentId)
     {
         if (cycle.Count < 3)
             return false;
@@ -150,7 +304,7 @@ public static class HoleClosing
 
         if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
         {
-            bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, plane);
+            bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, plane, componentId);
 #if DEBUG
             if (built) HealerDiagnostics.HolesFilledViaPlane++;
             else HealerDiagnostics.HoleFillFailed++;
@@ -158,7 +312,7 @@ public static class HoleClosing
             return built;
         }
 
-        bool earClipped = TryEarClip(in precision, mesh, cycle);
+        bool earClipped = TryEarClip(in precision, mesh, cycle, componentId);
 #if DEBUG
         if (earClipped) HealerDiagnostics.HolesFilledViaEarClip++;
         else HealerDiagnostics.HoleFillFailed++;
@@ -174,7 +328,7 @@ public static class HoleClosing
     /// vertauscht, damit die Ring-Adjazenz von <paramref name="ring"/> selbst nicht zerstört wird.
     /// </summary>
     private static bool TryBuildSurfaceFromRing(
-        in Precision precision, SolidMesh mesh, List<int> ring, Plane plane)
+        in Precision precision, SolidMesh mesh, List<int> ring, Plane plane, int componentId)
     {
         var block = new SurfaceBlock
         {
@@ -183,6 +337,7 @@ public static class HoleClosing
             SurfaceType = SurfaceType.None,
             Start = mesh.TriangleCount,
             Plane = plane,
+            ComponentId = componentId,
         };
         mesh.Blocks.Add(block);
 
@@ -206,7 +361,7 @@ public static class HoleClosing
     /// <see cref="TryBuildSurfaceFromRing"/> mit den ECHTEN 3D-Koordinaten seiner drei Punkte und einer
     /// dafür frisch (trivial, 3 Punkte fitten immer exakt) gefitteten Ebene eingefügt.
     /// </summary>
-    private static bool TryEarClip(in Precision precision, SolidMesh mesh, List<int> cycle)
+    private static bool TryEarClip(in Precision precision, SolidMesh mesh, List<int> cycle, int componentId)
     {
         if (cycle.Count < 3)
             return false;
@@ -248,6 +403,7 @@ public static class HoleClosing
         }
 
         int guard = (cycle.Count * cycle.Count) + 16;
+        var triangles = new List<(int a, int b, int c)>(cycle.Count - 2);
         while (remaining.Count > 3 && guard-- > 0)
         {
             int earIndex = FindEar(proj);
@@ -257,15 +413,32 @@ public static class HoleClosing
             int prevIdx = (earIndex - 1 + remaining.Count) % remaining.Count;
             int nextIdx = (earIndex + 1) % remaining.Count;
 
-            if (!TryBuildTriangleSurface(in precision, mesh, remaining[prevIdx], remaining[earIndex], remaining[nextIdx]))
-                return false;
+            triangles.Add((remaining[prevIdx], remaining[earIndex], remaining[nextIdx]));
 
             remaining.RemoveAt(earIndex);
             proj.RemoveAt(earIndex);
         }
 
-        return remaining.Count == 3
-            && TryBuildTriangleSurface(in precision, mesh, remaining[0], remaining[1], remaining[2]);
+        if (remaining.Count != 3)
+            return false;
+        triangles.Add((remaining[0], remaining[1], remaining[2]));
+
+        // Erst nachdem das GESAMTE Ear-Clipping geometrisch validiert wurde, werden Surfaces erzeugt.
+        foreach (var (a, b, c) in triangles)
+            if (!TryBuildTriangleSurface(in precision, mesh, a, b, c, componentId))
+                return false;
+        return true;
+    }
+
+    private static void RollbackNewBlocks(SolidMesh mesh, int initialBlockCount)
+    {
+        for (int index = mesh.Blocks.Count - 1; index >= initialBlockCount; index--)
+        {
+            var block = mesh.Blocks[index];
+            foreach (int triangle in block.TriangleIndices.ToArray())
+                mesh.DeleteTriangle(triangle);
+            mesh.Blocks.RemoveAt(index);
+        }
     }
 
     /// <summary>Newell-Normale: liefert für JEDE geschlossene Punktfolge (planar oder nicht) eine sinnvolle Referenzrichtung, im Gegensatz zu einem Ebenen-Fit, der bei zu großer Abweichung scheitert.</summary>
@@ -328,7 +501,8 @@ public static class HoleClosing
     }
 
     /// <summary>Baut ein einzelnes Ohr-Dreieck als eigene, triviale (immer plane) Fläche.</summary>
-    private static bool TryBuildTriangleSurface(in Precision precision, SolidMesh mesh, int a, int b, int c)
+    private static bool TryBuildTriangleSurface(
+        in Precision precision, SolidMesh mesh, int a, int b, int c, int componentId)
     {
         var points3d = new[] { mesh.GetSearchPoint(a), mesh.GetSearchPoint(b), mesh.GetSearchPoint(c) };
         var localIndices = new BitSet();
@@ -337,6 +511,6 @@ public static class HoleClosing
         if (!PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
             return false;
 
-        return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], plane);
+        return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], plane, componentId);
     }
 }

@@ -11,8 +11,7 @@ public static class HealerDiagnostics
     public static int MultiSolidBuildingParts;
     public static int SolidsTotal;
 
-    public static int OverlapsStamped;
-
+    public static int BoundaryVerticesInserted;
     public static int HolesFilledViaPlane;
     public static int HolesFilledViaEarClip;
     public static int HoleFillFailed;
@@ -33,7 +32,7 @@ public static class HealerDiagnostics
     {
         Console.WriteLine("=== CityGmlHealer (neu) Diagnostics ===");
         Console.WriteLine($"  Mehrere Solids pro BuildingPart: {MultiSolidBuildingParts} Parts, {SolidsTotal} Solids gesamt");
-        Console.WriteLine($"  OverlapResolution: {OverlapsStamped} isolierte Bloecke als Loch gestanzt");
+        Console.WriteLine($"  BoundaryAlignment: {BoundaryVerticesInserted} kollineare Randvertices eingefuegt");
         Console.WriteLine($"  HoleClosing: {HolesFilledViaPlane} via gemeinsamer Ebene, {HolesFilledViaEarClip} via Ear-Clipping, {HoleFillFailed} fehlgeschlagen");
         Console.WriteLine($"  SurfaceMerge: {SurfaceMerges} koplanare Nachbarn verschmolzen");
         Console.WriteLine($"  CollinearCleanup: {CollinearVerticesRemoved} Vertices entfernt, {CollinearVerticesSkipped} Kandidaten uebersprungen (reflex/nicht-uniform)");

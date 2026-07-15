@@ -22,15 +22,11 @@ namespace CityGmlHealer;
 ///   mehrere, sich hoechstens an einzelnen Kanten beruehrende Solids zerfallen, Nutzer-Erkenntnis),
 ///   verwurzelt an einer Ground- oder eindeutig nach oben zeigenden Roof-Flaeche (nie gespiegelt) --
 ///   Stitching und Orientierungspropagation sind hier EIN Schritt, kein zweiter Cross-Check-Durchlauf.
-///   Liefert zusaetzlich alle offenen (nicht verknuepften) Randkanten UND alle voellig isolierten (mit
-///   niemandem verknuepften) Bloecke fuer die naechste Phase.</item>
-/// <item><see cref="OverlapResolution"/>: behandelt isolierte Bloecke, die koplanar UND vollstaendig
-///   innerhalb eines anderen Blocks liegen (z. B. eine Gaubendeckflaeche redundant ueber der
-///   Dachflaeche) -- wird als Lochring in den Host hineingestanzt, Host neu trianguliert, Gast
-///   geloescht, danach erneut gestitcht. Der andere vom Nutzer beschriebene Fall (offene Wandoeffnung
-///   OHNE koplanare Deckflaeche irgendwo im Solid) ist bewusst NICHT behandelt.</item>
-/// <item><see cref="HoleClosing"/> (Nutzer-Vorgabe: VOR Merge, damit Merge keine Loch-Sonderregeln
-///   braucht): jede offene Randkante gehoert zu einem echten Loch im Solid -- wird genau wie eine
+///   Liefert zusätzlich alle noch offenen Randkanten für die nächste Phase.</item>
+/// <item><see cref="HoleClosing"/> vereinheitlicht zuerst kollineare Randsegmentierungen
+///   (A-C gegenüber A-B-C) durch lokale Splits und erneutes Stitching. Erst danach gilt jeder
+///   verbleibende geschlossene Randzyklus als echtes Loch. Lochschluss bleibt VOR Merge, damit Merge
+///   keine Loch-Sonderregeln braucht; ein echtes Loch wird genau wie eine
 ///   normale Flaechen-Erzeugung behandelt (Ghost-Randkette gibt die Polygongrenze vor, ihre Punkte
 ///   die Ebene), neue Flaeche bekommt <see cref="CityGmlElements.Elements.SurfaceType.None"/>.</item>
 /// <item><see cref="SurfaceMerge"/>: koplanare, gestitchte Nachbarn verschmelzen -- reine
@@ -72,25 +68,34 @@ public static class Healer
             if (!SurfaceIngest.TryIngestAll(in precision, mesh, buildingPart, perSurfaceRings))
                 return false;
 
-            if (!Stitching.TryStitchAll(mesh, out var openHalfEdges, out var isolatedBlocks))
-                return false;
-
-            // 3b. Solange isolierte Bloecke gefunden UND erfolgreich als Loch in einen koplanaren Host
-            // gestanzt wurden, erneut stitchen (deckt verschachtelte Faelle ab, z. B. zwei redundante
-            // Deckflaechen uebereinander). Kleine feste Obergrenze als Deadlock-Schutz, kein legitimer
-            // Fall sollte sie je erreichen.
-            for (int guard = 0; guard < 8 && isolatedBlocks.Count > 0; guard++)
+            List<int> openHalfEdges = [];
+            bool boundariesAligned = false;
+            for (int guard = 0; guard < 16; guard++)
             {
-                if (!OverlapResolution.TryStampOverlaps(in precision, mesh, isolatedBlocks, out bool changed))
+                if (!Stitching.TryStitchAll(mesh, out openHalfEdges))
+                    return false;
+                if (!HoleClosing.TryAlignOpenBoundaries(
+                    in precision, mesh, openHalfEdges, out bool changed))
                     return false;
                 if (!changed)
+                {
+                    boundariesAligned = true;
                     break;
-                if (!Stitching.TryStitchAll(mesh, out openHalfEdges, out isolatedBlocks))
-                    return false;
+                }
             }
+            if (!boundariesAligned)
+                return false;
 
             if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges))
                 return false;
+
+            // Neue Lochflächen (eine plane Surface oder mehrere Ear-Clipping-Dreiecke) werden erst
+            // durch diesen vollständigen Durchlauf orientiert und ihrer Solid-Komponente zugeordnet.
+            if (openHalfEdges.Count > 0)
+            {
+                if (!Stitching.TryStitchAll(mesh, out var remainingOpen) || remainingOpen.Count != 0)
+                    return false;
+            }
 
             SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh);
 

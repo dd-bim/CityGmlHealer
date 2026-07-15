@@ -538,12 +538,12 @@ public sealed partial class SolidMesh
 
     /// <summary>
     /// Spaltet die Kante <paramref name="e"/> (a→b, Nachbardreiecke (a,b,c)/(b,a,d)) am neuen Vertex
-    /// <paramref name="v"/> in a→v/v→b auf. Beide Nachbardreiecke sind garantiert echt (Nicht-Ghost) --
-    /// <paramref name="e"/> kommt entweder aus <see cref="TryInsertSteinerPointOnEdge"/> (blockierende
-    /// Kante ist stets real, da fixiert) oder wird künftig von anderen Mutationsprimitiven mit
-    /// derselben Garantie aufgerufen.
+    /// <paramref name="v"/> in a→v/v→b auf. Für innere Constraints sind beide Nachbardreiecke real.
+    /// Bei der Randangleichung darf das Twin-Dreieck ein Ghost sein; durch dessen feste Form
+    /// <c>(b,a,Ghost)</c> erzeugt dieselbe Verdrahtung automatisch zwei Real- und zwei Ghost-Dreiecke,
+    /// ohne einen Sonderfall in der Gegenüber-Ecke-Logik zu benötigen.
     /// </summary>
-    private void SplitEdgeAtVertex(int e, int v)
+    private (int first, int second) SplitEdgeAtVertex(int e, int v)
     {
         int twinE = Twin(e);
 
@@ -637,5 +637,6 @@ public sealed partial class SolidMesh
         EnqueueDelaunayCheck(t2_DB);
 
         EnforceDelaunay();
+        return (t1_AV, t3_VB);
     }
 }

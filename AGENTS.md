@@ -38,7 +38,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
    - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3).
 
 3. **CityGmlHealer** — der eigentliche Heilungsalgorithmus.
-   - `Healer.TryHeal(...)`: globale Pipeline aus Dedup/Plane-Fit, Surface-Ingest, Stitching, Overlap-Auflösung, Lochschluss, Surface-Merge, Kollinearbereinigung, Koordinaturreparatur und Export.
+   - `Healer.TryHeal(...)`: globale Pipeline aus Dedup/Plane-Fit, Surface-Ingest, transaktionalem Stitching, kollinearer Randangleichung, Lochschluss, Surface-Merge, Kollinearbereinigung, Koordinaturreparatur und Export.
    - `Mesh/SolidMesh*`: ein gemeinsames, indexbasiertes Dreiecksnetz für das gesamte BuildingPart. Alle Flächen verwenden globale Punktindizes; constrained Delaunay-Operationen arbeiten auf flachen `int`-Arrays mit Ghost-Dreiecken und Integer-Raster.
    - `Healing/`: getrennte Pipelinephasen; `Export/SurfaceExport` erzeugt je Solid-Komponente ein Ausgabe-BuildingPart.
 

@@ -42,10 +42,9 @@ public static class Stitching
     /// Löcher im Solid) -- Rohmaterial für <see cref="HoleClosing"/>, das daraus geschlossene
     /// Randzyklen bildet (mehrere Flächen können gemeinsam den Rand EINES Lochs bilden).
     /// </summary>
-    public static bool TryStitchAll(SolidMesh mesh, out List<int> openHalfEdges, out List<int> isolatedBlocks)
+    public static bool TryStitchAll(SolidMesh mesh, out List<int> openHalfEdges)
     {
         openHalfEdges = [];
-        isolatedBlocks = [];
         int blockCount = mesh.Blocks.Count;
         if (blockCount == 0)
             return true;
@@ -136,7 +135,7 @@ public static class Stitching
                 return false;
 
             // Koplanare Flächen, deren reale Dreiecke auf derselben Seite der gemeinsamen Kante
-            // liegen, überdecken sich. Sie sind Overlap-Kandidaten, aber keine Solid-Nachbarn.
+            // liegen, überdecken sich. Sie bleiben getrennt und sind keine Solid-Nachbarn.
             if (!CanPair(mesh, list[0], list[1]))
                 continue;
 
@@ -166,18 +165,6 @@ public static class Stitching
                 AddPair(mesh, componentOwners[0], componentOwners[1], pairs, pairedHalfEdges);
             }
         }
-
-        // 3b. Isoliert bedeutet jetzt: keine einzige VALIDIERTE Paarung, nicht bloß irgendein
-        // zweiter Eigentümer mit denselben Vertex-IDs. So bleiben koplanare Überdeckungen getrennt.
-        var hasPair = new bool[blockCount];
-        foreach (var pair in pairs)
-        {
-            hasPair[pair.First.Block] = true;
-            hasPair[pair.Second.Block] = true;
-        }
-        for (int bi = 0; bi < blockCount; bi++)
-            if (ringsPerBlock[bi].Count > 0 && !hasPair[bi])
-                isolatedBlocks.Add(bi);
 
         var adjacency = new List<(int neighbor, bool sameDirection)>[blockCount];
         for (int i = 0; i < blockCount; i++) adjacency[i] = [];

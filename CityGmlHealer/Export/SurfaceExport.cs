@@ -44,8 +44,8 @@ public static class SurfaceExport
         var byComponent = new SortedDictionary<int, List<SurfaceBlock>>();
         foreach (var block in mesh.Blocks)
         {
-            // Leere Bloecke (z. B. ein von OverlapResolution als Loch in einen Host hineingestanzter
-            // und geloeschter Gast) tragen nichts zum Ergebnis bei.
+            // Leere Blöcke können nach späteren Mesh-Mutationen/Merges übrig bleiben und tragen
+            // nichts zum Ergebnis bei.
             if (block.TriangleIndices.Count == 0)
                 continue;
             if (!byComponent.TryGetValue(block.ComponentId, out var list))

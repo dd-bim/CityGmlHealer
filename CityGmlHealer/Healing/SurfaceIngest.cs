@@ -53,9 +53,8 @@ public static class SurfaceIngest
     }
 
     /// <summary>
-    /// Auch von <see cref="OverlapResolution"/> genutzt, um einen Host-Block nach dem Hineinstanzen
-    /// eines neuen Lochrings komplett neu zu triangulieren (Block muss zu diesem Zeitpunkt bereits
-    /// leer sein: keine Dreiecke, keine <see cref="SurfaceBlock.BoundaryRingStarts"/>).
+    /// Auch für synthetische, beim Lochschluss erzeugte Surfaces genutzt. Der Block muss zu diesem
+    /// Zeitpunkt leer sein: keine Dreiecke und keine <see cref="SurfaceBlock.BoundaryRingStarts"/>.
     /// </summary>
     internal static bool TryIngestOne(in Precision precision, SolidMesh mesh, SurfaceBlock block, SurfaceRingData data)
     {
