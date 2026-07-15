@@ -8,8 +8,7 @@ using CityGmlHealer.Mesh;
 namespace CityGmlHealer;
 
 /// <summary>
-/// Neuer Healer-Einstiegspunkt, parallel zu <c>CityGMLBuildingPartHealer.BuildingPartSolid.TryHeal</c>
-/// (siehe citygml2sqlite <c>--healer</c>-Schalter). Kernidee (siehe Memory
+/// Zentraler Healer-Einstiegspunkt. Kernidee (siehe Memory
 /// <c>plan_solid_wide_triangle_structure</c> RESET-Abschnitt für die Vorgeschichte): EIN globales
 /// Dreiecksnetz (<see cref="SolidMesh"/>) für das ganze <see cref="BuildingPart"/>, statt N getrennter
 /// Pro-Flaeche-Strukturen. Pipeline-Reihenfolge (bewaehrt, nur die Traegerstruktur ist neu):

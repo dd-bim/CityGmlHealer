@@ -194,7 +194,7 @@ public static class ReadCityGml
 
     /// <summary>
     /// Prüft rein strukturell (ohne Geometrie), ob mindestens ein Ground, ein Roof und drei
-    /// Wände vorhanden sind — die Mindestvoraussetzung, damit <c>BuildingPartSolid.TryHeal</c>
+    /// Wände vorhanden sind — die Mindestvoraussetzung, damit <c>Healer.TryHeal</c>
     /// überhaupt einen Heilungsversuch unternimmt.
     /// </summary>
     private static BuildingPartError GetBuildingPartErrorFlags(Surface[] surfaces)

@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
-namespace CityGmlGeometry.Plane2;
+namespace CityGmlGeometry.Planes;
 
 /// <summary>
 /// Zyklischer Jacobi-Eigenwertlöser für symmetrische 3x3-Kovarianzmatrizen (Ebenen-Fitting).

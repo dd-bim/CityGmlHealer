@@ -1,6 +1,6 @@
 using CityGmlElements.Elements;
 
-using CityGmlGeometry.Plane2;
+using CityGmlGeometry.Planes;
 
 namespace CityGmlHealer.Mesh;
 

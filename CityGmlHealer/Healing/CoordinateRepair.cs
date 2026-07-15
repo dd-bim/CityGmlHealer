@@ -1,7 +1,7 @@
 using CityGmlElements.Elements;
 
 using CityGmlGeometry;
-using CityGmlGeometry.Plane2;
+using CityGmlGeometry.Planes;
 
 using CityGmlHealer.Mesh;
 
@@ -17,12 +17,10 @@ namespace CityGmlHealer.Healing;
 /// da alle beteiligten Flächen dieselbe Punktidentität teilen (kein Re-Mapping zwischen Strukturen
 /// nötig, anders als im Vorgängerprojekt).
 ///
-/// Übernimmt bewusst dieselbe Auswahl-/Toleranzlogik wie der Alt-Healer
-/// (<c>CityGMLBuildingPartHealer.BuildingPartSolid.RecalculatePoints</c>/<c>TryRecalculateVertex</c>/
-/// <c>TryProjectVertex</c>), adaptiert auf die neue <see cref="Plane"/>-/<see cref="SolidMesh"/>-API:
+/// Übernimmt die bewährte Auswahl-/Toleranzlogik der früheren Implementierung,
+/// adaptiert auf die <see cref="Plane"/>-/<see cref="SolidMesh"/>-API:
 /// <list type="bullet">
-/// <item>Die "anliegenden Flächen" eines Vertex werden -- anders als im Alt-Healer (dort über echte
-/// Cross-Surface-Halbkanten-Twins im <c>HalfEdgeMesh</c>) -- über die Randring-Mitgliedschaft
+/// <item>Die "anliegenden Flächen" eines Vertex werden über die Randring-Mitgliedschaft
 /// bestimmt (<see cref="Stitching.TryCollectFixedRing"/>): <see cref="SolidMesh"/> verknüpft Flächen
 /// nie direkt per Twin (siehe <see cref="SolidMesh"/>-Typ-Doku), gemeinsame Vertex-Identität über
 /// mehrere Randringe hinweg ist hier das einzige verlässliche Signal.</item>

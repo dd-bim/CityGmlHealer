@@ -5,7 +5,7 @@ namespace CityGmlHealer.Mesh;
 public sealed partial class SolidMesh
 {
     /// <summary>
-    /// Debug-Hilfe (analog <c>BuildingPartSolid.WriteObj</c> im Vorgänger, siehe CLAUDE.md): schreibt
+    /// Debug-Hilfe: schreibt
     /// ALLE echten (nicht-Ghost) Dreiecke direkt aus dem Netz als Wavefront-OBJ, gruppiert je
     /// <see cref="SurfaceBlock"/> (<c>g</c>-Zeile). Bewusst OHNE Innen-/Außen-Klassifikation von
     /// Polygonlöchern -- ein Lochinneres würde mangels dieser (noch nicht gebauten) Klassifikation mit

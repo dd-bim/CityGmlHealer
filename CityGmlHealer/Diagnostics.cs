@@ -3,9 +3,7 @@ namespace CityGmlHealer;
 #if DEBUG
 /// <summary>
 /// DEBUG-only Batch-Zähler über alle mit dem neuen Healer (<see cref="Healer"/>) geheilten
-/// BuildingParts eines Laufs -- analog zu den vielen <c>...Diagnostics.PrintSummary()</c>-Klassen des
-/// Alt-Healers (siehe CLAUDE.md), hier zentral statt pro Phase in eigenen Klassen, da die neue Pipeline
-/// insgesamt deutlich kompakter ist als der Vorgänger. Wird von den einzelnen <c>Healing</c>-Phasen
+/// BuildingParts eines Laufs, zentral statt pro Phase in eigenen Klassen. Wird von den einzelnen <c>Healing</c>-Phasen
 /// direkt hochgezählt und von <c>citygml2sqlite.Program</c> am Ende des Laufs ausgegeben.
 /// </summary>
 public static class HealerDiagnostics

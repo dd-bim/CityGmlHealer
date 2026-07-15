@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
-namespace CityGmlGeometry.Plane2;
+namespace CityGmlGeometry.Planes;
 
 /// <summary>
 /// Fitting-Funktionen je <see cref="PlaneKind"/>. Alle drei liefern nur <c>Normal</c>/<c>Origin</c>/

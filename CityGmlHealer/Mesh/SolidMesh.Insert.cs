@@ -1,5 +1,5 @@
 using CityGmlGeometry;
-using CityGmlGeometry.Plane2;
+using CityGmlGeometry.Planes;
 
 using CityGmlHealer.Grid;
 
@@ -13,7 +13,7 @@ namespace CityGmlHealer.Mesh;
 /// <summary>
 /// Unconstrained Bowyer-Watson-Einfügung, direkt auf den gemeinsamen globalen Arrays von
 /// <see cref="SolidMesh"/> -- adaptiert aus der bewährten Vorgänger-Engine
-/// (<c>CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Insert.cs</c>), aber ohne den
+/// (aus der früheren indexbasierten Triangulation), aber ohne den
 /// dortigen Umweg über eine lokal indizierte Zwischenstruktur: Dreiecke werden von Anfang an mit
 /// GLOBALEN Vertex-Indizes angelegt.
 ///

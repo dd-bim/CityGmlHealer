@@ -1,7 +1,7 @@
 using CityGmlElements.Elements;
 
 using CityGmlGeometry;
-using CityGmlGeometry.Plane2;
+using CityGmlGeometry.Planes;
 
 using CityGmlHealer.Mesh;
 

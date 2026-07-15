@@ -10,7 +10,7 @@ namespace CityGmlHealer.Mesh;
 /// <summary>
 /// Zwingt eine Randkante zwischen zwei bereits eingefügten Vertices in die Triangulation --
 /// adaptiert aus der bewährten Vorgänger-Engine
-/// (<c>CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Constrain.cs</c>, dort kein
+/// (in der früheren Triangulation gab es dort kein
 /// bekannter Fehler in der Flip-Logik selbst), zweistufig (Nutzer-Vorgabe):
 /// <list type="number">
 /// <item><see cref="TryConstrainSegment"/>: erst rein per Kantenflippen versuchen (<see cref="FlipSide"/>),

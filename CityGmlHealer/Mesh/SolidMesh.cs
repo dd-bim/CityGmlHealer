@@ -55,7 +55,7 @@ public sealed partial class SolidMesh
     /// Bounding-Box-Mitte des BuildingParts (roh, vor Dedup), von <see cref="CityGmlHealer.Healing.Dedup"/>
     /// EINMALIG gesetzt, bevor der erste Punkt in <see cref="Points"/> abgelegt wird -- jeder Punkt in
     /// <see cref="Points"/> ist bereits <c>roh - Anchor</c>. Grund: reale CityGML-Koordinaten liegen im
-    /// UTM-Bereich (~4e6/5.6e6), Ebenen-Fitting (<see cref="CityGmlGeometry.Plane2.PlaneFit"/>) bildet
+    /// UTM-Bereich (~4e6/5.6e6), Ebenen-Fitting (<see cref="CityGmlGeometry.Planes.PlaneFit"/>) bildet
     /// dabei Summen von Quadraten -- ohne Anker loeschen sich bei der Kovarianzberechnung fast gleich
     /// grosse ~1e13-Zahlen gegeneinander aus (katastrophische Ausloeschung), was bei exakt planaren,
     /// unverrauschten Waenden zu einer Schein-Restabweichung von mehreren Zentimetern fuehrte und

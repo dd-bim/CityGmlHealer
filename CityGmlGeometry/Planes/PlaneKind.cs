@@ -1,4 +1,4 @@
-namespace CityGmlGeometry.Plane2;
+namespace CityGmlGeometry.Planes;
 
 /// <summary>
 /// Bestimmt nur noch, WIE eine <see cref="Plane"/> gefittet wird (<see cref="PlaneFit"/>) --

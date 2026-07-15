@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
-namespace CityGmlGeometry.Plane2;
+namespace CityGmlGeometry.Planes;
 
 /// <summary>
 /// EINE Ebenen-Darstellung für alle drei fachlichen Ebenenarten (<see cref="PlaneKind"/>), als

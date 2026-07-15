@@ -27,7 +27,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
 
 1. **CityGmlGeometry** — geometrische Grundbausteine, keine Abhängigkeiten.
    - `Precision`: zentrales Toleranz-/Rundungsobjekt (decimals, point-/plane-threshold), wird durch die gesamte Pipeline gereicht.
-   - `Plane/`: `IPlane` mit den Implementierungen `GeneralPlane`, `HorizontalPlane`, `VerticalPlane` (Ebenen-Fitting je Flächenart).
+   - `Planes/`: einheitlicher `Plane`-Werttyp, `PlaneFit` und `PlaneKind` für horizontale, vertikale und allgemeine Ebenen.
    - `BitSet`, `VectorExtensions` (u. a. `TryGetRoundedIntersection` für die direkte Integer-Gitter-Rundung bei Kantenschnitten, siehe Punkt 3) als Hilfsstrukturen.
    - Nutzt `unsafe` und hat Overflow-Checks (`CheckForOverflowUnderflow`) in Debug **und** Release aktiviert.
 
@@ -38,9 +38,10 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
    - `Corrections/`: analoge Flag-Enums, die dokumentieren, welche Korrekturen beim Heilen angewendet wurden.
    - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3).
 
-3. **CityGMLBuildingPartHealer** — der eigentliche Heilungsalgorithmus.
-   - `BuildingPartSolid` (partial class über `BuildingPartSolid.cs`, `.Surface.cs`, `.Export.cs`): statische Pipeline `TryHeal(...)` — baut aus einem `BuildingPart` ein Solid, klassifiziert/fittet Ebenen pro Fläche, projiziert in 2D, repariert die Topologie und liefert bei Erfolg ein neues, geheiltes `BuildingPart` über den `out`-Parameter zurück (bei Misserfolg das Original). Geheilte/neue Surfaces enthalten die volle Geometrie; unverändert übernommene alte Surfaces werden komplett durchgereicht, veränderte/entfernte nur mit `SurfaceError` und leeren Daten. Die SQLite-Persistenz übernimmt ausschließlich `WriteSqlite` in CityGmlElements (Aufruf in `Program.cs`).
-   - `Topology2D/Indexed/`: 2D-Topologie-Kern als index-basierte constrained Delaunay-Triangulation. `Triangulation` (partial class: `.Grid`, `.Insert`, `.Constrain`, `.Faces`) arbeitet auf flachen `int`-Arrays mit Ghost-Dreiecken für den unbeschränkten Rand; Koordinaten werden auf ein Integer-Raster skaliert (`TryDetermineGridScale`, `Vector128<long>`), echte Kantenschnitte per Snap-Rounding (`VectorExtensions.TryGetRoundedIntersection`: direkte Gitter-Rundung auf Int128-Basis, kein rationale Zwischendarstellung mehr nötig, als echter Vertex eingefügt) gelöst. `SurfaceCheck` ist das Bindeglied pro Fläche: `TryCreatePolygonPatch` (Contour-Rekonstruktion, Winding Numbers), `GetTriangles` (Export-Vermaschung), `TryMergePolygonEdges` (koplanarer Union-Merge mit strengerer Eindeutigkeitsprüfung). Die frühere DCEL-`Partition` (SubVertex/SubHalfEdge/exakte rationale Positionen auf Kanten) wurde vollständig durch die Index-Triangulation ersetzt.
+3. **CityGmlHealer** — der eigentliche Heilungsalgorithmus.
+   - `Healer.TryHeal(...)`: globale Pipeline aus Dedup/Plane-Fit, Surface-Ingest, Stitching, Overlap-Auflösung, Lochschluss, Surface-Merge, Kollinearbereinigung, Koordinaturreparatur und Export.
+   - `Mesh/SolidMesh*`: ein gemeinsames, indexbasiertes Dreiecksnetz für das gesamte BuildingPart. Alle Flächen verwenden globale Punktindizes; constrained Delaunay-Operationen arbeiten auf flachen `int`-Arrays mit Ghost-Dreiecken und Integer-Raster.
+   - `Healing/`: getrennte Pipelinephasen; `Export/SurfaceExport` erzeugt je Solid-Komponente ein Ausgabe-BuildingPart.
 
 4. **citygml2sqlite** — CLI (`Program.cs`): Argument-Parsing, Datei-Schleife, Fortschrittsausgabe, Erfolgs-/Fehlerstatistik.
 
@@ -54,4 +55,4 @@ Der Code ist bewusst auf Performance getrimmt — beim Bearbeiten diesen Stil be
 ## Debug-Ausgaben
 
 - Im DEBUG-Build löscht `Program.Main` beim Start alle `*.obj`/`*.svg` neben der EXE.
-- `BuildingPartSolid.WriteObj(...)` schreibt Wavefront-OBJ-Dateien. Manche Aufrufe sind über `#if false` / auskommentierte Zeilen deaktiviert und dienen als gezielt aktivierbare Debug-Hilfen bei Geometrieproblemen. Im DEBUG-Build sammeln mehrere `Diagnostics`-Klassen (`SurfaceCheck.FastPathDiagnostics` usw.) Batch-Zähler, die `Program.Main` am Ende ausgibt.
+- `SolidMesh.WriteObj(...)` und `BuildingPart.WriteObj(...)` schreiben Wavefront-OBJ-Dateien. Im DEBUG-Build sammelt `HealerDiagnostics` Batch-Zähler, die `Program.Main` am Ende ausgibt.

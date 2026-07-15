@@ -1,7 +1,6 @@
 ﻿using CityGmlElements;
 using CityGmlElements.Elements;
 using CityGmlGeometry;
-using CityGMLBuildingPartHealer;
 
 using System;
 using System.Globalization;
@@ -26,7 +25,7 @@ internal class Program
     {
         try
         {
-            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var pinchEdgeThreshold, out var buildingFunctions, out var useGlobalHealer))
+            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold, out var planeThreshold, out var buildingFunctions))
             {
                 PrintUsage();
                 return;
@@ -56,7 +55,7 @@ internal class Program
             int failed = 0;
             int filesFailed = 0;
 
-            var precision = new Precision(decimals, pointThreshold, planeThreshold, pinchEdgeThreshold);
+            var precision = new Precision(decimals, pointThreshold, planeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
 
             if (!WriteSqlite.WriteToSqlite(dbPath, out var connection))
@@ -66,7 +65,7 @@ internal class Program
             }
 
             Console.WriteLine($"Database created at: {dbPath}");
-            Console.WriteLine($"Healer engine: {(useGlobalHealer ? "global (CityGmlHealer, neu)" : "legacy (CityGMLBuildingPartHealer)")}");
+            Console.WriteLine("Healer engine: CityGmlHealer");
 
             try
             {
@@ -141,22 +140,11 @@ internal class Program
                                         continue;
                                     }
 
-                                    // Der neue Healer kann ein BuildingPart in mehrere, sich hoechstens
+                                    // Der Healer kann ein BuildingPart in mehrere, sich hoechstens
                                     // an einzelnen Kanten beruehrende Solids aufteilen (z. B. Haupthaus
-                                    // + Anbau) -- daher liefert er ein Array. Der Alt-Healer liefert
-                                    // weiterhin genau ein BuildingPart, hier zur einheitlichen
-                                    // Weiterverarbeitung in ein 1-elementiges Array gepackt.
-                                    BuildingPart[] healedParts;
-                                    bool healed;
-                                    if (useGlobalHealer)
-                                    {
-                                        healed = CityGmlHealer.Healer.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out healedParts);
-                                    }
-                                    else
-                                    {
-                                        healed = BuildingPartSolid.TryHeal(precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out var healedPart);
-                                        healedParts = [healedPart];
-                                    }
+                                    // + Anbau) -- daher liefert er ein Array.
+                                    bool healed = CityGmlHealer.Healer.TryHeal(
+                                        precision, cityGmlFileSqlId, buildingSqlId, buildingPart, out BuildingPart[] healedParts);
 
                                     if (!healed)
                                     {
@@ -224,25 +212,7 @@ internal class Program
                     Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
                 }
 #if DEBUG
-                if (useGlobalHealer)
-                {
-                    CityGmlHealer.HealerDiagnostics.PrintSummary();
-                }
-                BuildingPartSolid.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.GlobalTriangleMesh.RawMeshDiagnostics.PrintSummary();
-                BuildingPartSolid.RepairDivergenceDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.Diagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.InsertDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.ContourDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.FastPathDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.ExportViaStoredTopologyDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.TopologyExportDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.RehostDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.SurfaceCheck.EndgameRingDiagnostics.PrintSummary();
-                CityGMLBuildingPartHealer.Topology2D.Indexed.Triangulation.FixedGridScaleDiagnostics.PrintSummary();
-                BuildingPartSolid.Stufe5RefreshDiagnostics.PrintSummary();
-                BuildingPartSolid.CalibrateAxisYFlipDiagnostics.PrintSummary();
+                CityGmlHealer.HealerDiagnostics.PrintSummary();
 #endif
             }
             catch (Exception ex)
@@ -274,17 +244,13 @@ internal class Program
         out int decimals,
         out double pointThreshold,
         out double planeThreshold,
-        out double? pinchEdgeThreshold,
-        out string[] buildingFunctions,
-        out bool useGlobalHealer)
+        out string[] buildingFunctions)
     {
         gmlFolderPath = string.Empty;
         decimals = 3;
         pointThreshold = 0.001;
         planeThreshold = 0.001;
-        pinchEdgeThreshold = null;
         buildingFunctions = [];
-        useGlobalHealer = false;
 
         if (args.Length < 1)
             return false;
@@ -309,20 +275,10 @@ internal class Program
                 if (!double.TryParse(arg.AsSpan(18), CultureInfo.InvariantCulture, out planeThreshold))
                     planeThreshold = 0.001;
             }
-            else if (arg.StartsWith("--pinch-edge-threshold=", StringComparison.OrdinalIgnoreCase))
-            {
-                if (double.TryParse(arg.AsSpan(24), CultureInfo.InvariantCulture, out double parsedPinchThreshold))
-                    pinchEdgeThreshold = parsedPinchThreshold;
-            }
             else if (arg.StartsWith("--functions=", StringComparison.OrdinalIgnoreCase))
             {
                 var functionsStr = arg[12..];
                 buildingFunctions = functionsStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            }
-            else if (arg.StartsWith("--healer=", StringComparison.OrdinalIgnoreCase))
-            {
-                var value = arg[9..];
-                useGlobalHealer = value.Equals("global", StringComparison.OrdinalIgnoreCase);
             }
         }
 
@@ -340,9 +296,7 @@ internal class Program
         Console.WriteLine("  --decimals=<n>              Decimal places for precision (default: 3)");
         Console.WriteLine("  --point-threshold=<n>       Point threshold (default: 0.001)");
         Console.WriteLine("  --plane-threshold=<n>       Plane threshold (default: 0.001)");
-        Console.WriteLine("  --pinch-edge-threshold=<n>  Kanten-Pinch-Kollaps-Schwelle (default: point-threshold * 4)");
         Console.WriteLine("  --functions=<func1,func2>   Optional building function filter (comma-separated). If omitted, all buildings are processed.");
-        Console.WriteLine("  --healer=<legacy|global>    Healer engine to use (default: legacy). 'global' selects the new CityGmlHealer library.");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");

@@ -9,7 +9,7 @@ namespace CityGmlGeometry;
 /// Zwei Koordinatenwelten werden bedient: ganzzahlige 2D-Rasterpunkte (<see cref="Vector128{Int64}"/>),
 /// wie sie die Index-Triangulation (<c>Triangulation</c>) für exakte Schnitt-/Orientierungstests verwendet,
 /// sowie 3D-Gleitkommapunkte (<see cref="Vector256{Double}"/>) aus der Flächenverarbeitung in
-/// <c>BuildingPartSolid</c>.
+/// der Healing-Pipeline.
 /// </summary>
 public static class VectorExtensions
 {
@@ -22,10 +22,10 @@ public static class VectorExtensions
     /// <summary>Bitmaske mit gesetztem Vorzeichenbit nur in der Y-Komponente, für ein XOR-basiertes Vorzeichenflip einer einzelnen Komponente.</summary>
     public static readonly Vector128<double> SignFlipY = Vector128.Create(0L, 0x8000000000000000L).AsDouble();
 
-    /// <summary>Shuffle-Maske (x,x,y,w), verwendet für das 3D-Kreuzprodukt in <see cref="CityGmlGeometry.Plane.GeneralPlane"/>.</summary>
+    /// <summary>Shuffle-Maske (x,x,y,w), verwendet für das 3D-Kreuzprodukt.</summary>
     public static readonly Vector256<long> MaskXXYW = Vector256.Create(0L, 0L, 1L, 3L);
 
-    /// <summary>Shuffle-Maske (y,z,z,w), Gegenstück zu <see cref="MaskXXYW"/> in <see cref="CityGmlGeometry.Plane.GeneralPlane"/>.</summary>
+    /// <summary>Shuffle-Maske (y,z,z,w), Gegenstück zu <see cref="MaskXXYW"/>.</summary>
     public static readonly Vector256<long> MaskYZZW = Vector256.Create(1L, 2L, 2L, 3L);
 
     /// <summary>Shuffle-Maske (y,z,x,w) für die zyklische Vorwärtsrotation in <see cref="CrossProduct"/>.</summary>
@@ -549,7 +549,7 @@ public static class VectorExtensions
     }
 
     /// <summary>
-    /// Erweiterter Kollinearitätstest für die Kanten-Merge-Logik in <c>BuildingPartSolid</c>: Prüft, ob p auf
+    /// Erweiterter Kollinearitätstest für die Kanten-Merge-Logik: Prüft, ob p auf
     /// dem Strahl von a durch b liegt (auch über b hinaus), und liefert zusätzlich das Längenquadrat
     /// von a nach p sowie über <paramref name="swapped"/>, ob p weiter von a entfernt ist als b
     /// (dann wird p statt b als neue Referenzlänge für nachfolgende Vergleiche verwendet).
