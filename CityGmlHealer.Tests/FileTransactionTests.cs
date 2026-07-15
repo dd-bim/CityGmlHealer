@@ -1,8 +1,13 @@
 using CityGmlElements;
+using CityGmlElements.Elements;
+using CityGmlElements.Quality;
 using CityGmlGeometry;
 
 using Microsoft.Data.Sqlite;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+using System.Runtime.Intrinsics;
+using System.Text.Json;
 
 namespace CityGmlHealer.Tests;
 
@@ -40,10 +45,86 @@ public sealed class FileTransactionTests
         }
     }
 
+    [TestMethod]
+    public void WriteContextPreservesHierarchyIdsAndQualityJson()
+    {
+        using var temporary = new TemporaryDirectory();
+        string databasePath = System.IO.Path.Combine(temporary.Path, "writer.db");
+        Assert.IsTrue(WriteSqlite.WriteToSqlite(databasePath, out var connection));
+
+        var issue = new QualityIssue("TEST_ISSUE", QualitySeverity.Warning, QualityStage.Healing,
+            new GeometryTarget(GeometryTargetKind.Edge, "edge-1", 2, 3, 4, 5),
+            [new("same", "first"), new("other", "value"), new("same", "last")]);
+        var repair = new RepairAction("TEST_REPAIR", RepairOutcome.Applied, QualityStage.Export,
+            new GeometryTarget(GeometryTargetKind.Surface, "surface-1"), ["A", "B"],
+            [new("distance", "0.125")]);
+        var quality = new QualityResult(ValidationStatus.Invalid, [issue], [repair]);
+
+        using (connection)
+        using (var transaction = connection.BeginTransaction())
+        {
+            using (var context = new WriteSqlite.SqliteWriteContext(connection, transaction))
+            {
+                int fileId = context.InsertFile(new CityGmlFile("test.gml", [], QualityResult.Valid));
+                Assert.AreEqual(1, fileId);
+
+                int firstBuildingId = context.InsertBuilding(fileId,
+                    new Building("building-1", new() { ["kind"] = "roof & wall", ["quote"] = "\"value\"" }, [], quality));
+                int secondBuildingId = context.InsertBuilding(fileId,
+                    new Building("building-2", [], [], QualityResult.Valid));
+                Assert.AreEqual(1, firstBuildingId);
+                Assert.AreEqual(2, secondBuildingId,
+                    "Quality rows must not become hierarchy IDs through last_insert_rowid().");
+
+                var part = new BuildingPart("building-2", "part-1", [], QualityResult.Valid,
+                    Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero, [],
+                    [0], [0], [0], []);
+                int partId = context.InsertPart(secondBuildingId, part);
+                int surfaceId = context.InsertSurface(partId,
+                    new Surface(SurfaceType.Roof, "surface-1", [], QualityResult.Valid, []));
+                int polygonId = context.InsertPolygon(surfaceId,
+                    new Polygon("polygon-1", QualityResult.Valid, []));
+                context.InsertRing(polygonId, 0, new LinearRing(QualityResult.Valid),
+                    "0 0 0 1 0 0 0 1 0");
+                Assert.AreEqual(1, partId);
+                Assert.AreEqual(1, surfaceId);
+                Assert.AreEqual(1, polygonId);
+            }
+            transaction.Commit();
+
+            using (JsonDocument attributes = JsonDocument.Parse(Text(connection,
+                "select Attributes from Buildings where Id=1")))
+            {
+                Assert.AreEqual("roof & wall", attributes.RootElement.GetProperty("kind").GetString());
+                Assert.AreEqual("\"value\"", attributes.RootElement.GetProperty("quote").GetString());
+            }
+            using (JsonDocument parameters = JsonDocument.Parse(Text(connection,
+                "select Parameters from QualityIssues where Code='TEST_ISSUE'")))
+            {
+                Assert.AreEqual("last", parameters.RootElement.GetProperty("same").GetString());
+                Assert.AreEqual("value", parameters.RootElement.GetProperty("other").GetString());
+                Assert.AreEqual(2, parameters.RootElement.EnumerateObject().Count());
+            }
+
+            Assert.AreEqual("Warning|Healing|Edge|edge-1|2|3|4|5", Text(connection,
+                "select Severity||'|'||Stage||'|'||TargetKind||'|'||TargetGmlId||'|'||SurfaceIndex||'|'||PolygonIndex||'|'||RingIndex||'|'||ElementIndex from QualityIssues where Code='TEST_ISSUE'"));
+            Assert.AreEqual("Applied|Export|Surface|A,B", Text(connection,
+                "select Outcome||'|'||Stage||'|'||TargetKind||'|'||ResolvedIssueCodes from RepairActions where Code='TEST_REPAIR'"));
+            Assert.AreEqual(1L, Scalar(connection, "select count(*) from LinearRings"));
+        }
+    }
+
     private static long Scalar(SqliteConnection connection, string sql)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string Text(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return Convert.ToString(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture)!;
     }
 }

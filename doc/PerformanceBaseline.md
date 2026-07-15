@@ -181,6 +181,29 @@ beiden angrenzenden Walls entfernt wird und das Netz danach geschlossen bleibt. 
 74.474 erfolgreichen, 20.863 fehlgeschlagenen BuildingParts und 74.879 Ausgabe-Solids;
 `integrity_check`, `foreign_key_check` und alle Exportinvarianten sind erfolgreich.
 
+## Optimierung 7: allokationsarmer SQLite-Schreibkontext
+
+Die vorbereiteten SQLite-Kommandos adressieren ihre Parameter über die feste Ordinalposition statt
+über eine wiederholte Namenssuche. Hierarchie-Inserts lesen die neue ID nach `ExecuteNonQuery`
+direkt über `sqlite3_last_insert_rowid`, sodass die zusätzliche `RETURNING`-Resultset-Verarbeitung
+entfällt. Attribute und Quality-Parameter werden mit einem wiederverwendeten
+`ArrayBufferWriter<byte>` und `Utf8JsonWriter` serialisiert; temporäre Parameter-Dictionaries und
+wiederholte Enum-Formatierungen entstehen nicht mehr. Doppelte Quality-Parameternamen behalten
+wie zuvor den letzten Wert.
+
+DDn-Vergleich im normalen x64-Release-Build:
+
+| Kennzahl | Vorher | Optimiert | Änderung |
+|---|---:|---:|---:|
+| SQLite-Schreibzeit | 26,48 s | 17,75 s | -33,0 % |
+| SQLite-Allokationen | ca. 5,04 GiB | 4.797.828.768 B (4,47 GiB) | ca. -11,3 % |
+| Gesamtallokationen des Laufs | 28.334,83 MiB | 27.740,18 MiB | -2,1 % |
+
+Ein Persistenztest deckt Hierarchie-IDs trotz dazwischenliegender Quality-Inserts, JSON-Escaping,
+Enumwerte, Zielindizes, gelöste Fehlercodes und die Semantik doppelter Parameter ab. `TestKlein`
+und DDn bestehen `--verify`; DDn bleibt bei 74.474 erfolgreichen und 20.863 fehlgeschlagenen
+BuildingParts sowie 74.879 Ausgabe-Solids.
+
 ## DDn-Release-Baseline
 
 Konfiguration:

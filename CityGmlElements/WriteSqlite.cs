@@ -4,15 +4,12 @@ using CityGmlGeometry;
 
 using Microsoft.Data.Sqlite;
 
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace CityGmlElements;
-
-[JsonSerializable(typeof(Dictionary<string, string>))]
-internal partial class AttributesJsonContext : JsonSerializerContext;
 
 /// <summary>Transaktionaler SQLite-Writer für DTO-Geometrie, Quality-Issues und Reparaturaktionen.</summary>
 public static class WriteSqlite
@@ -52,19 +49,16 @@ public static class WriteSqlite
         create index RepairActions_Owner_ix on RepairActions(OwnerType, OwnerId, OwnerSubIndex);
         """;
 
-    private static object SerializeAttributes(Dictionary<string, string> attributes) => attributes.Count == 0
-        ? DBNull.Value : JsonSerializer.Serialize(attributes, AttributesJsonContext.Default.DictionaryStringString);
-
-    private static string SerializeParameters(QualityParameter[] parameters)
-    {
-        if (parameters.Length == 0) return string.Empty;
-        var values = new Dictionary<string, string>(parameters.Length, StringComparer.Ordinal);
-        foreach (var parameter in parameters) values[parameter.Name] = parameter.Value;
-        return JsonSerializer.Serialize(values, AttributesJsonContext.Default.DictionaryStringString);
-    }
-
     public sealed class SqliteWriteContext : IDisposable
     {
+        private static readonly string[] SeverityNames = Enum.GetNames<QualitySeverity>();
+        private static readonly string[] StageNames = Enum.GetNames<QualityStage>();
+        private static readonly string[] TargetKindNames = Enum.GetNames<GeometryTargetKind>();
+        private static readonly string[] OutcomeNames = Enum.GetNames<RepairOutcome>();
+
+        private readonly SqliteConnection _connection;
+        private readonly ArrayBufferWriter<byte> _jsonBuffer = new(256);
+        private readonly Utf8JsonWriter _jsonWriter;
         private readonly SqliteCommand _file;
         private readonly SqliteCommand _fileUpdate;
         private readonly SqliteCommand _building;
@@ -78,29 +72,31 @@ public static class WriteSqlite
 
         public SqliteWriteContext(SqliteConnection connection, SqliteTransaction transaction)
         {
+            _connection = connection;
+            _jsonWriter = new Utf8JsonWriter(_jsonBuffer);
             _file = Prepare(connection, transaction,
-                "insert into CityGmlFiles(Filename,IsValid,Log) values(@name,@valid,@log) returning Id",
+                "insert into CityGmlFiles(Filename,IsValid,Log) values(@name,@valid,@log)",
                 ("@name", SqliteType.Text), ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _fileUpdate = Prepare(connection, transaction,
                 "update CityGmlFiles set IsValid=@valid,Log=@log where Id=@id",
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text), ("@id", SqliteType.Integer));
             _building = Prepare(connection, transaction,
-                "insert into Buildings(BuildingIdGml,FileId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log) returning Id",
+                "insert into Buildings(BuildingIdGml,FileId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log)",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _buildingUpdate = Prepare(connection, transaction,
                 "update Buildings set IsValid=@valid,Log=@log where Id=@id",
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text), ("@id", SqliteType.Integer));
             _part = Prepare(connection, transaction,
-                "insert into BuildingParts(PartIdGml,BuildingId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log) returning Id",
+                "insert into BuildingParts(PartIdGml,BuildingId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log)",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _surface = Prepare(connection, transaction,
-                "insert into Surfaces(SurfaceIdGml,BuildingPartId,SurfaceTypeId,Attributes,IsValid,Log) values(@gml,@parent,@type,@attributes,@valid,@log) returning Id",
+                "insert into Surfaces(SurfaceIdGml,BuildingPartId,SurfaceTypeId,Attributes,IsValid,Log) values(@gml,@parent,@type,@attributes,@valid,@log)",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@type", SqliteType.Integer),
                 ("@attributes", SqliteType.Text), ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _polygon = Prepare(connection, transaction,
-                "insert into Polygons(SurfaceId,PolygonIdGml,IsValid,Log) values(@parent,@gml,@valid,@log) returning Id",
+                "insert into Polygons(SurfaceId,PolygonIdGml,IsValid,Log) values(@parent,@gml,@valid,@log)",
                 ("@parent", SqliteType.Integer), ("@gml", SqliteType.Text),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _ring = Prepare(connection, transaction,
@@ -136,21 +132,68 @@ public static class WriteSqlite
             return command;
         }
 
-        private static int ExecuteId(SqliteCommand command) => checked((int)(long)command.ExecuteScalar()!);
-        private static void Set(SqliteCommand command, string name, object? value)
-            => command.Parameters[name].Value = value ?? DBNull.Value;
+        private int ExecuteId(SqliteCommand command)
+        {
+            if (command.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("SQLite hierarchy insert did not affect exactly one row.");
+            return checked((int)SQLitePCL.raw.sqlite3_last_insert_rowid(_connection.Handle));
+        }
+
+        private static void Set(SqliteCommand command, int index, object? value)
+            => command.Parameters[index].Value = value ?? DBNull.Value;
+
+        private object SerializeAttributes(Dictionary<string, string> attributes)
+        {
+            if (attributes.Count == 0) return DBNull.Value;
+            BeginJsonObject();
+            foreach (var (name, value) in attributes) _jsonWriter.WriteString(name, value);
+            return CompleteJsonObject();
+        }
+
+        private string SerializeParameters(QualityParameter[] parameters)
+        {
+            if (parameters.Length == 0) return string.Empty;
+            BeginJsonObject();
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                // Das bisherige Dictionary behielt bei doppeltem Namen nur den letzten Wert.
+                bool superseded = false;
+                for (int later = i + 1; later < parameters.Length; later++)
+                {
+                    if (!StringComparer.Ordinal.Equals(parameters[i].Name, parameters[later].Name)) continue;
+                    superseded = true;
+                    break;
+                }
+                if (!superseded) _jsonWriter.WriteString(parameters[i].Name, parameters[i].Value);
+            }
+            return CompleteJsonObject();
+        }
+
+        private void BeginJsonObject()
+        {
+            _jsonBuffer.Clear();
+            _jsonWriter.Reset(_jsonBuffer);
+            _jsonWriter.WriteStartObject();
+        }
+
+        private string CompleteJsonObject()
+        {
+            _jsonWriter.WriteEndObject();
+            _jsonWriter.Flush();
+            return Encoding.UTF8.GetString(_jsonBuffer.WrittenSpan);
+        }
 
         public int InsertFile(CityGmlFile value)
         {
-            Set(_file, "@name", value.Filename); Set(_file, "@valid", value.IsValid ? 1 : 0); Set(_file, "@log", value.Log);
+            Set(_file, 0, value.Filename); Set(_file, 1, value.IsValid ? 1 : 0); Set(_file, 2, value.Log);
             int id = ExecuteId(_file); InsertQuality("CityGmlFile", id, -1, value.Quality); return id;
         }
 
         public void CompleteFile(int id, CityGmlFile value)
         {
-            Set(_fileUpdate, "@valid", value.IsValid ? 1 : 0);
-            Set(_fileUpdate, "@log", value.Log);
-            Set(_fileUpdate, "@id", id);
+            Set(_fileUpdate, 0, value.IsValid ? 1 : 0);
+            Set(_fileUpdate, 1, value.Log);
+            Set(_fileUpdate, 2, id);
             if (_fileUpdate.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException($"CityGmlFile {id} not found.");
             InsertQuality("CityGmlFile", id, -1, value.Quality);
@@ -158,41 +201,41 @@ public static class WriteSqlite
 
         public int InsertBuilding(int parent, Building value)
         {
-            Set(_building, "@gml", value.GmlId); Set(_building, "@parent", parent);
-            Set(_building, "@attributes", SerializeAttributes(value.Attributes)); Set(_building, "@valid", value.IsValid ? 1 : 0);
-            Set(_building, "@log", value.Log); int id = ExecuteId(_building); InsertQuality("Building", id, -1, value.Quality); return id;
+            Set(_building, 0, value.GmlId); Set(_building, 1, parent);
+            Set(_building, 2, SerializeAttributes(value.Attributes)); Set(_building, 3, value.IsValid ? 1 : 0);
+            Set(_building, 4, value.Log); int id = ExecuteId(_building); InsertQuality("Building", id, -1, value.Quality); return id;
         }
 
         public int InsertPart(int parent, BuildingPart value)
         {
-            Set(_part, "@gml", value.PartGmlId); Set(_part, "@parent", parent);
-            Set(_part, "@attributes", SerializeAttributes(value.Attributes)); Set(_part, "@valid", value.IsValid ? 1 : 0);
-            Set(_part, "@log", value.Quality.ToLogString()); int id = ExecuteId(_part); InsertQuality("BuildingPart", id, -1, value.Quality); return id;
+            Set(_part, 0, value.PartGmlId); Set(_part, 1, parent);
+            Set(_part, 2, SerializeAttributes(value.Attributes)); Set(_part, 3, value.IsValid ? 1 : 0);
+            Set(_part, 4, value.Quality.ToLogString()); int id = ExecuteId(_part); InsertQuality("BuildingPart", id, -1, value.Quality); return id;
         }
 
         public int InsertSurface(int parent, Surface value)
         {
-            Set(_surface, "@gml", value.GmlId); Set(_surface, "@parent", parent); Set(_surface, "@type", (int)value.SurfaceType);
-            Set(_surface, "@attributes", SerializeAttributes(value.Attributes)); Set(_surface, "@valid", value.Quality.IsValid ? 1 : 0);
-            Set(_surface, "@log", value.Quality.ToLogString()); int id = ExecuteId(_surface); InsertQuality("Surface", id, -1, value.Quality); return id;
+            Set(_surface, 0, value.GmlId); Set(_surface, 1, parent); Set(_surface, 2, (int)value.SurfaceType);
+            Set(_surface, 3, SerializeAttributes(value.Attributes)); Set(_surface, 4, value.Quality.IsValid ? 1 : 0);
+            Set(_surface, 5, value.Quality.ToLogString()); int id = ExecuteId(_surface); InsertQuality("Surface", id, -1, value.Quality); return id;
         }
 
         public int InsertPolygon(int parent, Polygon value)
         {
-            Set(_polygon, "@parent", parent); Set(_polygon, "@gml", value.GmlId); Set(_polygon, "@valid", value.Quality.IsValid ? 1 : 0);
-            Set(_polygon, "@log", value.Quality.ToLogString()); int id = ExecuteId(_polygon); InsertQuality("Polygon", id, -1, value.Quality); return id;
+            Set(_polygon, 0, parent); Set(_polygon, 1, value.GmlId); Set(_polygon, 2, value.Quality.IsValid ? 1 : 0);
+            Set(_polygon, 3, value.Quality.ToLogString()); int id = ExecuteId(_polygon); InsertQuality("Polygon", id, -1, value.Quality); return id;
         }
 
         public void InsertRing(int parent, int index, LinearRing value, string posList)
         {
-            Set(_ring, "@parent", parent); Set(_ring, "@index", index); Set(_ring, "@pos", posList);
-            Set(_ring, "@valid", value.Quality.IsValid ? 1 : 0); Set(_ring, "@log", value.Quality.ToLogString());
+            Set(_ring, 0, parent); Set(_ring, 1, index); Set(_ring, 2, posList);
+            Set(_ring, 3, value.Quality.IsValid ? 1 : 0); Set(_ring, 4, value.Quality.ToLogString());
             _ring.ExecuteNonQuery(); InsertQuality("LinearRing", parent, index, value.Quality);
         }
 
         public void UpdateBuildingValidity(int id, bool valid, string log)
         {
-            Set(_buildingUpdate, "@valid", valid ? 1 : 0); Set(_buildingUpdate, "@log", log); Set(_buildingUpdate, "@id", id);
+            Set(_buildingUpdate, 0, valid ? 1 : 0); Set(_buildingUpdate, 1, log); Set(_buildingUpdate, 2, id);
             if (_buildingUpdate.ExecuteNonQuery() != 1) throw new InvalidOperationException($"Building {id} not found.");
         }
 
@@ -200,25 +243,26 @@ public static class WriteSqlite
         {
             foreach (var issue in quality.Issues)
             {
-                Set(_issue, "@owner", owner); Set(_issue, "@id", id); Set(_issue, "@sub", subIndex); Set(_issue, "@code", issue.Code);
-                Set(_issue, "@severity", issue.Severity.ToString()); Set(_issue, "@stage", issue.Stage.ToString());
-                Set(_issue, "@kind", issue.Target.Kind.ToString()); Set(_issue, "@gml", issue.Target.GmlId);
-                Set(_issue, "@surface", issue.Target.SurfaceIndex); Set(_issue, "@polygon", issue.Target.PolygonIndex);
-                Set(_issue, "@ring", issue.Target.RingIndex); Set(_issue, "@element", issue.Target.ElementIndex);
-                Set(_issue, "@parameters", SerializeParameters(issue.Parameters)); _issue.ExecuteNonQuery();
+                Set(_issue, 0, owner); Set(_issue, 1, id); Set(_issue, 2, subIndex); Set(_issue, 3, issue.Code);
+                Set(_issue, 4, SeverityNames[(byte)issue.Severity]); Set(_issue, 5, StageNames[(byte)issue.Stage]);
+                Set(_issue, 6, TargetKindNames[(byte)issue.Target.Kind]); Set(_issue, 7, issue.Target.GmlId);
+                Set(_issue, 8, issue.Target.SurfaceIndex); Set(_issue, 9, issue.Target.PolygonIndex);
+                Set(_issue, 10, issue.Target.RingIndex); Set(_issue, 11, issue.Target.ElementIndex);
+                Set(_issue, 12, SerializeParameters(issue.Parameters)); _issue.ExecuteNonQuery();
             }
             foreach (var repair in quality.Repairs)
             {
-                Set(_repair, "@owner", owner); Set(_repair, "@id", id); Set(_repair, "@sub", subIndex); Set(_repair, "@code", repair.Code);
-                Set(_repair, "@outcome", repair.Outcome.ToString()); Set(_repair, "@stage", repair.Stage.ToString());
-                Set(_repair, "@kind", repair.Target.Kind.ToString()); Set(_repair, "@gml", repair.Target.GmlId);
-                Set(_repair, "@resolved", string.Join(',', repair.ResolvedIssueCodes));
-                Set(_repair, "@parameters", SerializeParameters(repair.Parameters)); _repair.ExecuteNonQuery();
+                Set(_repair, 0, owner); Set(_repair, 1, id); Set(_repair, 2, subIndex); Set(_repair, 3, repair.Code);
+                Set(_repair, 4, OutcomeNames[(byte)repair.Outcome]); Set(_repair, 5, StageNames[(byte)repair.Stage]);
+                Set(_repair, 6, TargetKindNames[(byte)repair.Target.Kind]); Set(_repair, 7, repair.Target.GmlId);
+                Set(_repair, 8, string.Join(',', repair.ResolvedIssueCodes));
+                Set(_repair, 9, SerializeParameters(repair.Parameters)); _repair.ExecuteNonQuery();
             }
         }
 
         public void Dispose()
         {
+            _jsonWriter.Dispose();
             _repair.Dispose(); _issue.Dispose(); _ring.Dispose(); _polygon.Dispose(); _surface.Dispose();
             _part.Dispose(); _buildingUpdate.Dispose(); _building.Dispose();
             _fileUpdate.Dispose(); _file.Dispose();
