@@ -204,6 +204,30 @@ Enumwerte, Zielindizes, gelöste Fehlercodes und die Semantik doppelter Paramete
 und DDn bestehen `--verify`; DDn bleibt bei 74.474 erfolgreichen und 20.863 fehlgeschlagenen
 BuildingParts sowie 74.879 Ausgabe-Solids.
 
+## Optimierung 8: kompakter CoordinateRepair-Workspace
+
+Die Vertex-zu-Surface-Inzidenz ist nun eine dichte CSR-Struktur aus Offset- und Blockindex-Array
+statt eines Dictionaries mit einer separaten Liste je Vertex. Ein einziges wiederverwendetes
+BitSet dedupliziert die Vertices je Surface. Ebenengleichungen liegen für normale Gebäudeecken auf
+dem Stack und verwenden nur bei ungewöhnlich hoher Inzidenz den `ArrayPool`. Auch die gerundeten
+Rasterkandidaten werden über eine kleine offene Hashtabelle auf dem Stack dedupliziert. Relaxations-
+kandidaten und Flächeninhalte nutzen indexbasierte BitSets beziehungsweise Arrays; LINQ-Sortierungen,
+per-Vertex-Listen und HashSets entfallen. Die finalen Vertexkoordinaten liegen ebenfalls in einem
+dichten Array mit Belegungs-BitSet statt in einem Dictionary, da virtuelle Vertex-IDs lückenlos sind.
+
+DDn-Vergleich im normalen x64-Release-Build:
+
+| Kennzahl | Vorher | Optimiert | Änderung |
+|---|---:|---:|---:|
+| CoordinateRepair-Laufzeit | 6,75 s | 4,18 s | -38,1 % |
+| CoordinateRepair-Allokationen | 3,66 GiB | 121.570.688 B (0,11 GiB) | ca. -96,9 % |
+| Gesamtallokationen des Laufs | 27.740,18 MiB | 24.122,40 MiB | -13,0 % |
+
+Eine End-to-End-Regression führt denselben Solid zweimal durch den Healer und prüft identische,
+bereits auf dem Dezimalraster liegende Endkoordinaten. `TestKlein` und DDn bestehen weiterhin
+`--verify`; DDn bleibt bei 74.474 erfolgreichen und 20.863 fehlgeschlagenen BuildingParts sowie
+74.879 Ausgabe-Solids.
+
 ## DDn-Release-Baseline
 
 Konfiguration:

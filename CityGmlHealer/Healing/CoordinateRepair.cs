@@ -5,6 +5,7 @@ using CityGmlGeometry.Planes;
 
 using CityGmlHealer.Mesh;
 
+using System.Buffers;
 using System.Runtime.Intrinsics;
 
 namespace CityGmlHealer.Healing;
@@ -23,18 +24,33 @@ namespace CityGmlHealer.Healing;
 public static class CoordinateRepair
 {
     private readonly record struct PlaneEquation(Vector256<double> Normal, double D, double Tolerance);
+    private readonly record struct GridPointKey(long X, long Y, long Z);
+
+    private readonly record struct IncidentBlockMap(int[] Offsets, int[] BlockIndices)
+    {
+        public int VertexCount => Offsets.Length - 1;
+
+        public ReadOnlySpan<int> GetBlocks(int vertex)
+            => BlockIndices.AsSpan(Offsets[vertex], Offsets[vertex + 1] - Offsets[vertex]);
+    }
 
     public static bool TryRecalculateMultiPlanePoints(in Precision precision, SolidMesh mesh)
     {
         var incidentBlocks = CollectIncidentBlocks(mesh);
-        var areaCache = new Dictionary<int, double>();
+        var areaCache = new double[mesh.Blocks.Count];
+        Array.Fill(areaCache, double.NaN);
+        var failedVertices = new List<int>();
+        var relaxationCandidates = new BitSet(mesh.Blocks.Count);
         int relaxationGuard = mesh.Blocks.Count + 1;
 
         while (relaxationGuard-- > 0)
         {
-            var failedVertices = new List<int>();
-            foreach (var (vertex, blocks) in incidentBlocks.OrderBy(static item => item.Key))
+            failedVertices.Clear();
+            for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
             {
+                var blocks = incidentBlocks.GetBlocks(vertex);
+                if (blocks.IsEmpty)
+                    continue;
                 if (!TryResolveVertex(in precision, mesh, vertex, blocks, out var resolved))
                 {
                     failedVertices.Add(vertex);
@@ -48,9 +64,13 @@ public static class CoordinateRepair
                 if (!ValidateAll(in precision, mesh, incidentBlocks))
                     return false;
 #if DEBUG
-                foreach (var (vertex, blocks) in incidentBlocks)
+                for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
                 {
-                    var delta = mesh.GetFinalPoint(mesh.Blocks[blocks[0]], vertex) - mesh.GetSearchPoint(vertex);
+                    var blocks = incidentBlocks.GetBlocks(vertex);
+                    if (blocks.IsEmpty)
+                        continue;
+                    var delta = mesh.GetFinalPoint(mesh.Blocks[blocks[0]], vertex)
+                        - mesh.GetInitialSearchPoint(vertex);
                     if (Vector256.Dot(delta, delta) > precision.DecimalsThresholdSquared)
                         HealerDiagnostics.CoordinateRepairApplied++;
                 }
@@ -58,7 +78,8 @@ public static class CoordinateRepair
                 return true;
             }
 
-            if (!TrySelectConstraintToRelax(mesh, incidentBlocks, failedVertices, areaCache, out var block))
+            if (!TrySelectConstraintToRelax(mesh, incidentBlocks, failedVertices,
+                areaCache, relaxationCandidates, out var block))
             {
 #if DEBUG
                 HealerDiagnostics.CoordinateRepairFailed++;
@@ -90,14 +111,15 @@ public static class CoordinateRepair
     /// trianguliert exportierte Bloecke wichtig, da deren CDT auch echte Interieurvertices enthalten
     /// kann. Pro Block wird jede Vertex-ID nur einmal eingetragen.
     /// </summary>
-    private static Dictionary<int, List<int>> CollectIncidentBlocks(SolidMesh mesh)
+    private static IncidentBlockMap CollectIncidentBlocks(SolidMesh mesh)
     {
-        var result = new Dictionary<int, List<int>>();
+        var offsets = new int[mesh.VertexCount + 1];
+        var seen = new BitSet(mesh.VertexCount);
         foreach (var block in mesh.Blocks)
         {
             if (block.TriangleIndices.Count == 0)
                 continue;
-            var seen = new BitSet(mesh.VertexCount);
+            seen.Clear();
             foreach (int triangle in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(triangle))
@@ -108,24 +130,50 @@ public static class CoordinateRepair
                     int vertex = mesh.TriVerts[baseVertex + corner];
                     if (vertex == SolidMesh.GhostVertex || !seen.Add(vertex))
                         continue;
-                    if (!result.TryGetValue(vertex, out var blocks))
-                        result[vertex] = blocks = [];
-                    blocks.Add(block.Index);
+                    offsets[vertex + 1]++;
                 }
             }
         }
-        return result;
+
+        for (int vertex = 1; vertex < offsets.Length; vertex++)
+            offsets[vertex] += offsets[vertex - 1];
+        var blockIndices = new int[offsets[^1]];
+        var writeOffsets = offsets.AsSpan(0, mesh.VertexCount).ToArray();
+
+        foreach (var block in mesh.Blocks)
+        {
+            if (block.TriangleIndices.Count == 0)
+                continue;
+            seen.Clear();
+            foreach (int triangle in block.TriangleIndices)
+            {
+                if (mesh.IsGhostTriangle(triangle))
+                    continue;
+                int baseVertex = triangle * 3;
+                for (int corner = 0; corner < 3; corner++)
+                {
+                    int vertex = mesh.TriVerts[baseVertex + corner];
+                    if (vertex != SolidMesh.GhostVertex && seen.Add(vertex))
+                        blockIndices[writeOffsets[vertex]++] = block.Index;
+                }
+            }
+        }
+        return new IncidentBlockMap(offsets, blockIndices);
     }
 
     private static bool TryResolveVertex(
         in Precision precision,
         SolidMesh mesh,
         int vertex,
-        List<int> blockIndices,
+        ReadOnlySpan<int> blockIndices,
         out Vector256<double> resolved)
     {
         double quantum = precision.DecimalsThreshold;
-        var equations = new List<PlaneEquation>(blockIndices.Count);
+        PlaneEquation[]? rented = null;
+        Span<PlaneEquation> equationBuffer = blockIndices.Length <= 8
+            ? stackalloc PlaneEquation[blockIndices.Length]
+            : (rented = ArrayPool<PlaneEquation>.Shared.Rent(blockIndices.Length));
+        int equationCount = 0;
         foreach (int blockIndex in blockIndices)
         {
             var block = mesh.Blocks[blockIndex];
@@ -134,51 +182,65 @@ public static class CoordinateRepair
             var normal = block.Plane.Normal;
             double tolerance = 0.5 * quantum
                 * (Math.Abs(normal[0]) + Math.Abs(normal[1]) + Math.Abs(normal[2]));
-            equations.Add(new PlaneEquation(normal, block.Plane.D, tolerance));
+            equationBuffer[equationCount++] = new PlaneEquation(normal, block.Plane.D, tolerance);
         }
 
+        try
+        {
+            return TryResolveVertexCore(in precision, mesh, vertex,
+                equationBuffer[..equationCount], out resolved);
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<PlaneEquation>.Shared.Return(rented);
+        }
+    }
+
+    private static bool TryResolveVertexCore(
+        in Precision precision,
+        SolidMesh mesh,
+        int vertex,
+        ReadOnlySpan<PlaneEquation> equations,
+        out Vector256<double> resolved)
+    {
+        double quantum = precision.DecimalsThreshold;
         var current = mesh.GetSearchPoint(vertex);
-        double maxMovementSquared = Math.Max(1, Math.Min(3, equations.Count))
+        double maxMovementSquared = Math.Max(1, Math.Min(3, equations.Length))
             * precision.PointThresholdSquared;
         double scale = double.Exp10(precision.Decimals);
-        var keys = new HashSet<(long x, long y, long z)>();
+        // 1 + 3n + 9*C(n,2) + 27*C(n,3) ergibt fuer die in Gebaeudeecken ueblichen
+        // hoechstens vier Ebenen maximal 175 Kandidaten. Die offene 256er Hashtabelle bleibt
+        // komplett auf dem Stack; bei exotisch hoeherer Inzidenz werden weitere Kandidaten
+        // korrekt geprueft, lediglich nicht mehr fuer die Duplikaterkennung gespeichert.
+        Span<GridPointKey> keys = stackalloc GridPointKey[192];
+        Span<int> keySlots = stackalloc int[256];
+        keySlots.Clear();
+        int keyCount = 0;
         bool found = false;
         double bestDistanceSquared = double.MaxValue;
         var bestPoint = Vector256<double>.Zero;
+        var bestKey = default(GridPointKey);
 
-        void Consider(Vector256<double> candidate)
-        {
-            if (!TryRoundToGrid(candidate, scale, out var rounded, out var key) || !keys.Add(key))
-                return;
-            var delta = rounded - current;
-            double distanceSquared = Vector256.Dot(delta, delta);
-            if (distanceSquared > maxMovementSquared || !SatisfiesAll(rounded, equations, quantum))
-                return;
-            if (!found || distanceSquared < bestDistanceSquared
-                || (distanceSquared == bestDistanceSquared && LexicographicallyBefore(key, bestPoint, scale)))
-            {
-                found = true;
-                bestDistanceSquared = distanceSquared;
-                bestPoint = rounded;
-            }
-        }
-
-        Consider(current);
+        Consider(current, scale, current, maxMovementSquared, equations, quantum,
+            keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
 
         // Die Projektion auf einen konvexen Schnitt von Ebenen-Slabs wird in R3 von hoechstens drei
         // aktiven Grenzen bestimmt. Neben beiden Slab-Grenzen wird auch die Mittelebene betrachtet;
         // sie liefert bei exakt konsistenten Eingaben den stabilsten Rasterkandidaten.
-        for (int a = 0; a < equations.Count; a++)
+        for (int a = 0; a < equations.Length; a++)
         {
             var first = equations[a];
             for (int sideA = -1; sideA <= 1; sideA++)
             {
                 double da = first.D + (sideA * first.Tolerance);
                 double distance = Vector256.Dot(first.Normal, current) - da;
-                Consider(Vector256.FusedMultiplyAdd(first.Normal, Vector256.Create(-distance), current));
+                Consider(Vector256.FusedMultiplyAdd(first.Normal, Vector256.Create(-distance), current),
+                    scale, current, maxMovementSquared, equations, quantum, keys, keySlots,
+                    ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
             }
 
-            for (int b = a + 1; b < equations.Count; b++)
+            for (int b = a + 1; b < equations.Length; b++)
             {
                 var second = equations[b];
                 for (int sideA = -1; sideA <= 1; sideA++)
@@ -187,10 +249,11 @@ public static class CoordinateRepair
                     double da = first.D + (sideA * first.Tolerance);
                     double db = second.D + (sideB * second.Tolerance);
                     if (TryIntersectTwo(first.Normal, da, second.Normal, db, current, out var point))
-                        Consider(point);
+                        Consider(point, scale, current, maxMovementSquared, equations, quantum,
+                            keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
                 }
 
-                for (int c = b + 1; c < equations.Count; c++)
+                for (int c = b + 1; c < equations.Length; c++)
                 {
                     var third = equations[c];
                     for (int sideA = -1; sideA <= 1; sideA++)
@@ -202,7 +265,8 @@ public static class CoordinateRepair
                         double dc = third.D + (sideC * third.Tolerance);
                         if (TryIntersectThree(first.Normal, da, second.Normal, db,
                             third.Normal, dc, out var point))
-                            Consider(point);
+                            Consider(point, scale, current, maxMovementSquared, equations, quantum,
+                                keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
                     }
                 }
             }
@@ -212,11 +276,71 @@ public static class CoordinateRepair
         return found;
     }
 
+    private static void Consider(
+        Vector256<double> candidate,
+        double scale,
+        Vector256<double> current,
+        double maxMovementSquared,
+        ReadOnlySpan<PlaneEquation> equations,
+        double quantum,
+        Span<GridPointKey> keys,
+        Span<int> keySlots,
+        ref int keyCount,
+        ref bool found,
+        ref double bestDistanceSquared,
+        ref Vector256<double> bestPoint,
+        ref GridPointKey bestKey)
+    {
+        if (!TryRoundToGrid(candidate, scale, out var rounded, out var key))
+            return;
+        if (!TryAddCandidateKey(key, keys, keySlots, ref keyCount))
+            return;
+
+        var delta = rounded - current;
+        double distanceSquared = Vector256.Dot(delta, delta);
+        if (distanceSquared > maxMovementSquared || !SatisfiesAll(rounded, equations, quantum))
+            return;
+        if (!found || distanceSquared < bestDistanceSquared
+            || (distanceSquared == bestDistanceSquared && LexicographicallyBefore(key, bestKey)))
+        {
+            found = true;
+            bestDistanceSquared = distanceSquared;
+            bestPoint = rounded;
+            bestKey = key;
+        }
+    }
+
+    private static bool TryAddCandidateKey(
+        GridPointKey key, Span<GridPointKey> keys, Span<int> slots, ref int keyCount)
+    {
+        if (keyCount >= keys.Length)
+            return true;
+
+        ulong hash = unchecked(
+            ((ulong)key.X * 0x9E3779B185EBCA87UL)
+            ^ ((ulong)key.Y * 0xC2B2AE3D27D4EB4FUL)
+            ^ ((ulong)key.Z * 0x165667B19E3779F9UL));
+        int slot = (int)(hash ^ (hash >> 32)) & (slots.Length - 1);
+        while (true)
+        {
+            int entry = slots[slot];
+            if (entry == 0)
+            {
+                keys[keyCount] = key;
+                slots[slot] = ++keyCount;
+                return true;
+            }
+            if (keys[entry - 1] == key)
+                return false;
+            slot = (slot + 1) & (slots.Length - 1);
+        }
+    }
+
     private static bool TryRoundToGrid(
         Vector256<double> point,
         double scale,
         out Vector256<double> rounded,
-        out (long x, long y, long z) key)
+        out GridPointKey key)
     {
         double sx = Math.Round(point[0] * scale, MidpointRounding.ToEven);
         double sy = Math.Round(point[1] * scale, MidpointRounding.ToEven);
@@ -230,13 +354,13 @@ public static class CoordinateRepair
             key = default;
             return false;
         }
-        key = ((long)sx, (long)sy, (long)sz);
+        key = new GridPointKey((long)sx, (long)sy, (long)sz);
         rounded = Vector256.Create(sx / scale, sy / scale, sz / scale, 0.0);
         return true;
     }
 
     private static bool SatisfiesAll(
-        Vector256<double> point, List<PlaneEquation> equations, double quantum)
+        Vector256<double> point, ReadOnlySpan<PlaneEquation> equations, double quantum)
     {
         double numericalSlack = Math.Max(1e-12, quantum * 1e-9);
         foreach (var equation in equations)
@@ -290,36 +414,31 @@ public static class CoordinateRepair
     }
 
     private static bool LexicographicallyBefore(
-        (long x, long y, long z) candidate, Vector256<double> currentBest, double scale)
-    {
-        var best = (
-            x: (long)Math.Round(currentBest[0] * scale, MidpointRounding.ToEven),
-            y: (long)Math.Round(currentBest[1] * scale, MidpointRounding.ToEven),
-            z: (long)Math.Round(currentBest[2] * scale, MidpointRounding.ToEven));
-        return candidate.x < best.x
-            || (candidate.x == best.x && (candidate.y < best.y
-                || (candidate.y == best.y && candidate.z < best.z)));
-    }
+        GridPointKey candidate, GridPointKey currentBest)
+        => candidate.X < currentBest.X
+            || (candidate.X == currentBest.X && (candidate.Y < currentBest.Y
+                || (candidate.Y == currentBest.Y && candidate.Z < currentBest.Z)));
 
     private static bool TrySelectConstraintToRelax(
         SolidMesh mesh,
-        Dictionary<int, List<int>> incidentBlocks,
+        IncidentBlockMap incidentBlocks,
         List<int> failedVertices,
-        Dictionary<int, double> areaCache,
+        double[] areaCache,
+        BitSet candidateIndices,
         out SurfaceBlock selected)
     {
         selected = null!;
-        var candidateIndices = new HashSet<int>();
+        candidateIndices.Clear();
         foreach (int vertex in failedVertices)
         {
-            foreach (int blockIndex in incidentBlocks[vertex])
+            foreach (int blockIndex in incidentBlocks.GetBlocks(vertex))
                 if (!mesh.Blocks[blockIndex].PlaneConstraintRelaxed)
-                    candidateIndices.Add(blockIndex);
+                    candidateIndices.Set(blockIndex);
         }
 
         int bestRank = int.MaxValue;
         double bestArea = double.MaxValue;
-        foreach (int blockIndex in candidateIndices.Order())
+        foreach (int blockIndex in candidateIndices)
         {
             var block = mesh.Blocks[blockIndex];
             bool triangle = IsTrianglePolygon(mesh, block);
@@ -330,7 +449,8 @@ public static class CoordinateRepair
                 SurfaceType.Ground => 3,
                 _ => 4,
             };
-            if (!areaCache.TryGetValue(blockIndex, out double area))
+            double area = areaCache[blockIndex];
+            if (double.IsNaN(area))
                 areaCache[blockIndex] = area = ComputeBlockArea(mesh, block);
             if (rank > bestRank || (rank == bestRank && area >= bestArea))
                 continue;
@@ -369,11 +489,14 @@ public static class CoordinateRepair
     private static bool ValidateAll(
         in Precision precision,
         SolidMesh mesh,
-        Dictionary<int, List<int>> incidentBlocks)
+        IncidentBlockMap incidentBlocks)
     {
         double quantum = precision.DecimalsThreshold;
-        foreach (var (vertex, blocks) in incidentBlocks)
+        for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
         {
+            var blocks = incidentBlocks.GetBlocks(vertex);
+            if (blocks.IsEmpty)
+                continue;
             var point = mesh.GetFinalPoint(mesh.Blocks[blocks[0]], vertex);
             foreach (int blockIndex in blocks)
             {

@@ -51,7 +51,8 @@ public sealed partial class SolidMesh
     private VertexMap _vertexMap = null!;
     private Vector256<double>[] _searchPoints = [];
     private readonly List<Vector256<double>> _generatedPoints = [];
-    private readonly Dictionary<int, Vector256<double>> _resolvedPoints = [];
+    private Vector256<double>[] _resolvedPoints = [];
+    private readonly BitSet _resolvedVertices = new();
 
     public ReadOnlySpan<Vector256<double>> OriginalPoints => _originalPoints;
     public int VertexCount => (_vertexMap?.VertexCount ?? 0) + _generatedPoints.Count;
@@ -105,15 +106,21 @@ public sealed partial class SolidMesh
         if ((uint)count > (uint)_generatedPoints.Count)
             throw new ArgumentOutOfRangeException(nameof(count));
         if (count == _generatedPoints.Count) return;
+        int oldVertexCount = VertexCount;
         int firstRemovedVertex = _vertexMap.VertexCount + count;
         _generatedPoints.RemoveRange(count, _generatedPoints.Count - count);
-        foreach (int vertex in _resolvedPoints.Keys.Where(vertex => vertex >= firstRemovedVertex).ToArray())
-            _resolvedPoints.Remove(vertex);
+        for (int vertex = firstRemovedVertex; vertex < oldVertexCount; vertex++)
+            _resolvedVertices.Unset(vertex);
     }
 
     public Vector256<double> GetSearchPoint(int vertex)
     {
-        if (_resolvedPoints.TryGetValue(vertex, out var resolved)) return resolved;
+        if (_resolvedVertices.Contains(vertex)) return _resolvedPoints[vertex];
+        return GetInitialSearchPoint(vertex);
+    }
+
+    internal Vector256<double> GetInitialSearchPoint(int vertex)
+    {
         return vertex < _vertexMap.VertexCount
             ? _searchPoints[vertex]
             : _generatedPoints[vertex - _vertexMap.VertexCount];
@@ -125,9 +132,15 @@ public sealed partial class SolidMesh
             : GetSearchPoint(vertex);
 
     public Vector256<double> GetFinalPoint(SurfaceBlock block, int vertex)
-        => _resolvedPoints.TryGetValue(vertex, out var resolved) ? resolved : GetSurfacePoint(block, vertex);
+        => _resolvedVertices.Contains(vertex) ? _resolvedPoints[vertex] : GetSurfacePoint(block, vertex);
 
-    public void SetResolvedPoint(int vertex, Vector256<double> point) => _resolvedPoints[vertex] = point;
+    public void SetResolvedPoint(int vertex, Vector256<double> point)
+    {
+        if (_resolvedPoints.Length < VertexCount)
+            Array.Resize(ref _resolvedPoints, VertexCount);
+        _resolvedPoints[vertex] = point;
+        _resolvedVertices.Set(vertex);
+    }
 
     public int GetOriginalPointIndex(SurfaceBlock block, int vertex)
         => block.OriginalPointOfVertex.TryGetValue(vertex, out int original) ? original : -1;
