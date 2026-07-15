@@ -11,6 +11,7 @@ public static class HealerDiagnostics
     public static int MultiSolidBuildingParts;
     public static int SolidsTotal;
 
+    public static int InsertionEdgeSplits;
     public static int BoundaryVerticesInserted;
     public static int HolesFilledViaPlane;
     public static int HolesFilledViaEarClip;
@@ -30,6 +31,7 @@ public static class HealerDiagnostics
     {
         Console.WriteLine("=== CityGmlHealer (neu) Diagnostics ===");
         Console.WriteLine($"  Mehrere Solids pro BuildingPart: {MultiSolidBuildingParts} Parts, {SolidsTotal} Solids gesamt");
+        Console.WriteLine($"  SurfaceIngest: {InsertionEdgeSplits} vorhandene CDT-Kanten bei Punkteinfuegung geteilt");
         Console.WriteLine($"  BoundaryAlignment: {BoundaryVerticesInserted} kollineare Randvertices eingefuegt");
         Console.WriteLine($"  HoleClosing: {HolesFilledViaPlane} via gemeinsamer Ebene, {HolesFilledViaEarClip} via Ear-Clipping, {HoleFillFailed} fehlgeschlagen");
         Console.WriteLine($"  SurfaceMerge: {SurfaceMerges} koplanare Nachbarn verschmolzen");

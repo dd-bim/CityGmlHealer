@@ -130,6 +130,31 @@ vollständig ausschließender Funktionsfilter geprüft; er erzeugt erwartungsgem
 BuildingParts oder OBJ-Dateien. DDn behält alle Zähler und die Datenbankgröße von 783.376.384 Bytes
 bei; `--verify` ist erfolgreich.
 
+## Korrektur 5: Punkt auf vorhandener CDT-Kante
+
+`SolidMesh.InsertPoint` verwendet den von der rein lesenden Lokalisierung bereits ermittelten
+Nullkanten-Treffer jetzt unmittelbar für `SplitEdgeAtVertex`. Ein Punkt im Inneren einer vorhandenen
+Real/Real- oder Real/Ghost-Kante erzeugt dadurch keine degenerierte Bowyer-Watson-Kavität mehr. Die
+gemeinsame Split-Mutation erzeugt zwei zusätzliche Dreiecke, verdrahtet alle gespiegelten
+Halbkanten, erhält Fixed-Flags und Ghost-Ecke und stellt lokal die Delaunay-Bedingung wieder her.
+Eine Kollision mit einem bereits vorhandenen Rastervertex wird weiterhin vor jeder Mutation
+abgelehnt.
+
+Deterministische Tests prüfen innere Kante, Hüllkante/Ghost-Fächer, CCW-Flächen, Twin-Symmetrie,
+anschließende Constraint-Suche und den mutationsfreien Kollisionsabbruch. `TestKlein` bleibt mit
+10 erfolgreichen und 9 fehlgeschlagenen BuildingParts unverändert. Auf DDn wird genau ein zuvor im
+Surface-Ingest abgebrochenes BuildingPart zusätzlich vollständig geheilt:
+
+| Ergebnis | Vor Edge-Split | Mit Edge-Split |
+|---|---:|---:|
+| erfolgreich geheilte BuildingParts | 74.473 | 74.474 |
+| fehlgeschlagene BuildingParts | 20.864 | 20.863 |
+| Ausgabe-Solids | 74.878 | 74.879 |
+
+Alle übrigen Workload-Zähler bleiben gleich; `integrity_check`, `foreign_key_check` und sämtliche
+Exportinvarianten sind weiterhin erfolgreich. Die Kontrollmessung erfolgte per normalem
+Release-Build und ersetzt deshalb nicht die getrimmte ReadyToRun-Performancebaseline.
+
 ## DDn-Release-Baseline
 
 Konfiguration:

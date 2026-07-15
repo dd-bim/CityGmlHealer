@@ -1,0 +1,176 @@
+using CityGmlGeometry;
+using CityGmlGeometry.Planes;
+using CityGmlHealer.Grid;
+using CityGmlHealer.Mesh;
+
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+using System.Runtime.Intrinsics;
+
+namespace CityGmlHealer.Tests;
+
+[TestClass]
+public sealed class SolidMeshInsertTests
+{
+    private static readonly Precision Precision = new(3, 0.05, 0.02);
+
+    [TestMethod]
+    public void InsertPointSplitsExistingInnerEdgeWithoutDegenerateTriangles()
+    {
+        Vector128<double>[] points =
+        [
+            Vector128.Create(0.0, 0.0),
+            Vector128.Create(10.0, 0.0),
+            Vector128.Create(0.0, 10.0),
+            Vector128.Create(2.0, 2.0),
+            Vector128.Create(1.0, 1.0),
+        ];
+        var mesh = CreateMesh(points, out var gridPoints);
+        mesh.BuildInitialTriangle(0, 1, 2);
+        Assert.IsTrue(mesh.InsertPoint(3));
+        Assert.IsTrue(HasEdge(mesh, 0, 3));
+        int triangleCountBeforeSplit = mesh.TriangleCount;
+
+        Assert.IsTrue(mesh.InsertPoint(4));
+
+        Assert.AreEqual(triangleCountBeforeSplit + 2, mesh.TriangleCount);
+        Assert.IsFalse(HasEdge(mesh, 0, 3));
+        Assert.IsTrue(HasEdge(mesh, 0, 4));
+        Assert.IsTrue(HasEdge(mesh, 4, 3));
+        Assert.IsTrue(mesh.TryConstrainSegment(0, 4));
+        Assert.IsTrue(mesh.TryConstrainSegment(4, 3));
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(0, 4));
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(4, 3));
+        AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 5, expectedGhostTriangles: 3);
+    }
+
+    [TestMethod]
+    public void InsertPointSplitsHullEdgeAndPreservesGhostFan()
+    {
+        Vector128<double>[] points =
+        [
+            Vector128.Create(0.0, 0.0),
+            Vector128.Create(10.0, 0.0),
+            Vector128.Create(0.0, 10.0),
+            Vector128.Create(5.0, 0.0),
+        ];
+        var mesh = CreateMesh(points, out var gridPoints);
+        mesh.BuildInitialTriangle(0, 1, 2);
+
+        Assert.IsTrue(mesh.InsertPoint(3));
+
+        Assert.AreEqual(6, mesh.TriangleCount);
+        Assert.IsFalse(HasEdge(mesh, 0, 1));
+        Assert.IsTrue(HasEdge(mesh, 0, 3));
+        Assert.IsTrue(HasEdge(mesh, 3, 1));
+        Assert.IsTrue(mesh.TryConstrainSegment(0, 3));
+        Assert.IsTrue(mesh.TryConstrainSegment(3, 1));
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(0, 3));
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(3, 1));
+        AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 2, expectedGhostTriangles: 4);
+    }
+
+    [TestMethod]
+    public void InsertPointRejectsExistingGridVertexWithoutMutatingMesh()
+    {
+        Vector128<double>[] points =
+        [
+            Vector128.Create(0.0, 0.0),
+            Vector128.Create(10.0, 0.0),
+            Vector128.Create(0.0, 10.0),
+            Vector128.Create(0.0, 0.0),
+        ];
+        var mesh = CreateMesh(points, out var gridPoints);
+        mesh.BuildInitialTriangle(0, 1, 2);
+
+        Assert.IsFalse(mesh.InsertPoint(3));
+
+        Assert.AreEqual(4, mesh.TriangleCount);
+        AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 1, expectedGhostTriangles: 3);
+    }
+
+    private static SolidMesh CreateMesh(
+        Vector128<double>[] points, out Vector128<long>[] gridPoints)
+    {
+        var sourcePoints = points.Select(static point =>
+            Vector256.Create(point[0], point[1], 0.0, 0.0)).ToArray();
+        var vertexOfPoint = Enumerable.Range(0, points.Length).ToArray();
+        var offsets = Enumerable.Range(0, points.Length + 1).ToArray();
+        var mesh = new SolidMesh(sourcePoints, Vector256<double>.Zero);
+        mesh.SetVertexMap(new VertexMap(vertexOfPoint, offsets, [.. vertexOfPoint]));
+
+        var min = points.Aggregate(Vector128.Create(double.MaxValue), Vector128.Min);
+        var max = points.Aggregate(Vector128.Create(double.MinValue), Vector128.Max);
+        Assert.IsTrue(FixedGrid.TryDetermine(in Precision, min, max, out var grid));
+        mesh.BeginInsertionSession(SolidMesh.NoSurface, default(Plane), grid);
+
+        gridPoints = new Vector128<long>[points.Length];
+        for (int vertex = 0; vertex < points.Length; vertex++)
+        {
+            gridPoints[vertex] = grid.ToGrid(points[vertex]);
+            mesh.RegisterGridPoint(vertex, gridPoints[vertex]);
+        }
+        return mesh;
+    }
+
+    private static bool HasEdge(SolidMesh mesh, int a, int b)
+    {
+        for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
+        {
+            if (mesh.DeletedTriangles.Contains(triangle)) continue;
+            int baseEdge = triangle * 3;
+            for (int corner = 0; corner < 3; corner++)
+            {
+                int edge = baseEdge + corner;
+                int origin = mesh.OriginVertex(edge);
+                int destination = mesh.DestVertex(edge);
+                if ((origin == a && destination == b) || (origin == b && destination == a))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static void AssertMeshInvariants(SolidMesh mesh, Vector128<long>[] points,
+        int expectedRealTriangles, int expectedGhostTriangles)
+    {
+        int realTriangles = 0;
+        int ghostTriangles = 0;
+        for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
+        {
+            if (mesh.DeletedTriangles.Contains(triangle)) continue;
+            int baseEdge = triangle * 3;
+            bool ghost = mesh.IsGhostTriangle(triangle);
+            if (ghost)
+            {
+                ghostTriangles++;
+                Assert.AreEqual(SolidMesh.GhostVertex, mesh.TriVerts[baseEdge + SolidMesh.GhostCorner]);
+                Assert.AreNotEqual(SolidMesh.GhostVertex, mesh.TriVerts[baseEdge]);
+                Assert.AreNotEqual(SolidMesh.GhostVertex, mesh.TriVerts[baseEdge + 1]);
+            }
+            else
+            {
+                realTriangles++;
+                int a = mesh.TriVerts[baseEdge];
+                int b = mesh.TriVerts[baseEdge + 1];
+                int c = mesh.TriVerts[baseEdge + 2];
+                Assert.IsGreaterThan(0, VectorExtensions.DeterminantSign(points[a], points[b], points[c]));
+            }
+
+            for (int corner = 0; corner < 3; corner++)
+            {
+                int edge = baseEdge + corner;
+                int twin = mesh.Twin(edge);
+                Assert.IsGreaterThanOrEqualTo(0, twin);
+                Assert.IsLessThan(mesh.TriangleCount * 3, twin);
+                Assert.IsFalse(mesh.DeletedTriangles.Contains(SolidMesh.TriangleOf(twin)));
+                Assert.AreEqual(edge, mesh.Twin(twin));
+                Assert.AreEqual(mesh.OriginVertex(edge), mesh.DestVertex(twin));
+                Assert.AreEqual(mesh.DestVertex(edge), mesh.OriginVertex(twin));
+            }
+        }
+
+        Assert.AreEqual(expectedRealTriangles, realTriangles);
+        Assert.AreEqual(expectedGhostTriangles, ghostTriangles);
+    }
+}

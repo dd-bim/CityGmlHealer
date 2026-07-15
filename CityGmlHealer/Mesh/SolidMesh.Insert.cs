@@ -114,18 +114,36 @@ public sealed partial class SolidMesh
     /// Halbebenen-Test, deckt Hüllerweiterung dadurch ohne Sonderfall ab), und trianguliert die
     /// Kavität als Fächer neu.
     /// </summary>
-    /// <returns>
-    /// <c>false</c>, wenn <paramref name="v"/> exakt kollinear mit einer Randkante der Kavität liegt
-    /// (Fächer-Dreieck der Fläche 0 wäre die Folge) -- TODO: der Vorgänger deckte den häufigsten
-    /// dieser Fälle (Punkt exakt auf einer bestehenden INNEREN Kante) über einen Kanten-Split-Vorpfad
-    /// ab; das braucht <c>SolidMesh.Mutate.SplitEdge</c> (noch nicht gebaut) und ist hier bewusst
-    /// zurückgestellt -- bis dahin scheitert die Einfügung in diesem (in der Praxis seltenen) Fall
-    /// sauber statt mit einem degenerierten Dreieck fortzufahren.
-    /// </returns>
+    /// <returns><c>false</c> nur bei einer geometrisch widersprüchlichen Kollision mit einem bereits
+    /// vorhandenen Rastervertex oder bei einer degenerierten Kavitätsgrenze. Liegt der Punkt exakt
+    /// im Inneren einer vorhandenen Kante, wird diese vor jeder Bowyer-Watson-Mutation lokal über den
+    /// gemeinsamen <see cref="SplitEdgeAtVertex"/>-Pfad geteilt. Das gilt sowohl für eine innere
+    /// Real/Real-Kante als auch für eine Real/Ghost-Hüllkante.</returns>
     internal bool InsertPoint(int v)
     {
         var p = _gridPointOf[v];
-        int startTri = Locate(p, out _);
+        int startTri = Locate(p, out int zeroEdge);
+
+        // Locate ist bis hier rein lesend. Ein Punkt auf einer vorhandenen Kante darf nicht erst in
+        // die Bowyer-Watson-Kavität gelangen: deren Fächer enthielte entlang dieser Kante mindestens
+        // ein Dreieck mit Fläche 0. Beide Endpunkte sind real, weil Locate zeroEdge ausschließlich
+        // aus einem realen Dreieck liefert. Die expliziten Prüfungen halten den Abbruch vollständig
+        // transaktional, obwohl identische Rasterpunkte bereits in SurfaceIngest ausgeschlossen sind.
+        if (zeroEdge >= 0)
+        {
+            int a = OriginVertex(zeroEdge);
+            int b = DestVertex(zeroEdge);
+            if (a == GhostVertex || b == GhostVertex || p == _gridPointOf[a] || p == _gridPointOf[b]
+                || !IsPointOnSegment(_gridPointOf[a], _gridPointOf[b], p))
+                return false;
+
+            var (firstHalfEdge, _) = SplitEdgeAtVertex(zeroEdge, v);
+            _lastTriangle = TriangleOf(firstHalfEdge);
+#if DEBUG
+            HealerDiagnostics.InsertionEdgeSplits++;
+#endif
+            return true;
+        }
 
         _cavitySet.Clear();
         _cavityQueue.Clear();
