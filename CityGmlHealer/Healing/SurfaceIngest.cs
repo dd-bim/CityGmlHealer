@@ -64,7 +64,14 @@ public static class SurfaceIngest
         // Alle Ring-Punkte (Außenring + Löcher) EINMAL sammeln, 2D projizieren, Bounding-Box bilden.
         var globalIndices = new List<int>();
         var originalIndices = new List<int>();
-        foreach (var ring in data.Rings)
+        foreach (var polygon in data.Polygons)
+        {
+            AddRing(polygon.Exterior);
+            foreach (var hole in polygon.Holes)
+                AddRing(hole);
+        }
+
+        void AddRing(VertexRing ring)
         {
             globalIndices.AddRange(ring.Vertices);
             originalIndices.AddRange(ring.OriginalPointIndices);
@@ -157,27 +164,184 @@ public static class SurfaceIngest
         // Ring-Kanten als Constraints einfuegen (Phase 1: sanftes Flippen, Phase 2: Snap-Rounding-
         // Steinerpunkt bei echtem Kantenschnitt -- siehe SolidMesh.Constrain). Ring-Punkte werden dabei
         // Constraints verwenden unveraendert die globalen virtuellen Vertex-IDs.
-        foreach (var ring in data.Rings)
+        foreach (var polygon in data.Polygons)
         {
-            int ringLength = ring.Vertices.Length;
-            int firstFixedHalfEdge = -1;
-            for (int i = 0; i < ringLength; i++)
-            {
-                int gA = ring.Vertices[i];
-                int gB = ring.Vertices[(i + 1) % ringLength];
-                if (gA == gB)
-                    continue;
-
-                if (!mesh.TryConstrainSegmentSnapped(gA, gB))
+            if (!TryConstrainRing(mesh, polygon.Exterior))
+                return false;
+            foreach (var hole in polygon.Holes)
+                if (!TryConstrainRing(mesh, hole))
                     return false;
-                if (firstFixedHalfEdge < 0)
-                    firstFixedHalfEdge = mesh.FindFixedEdge(gA, gB);
-            }
-
-            if (firstFixedHalfEdge >= 0)
-                block.BoundaryRingStarts.Add(firstFixedHalfEdge);
         }
 
+        return TryClassifyAndBuildGhosts(mesh, block, data);
+    }
+
+    private static bool TryConstrainRing(SolidMesh mesh, VertexRing ring)
+    {
+        int ringLength = ring.Vertices.Length;
+        for (int i = 0; i < ringLength; i++)
+        {
+            int a = ring.Vertices[i];
+            int b = ring.Vertices[(i + 1) % ringLength];
+            if (a != b && !mesh.TryConstrainSegmentSnapped(a, b))
+                return false;
+        }
         return true;
+    }
+
+    /// <summary>
+    /// Klassifiziert die fertige CDT anhand der erhaltenen Polygonhierarchie. Nur Dreiecke innerhalb
+    /// eines Exterior-Rings und außerhalb seiner Interior-Ringe bleiben real. Aus jeder Real↔Void-
+    /// Schnittkante wird anschließend ein expliziter Randzyklus samt Ghost-Fächer aufgebaut.
+    /// </summary>
+    private static bool TryClassifyAndBuildGhosts(
+        SolidMesh mesh, SurfaceBlock block, SurfaceRingData data)
+    {
+        var kept = new BitSet(mesh.TriangleCount);
+        foreach (int triangle in block.TriangleIndices)
+        {
+            if (mesh.IsGhostTriangle(triangle))
+                continue;
+
+            int baseEdge = triangle * 3;
+            var a = mesh.GetSessionGridPoint(mesh.TriVerts[baseEdge]);
+            var b = mesh.GetSessionGridPoint(mesh.TriVerts[baseEdge + 1]);
+            var c = mesh.GetSessionGridPoint(mesh.TriVerts[baseEdge + 2]);
+            double x = ((double)a[0] + b[0] + c[0]) / 3.0;
+            double y = ((double)a[1] + b[1] + c[1]) / 3.0;
+            if (IsInsideSurface(mesh, data, x, y))
+                kept.Set(triangle);
+        }
+
+        if (kept.Count == 0)
+            return false;
+
+        var boundaryEdges = new List<int>();
+        foreach (int triangle in kept)
+        {
+            int baseEdge = triangle * 3;
+            for (int corner = 0; corner < 3; corner++)
+            {
+                int edge = baseEdge + corner;
+                if (kept.Contains(SolidMesh.TriangleOf(mesh.Twin(edge))))
+                    continue;
+
+                // Die Klassifikationsgrenze muss auf einem zuvor eingezogenen Constraint liegen.
+                // Andernfalls wären Polygonklassifikation und CDT-Topologie widersprüchlich.
+                if (!mesh.IsFixed(edge) && !mesh.IsFixed(mesh.Twin(edge)))
+                    return false;
+                boundaryEdges.Add(edge);
+            }
+        }
+
+        if (!TryBuildBoundaryRings(mesh, boundaryEdges, out var rings))
+            return false;
+
+        block.BoundaryRingStarts.Clear();
+        block.ExteriorBoundaryRingStarts.Clear();
+        block.InteriorBoundaryRingStarts.Clear();
+        foreach (int[] ring in rings)
+        {
+            int start = ring[0];
+            if (SignedArea2(mesh, ring) > 0)
+                block.ExteriorBoundaryRingStarts.Add(start);
+            else
+                block.InteriorBoundaryRingStarts.Add(start);
+        }
+        // Kompatible Gesamtsicht: Exterior-Ringe immer vor Interior-Ringen. Die getrennten Listen
+        // sind die semantische Quelle; die kombinierte Reihenfolge wird vom aktuellen Export noch
+        // für den üblichen Fall "ein Polygon je Surface" benötigt.
+        block.BoundaryRingStarts.AddRange(block.ExteriorBoundaryRingStarts);
+        block.BoundaryRingStarts.AddRange(block.InteriorBoundaryRingStarts);
+
+        mesh.ReplaceDiscardedTrianglesWithGhostFans(block, kept, rings);
+        return true;
+    }
+
+    private static bool IsInsideSurface(SolidMesh mesh, SurfaceRingData data, double x, double y)
+    {
+        foreach (var polygon in data.Polygons)
+        {
+            if (!IsInsideRing(mesh, polygon.Exterior, x, y))
+                continue;
+
+            bool inHole = false;
+            foreach (var hole in polygon.Holes)
+            {
+                if (!IsInsideRing(mesh, hole, x, y))
+                    continue;
+                inHole = true;
+                break;
+            }
+            if (!inHole)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsInsideRing(SolidMesh mesh, VertexRing ring, double x, double y)
+    {
+        bool inside = false;
+        int previous = ring.Vertices[^1];
+        var a = mesh.GetSessionGridPoint(previous);
+        foreach (int vertex in ring.Vertices)
+        {
+            var b = mesh.GetSessionGridPoint(vertex);
+            if ((a[1] > y) != (b[1] > y)
+                && x < (((double)b[0] - a[0]) * (y - a[1]) / ((double)b[1] - a[1])) + a[0])
+                inside = !inside;
+            a = b;
+        }
+        return inside;
+    }
+
+    private static bool TryBuildBoundaryRings(
+        SolidMesh mesh, List<int> boundaryEdges, out List<int[]> rings)
+    {
+        rings = [];
+        var byOrigin = new Dictionary<int, int>(boundaryEdges.Count);
+        foreach (int edge in boundaryEdges)
+        {
+            if (!byOrigin.TryAdd(mesh.OriginVertex(edge), edge))
+                return false;
+        }
+
+        var visited = new BitSet(mesh.TriangleCount * 3);
+        foreach (int start in boundaryEdges)
+        {
+            if (visited.Contains(start))
+                continue;
+
+            var ring = new List<int>();
+            int current = start;
+            int guard = boundaryEdges.Count + 1;
+            while (guard-- > 0 && !visited.Contains(current))
+            {
+                visited.Set(current);
+                ring.Add(current);
+                int destination = mesh.DestVertex(current);
+                if (destination == mesh.OriginVertex(start))
+                    break;
+                if (!byOrigin.TryGetValue(destination, out current))
+                    return false;
+            }
+
+            if (ring.Count < 3 || mesh.DestVertex(ring[^1]) != mesh.OriginVertex(start))
+                return false;
+            rings.Add([.. ring]);
+        }
+        return rings.Count > 0 && visited.Count == boundaryEdges.Count;
+    }
+
+    private static Int128 SignedArea2(SolidMesh mesh, int[] ring)
+    {
+        Int128 area = 0;
+        foreach (int edge in ring)
+        {
+            var a = mesh.GetSessionGridPoint(mesh.OriginVertex(edge));
+            var b = mesh.GetSessionGridPoint(mesh.DestVertex(edge));
+            area += ((Int128)a[0] * b[1]) - ((Int128)b[0] * a[1]);
+        }
+        return area;
     }
 }

@@ -53,6 +53,9 @@ public sealed partial class SolidMesh
     internal void RegisterGridPoint(int globalVertex, Vector128<long> gridPoint) => _gridPointOf[globalVertex] = gridPoint;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Vector128<long> GetSessionGridPoint(int globalVertex) => _gridPointOf[globalVertex];
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SetTwin(int halfEdge, int twin)
     {
         SetOpp(halfEdge, twin);

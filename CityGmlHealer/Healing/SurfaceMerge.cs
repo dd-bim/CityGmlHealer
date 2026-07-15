@@ -183,6 +183,8 @@ public static class SurfaceMerge
         primary.Plane = refitted;
 
         secondary.BoundaryRingStarts.Clear();
+        secondary.ExteriorBoundaryRingStarts.Clear();
+        secondary.InteriorBoundaryRingStarts.Clear();
         return true;
     }
 
@@ -195,7 +197,7 @@ public static class SurfaceMerge
     private static bool RecomputeBoundaryRings(SolidMesh mesh, SurfaceBlock block)
     {
         var visited = new HashSet<int>();
-        var rings = new List<(int start, double area)>();
+        var rings = new List<(int start, double signedArea)>();
 
         foreach (int t in block.TriangleIndices)
         {
@@ -217,17 +219,25 @@ public static class SurfaceMerge
                     var p2 = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, mesh.OriginVertex(ring[(i + 1) % ring.Length])));
                     area += (p1[0] * p2[1]) - (p2[0] * p1[1]);
                 }
-                rings.Add((he, Math.Abs(area) * 0.5));
+                rings.Add((he, area * 0.5));
             }
         }
 
         if (rings.Count == 0)
             return false;
 
-        rings.Sort((x, y) => y.area.CompareTo(x.area));
+        rings.Sort((x, y) => Math.Abs(y.signedArea).CompareTo(Math.Abs(x.signedArea)));
         block.BoundaryRingStarts.Clear();
-        foreach (var (start, _) in rings)
+        block.ExteriorBoundaryRingStarts.Clear();
+        block.InteriorBoundaryRingStarts.Clear();
+        foreach (var (start, signedArea) in rings)
+        {
             block.BoundaryRingStarts.Add(start);
+            if (signedArea > 0)
+                block.ExteriorBoundaryRingStarts.Add(start);
+            else
+                block.InteriorBoundaryRingStarts.Add(start);
+        }
         return true;
     }
 

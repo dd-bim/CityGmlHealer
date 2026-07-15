@@ -55,17 +55,19 @@ public sealed class SurfaceBlock
     public readonly Dictionary<int, int> OriginalPointOfVertex = [];
 
     /// <summary>
-    /// Ein Eintrag je Randring dieser Fläche: [0] = Außenring, [1..] = Lochringe. Jeder Wert ist der
-    /// Index EINER fixierten Halbkante auf diesem Ring (Dreieck*3+Ecke, erste beim Einfügen des Rings
-    /// gefundene) -- von dort aus ist der gesamte Ring über die Fixed-Kanten-Kette ablaufbar (siehe
-    /// <c>Stitching</c>). Bewusst NICHT als Ghost-Twin-Walk gedacht: unmittelbar nach dem Einfügen
-    /// gibt es noch keine verlässliche Ghost-Klassifikation je Ring (Löcher/konkave Bereiche sehen für
-    /// die rohe, noch unclassifizierte Delaunay-Triangulation wie normale reale Dreiecke aus -- das
-    /// löst erst eine spätere Winding-Number-Klassifikation beim Export). Je Ring einzeln gehalten
-    /// (nicht als ein gemeinsamer Pool), damit ein teilweise gestitchter Lochring nicht mit einem
-    /// komplett offenen zweiten Lochring derselben Fläche verwechselt werden kann.
+    /// Kompatible Gesamtsicht aller klassifizierten Surface-Ränder: zuerst Exterior-, danach
+    /// Interior-Ringe. Jeder Wert adressiert EINE fixierte Halbkante auf der realen Seite der
+    /// Real↔Ghost-Grenze (Dreieck*3+gegenüberliegende Ecke). Die semantisch eindeutigen Quellen sind
+    /// <see cref="ExteriorBoundaryRingStarts"/> und <see cref="InteriorBoundaryRingStarts"/>;
+    /// Fixed-Flags allein sind nur noch die dauerhafte topologische Markierung dieser Ränder.
     /// </summary>
     public readonly List<int> BoundaryRingStarts = [];
+
+    /// <summary>Teilmenge von <see cref="BoundaryRingStarts"/>: äußere Ränder der Polygone.</summary>
+    public readonly List<int> ExteriorBoundaryRingStarts = [];
+
+    /// <summary>Teilmenge von <see cref="BoundaryRingStarts"/>: Ränder echter Polygonlöcher.</summary>
+    public readonly List<int> InteriorBoundaryRingStarts = [];
 
     /// <summary>Ob diese Fläche nach dem Stitching vollständig mit Nachbarn verknüpft ist (kein offener Randring mehr) -- reine Bequemlichkeits-Kennzahl, kein Ersatz für den echten Randring-Walk.</summary>
     public bool FullyStitched;

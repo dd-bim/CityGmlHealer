@@ -198,6 +198,7 @@ public sealed partial class SolidMesh
         {
             slot = reused;
             int baseIdx = slot * 3;
+            SetFixed(baseIdx, false); SetFixed(baseIdx + 1, false); SetFixed(baseIdx + 2, false);
             _triVerts[baseIdx] = va; _triVerts[baseIdx + 1] = vb; _triVerts[baseIdx + 2] = vc;
             _triOpp[baseIdx] = oppA; _triOpp[baseIdx + 1] = oppB; _triOpp[baseIdx + 2] = oppC;
             _triSurface[slot] = surface;
@@ -258,6 +259,57 @@ public sealed partial class SolidMesh
     }
 
     /// <summary>
+    /// Ersetzt die verworfenen Bereiche einer fertig constrained triangulierten Surface durch je
+    /// einen Ghost-Fächer. Die übergebenen Halbkanten liegen auf der realen Seite. Wegen des
+    /// Gegenüber-Ecke-Schemas wird ihr Ghost-Twin als <c>(Dest, Origin, Ghost)</c> angelegt.
+    /// </summary>
+    internal void ReplaceDiscardedTrianglesWithGhostFans(
+        SurfaceBlock block, BitSet keptTriangles, List<int[]> realBoundaryRings)
+    {
+        // Ab hier haben Fixed-Flags nur noch die dauerhafte Bedeutung "echter Surface-Rand".
+        // Die temporären CDT-Constraints im Inneren der Fläche dürfen nicht weiterleben.
+        foreach (int triangle in block.TriangleIndices)
+        {
+            int baseEdge = triangle * 3;
+            SetFixed(baseEdge, false);
+            SetFixed(baseEdge + 1, false);
+            SetFixed(baseEdge + 2, false);
+        }
+
+        foreach (int triangle in block.TriangleIndices.ToArray())
+        {
+            if (!keptTriangles.Contains(triangle))
+                DeleteTriangle(triangle);
+        }
+
+        foreach (int[] ring in realBoundaryRings)
+        {
+            var ghostBases = new int[ring.Length];
+            for (int i = 0; i < ring.Length; i++)
+            {
+                int real = ring[i];
+                int ghost = AllocateGhostTriangle(
+                    DestVertex(real), OriginVertex(real), -1, -1, real, block.Index);
+                ghostBases[i] = ghost;
+                SetOpp(real, ghost + GhostCorner);
+
+                // Nur die reale Seite ist semantischer Surface-Rand. Beide Richtungen als fixed
+                // würden dem bisherigen Ring-Walk an jedem Vertex einen zweiten Kandidaten geben.
+                SetFixed(real, true);
+                SetFixed(ghost + GhostCorner, false);
+            }
+
+            for (int i = 0; i < ghostBases.Length; i++)
+            {
+                int current = ghostBases[i];
+                int next = ghostBases[(i + 1) % ghostBases.Length];
+                SetOpp(current + 1, next);
+                SetOpp(next, current + 1);
+            }
+        }
+    }
+
+    /// <summary>
     /// Kehrt die Windung ALLER Dreiecke von <paramref name="block"/> um (Nutzer-Vorgabe: ein Dreieck
     /// ist IMMER CCW -- ein Ebenen-Flip allein, ohne die Dreiecke mitzudrehen, würde diese Invariante
     /// verletzen, da <c>AxisY</c> beim Ebenen-Flip das Vorzeichen wechselt/spiegelt). Vertauscht dazu
@@ -288,6 +340,20 @@ public sealed partial class SolidMesh
             SetFixed(baseE + 1, f0);
             SetFixed(baseE + 2, f2);
         }
+
+        // Ein Ringstart adressiert ebenfalls eine konkrete Gegenüber-Ecke. Nach Ecke 0↔1 muss
+        // deshalb nicht nur TriOpp, sondern jede dauerhaft gespeicherte Start-Halbkante dieselbe
+        // Permutation erhalten; andernfalls würde der nächste Ring-Walk auf einer anderen Kante
+        // beginnen.
+        RemapRingStarts(block.BoundaryRingStarts);
+        RemapRingStarts(block.ExteriorBoundaryRingStarts);
+        RemapRingStarts(block.InteriorBoundaryRingStarts);
+    }
+
+    private static void RemapRingStarts(List<int> starts)
+    {
+        for (int i = 0; i < starts.Count; i++)
+            starts[i] = RemapAfterFlip(starts[i]);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -150,7 +150,7 @@ public static class HoleClosing
 
         if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
         {
-            bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, points3d, plane);
+            bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, plane);
 #if DEBUG
             if (built) HealerDiagnostics.HolesFilledViaPlane++;
             else HealerDiagnostics.HoleFillFailed++;
@@ -174,51 +174,8 @@ public static class HoleClosing
     /// vertauscht, damit die Ring-Adjazenz von <paramref name="ring"/> selbst nicht zerstört wird.
     /// </summary>
     private static bool TryBuildSurfaceFromRing(
-        in Precision precision, SolidMesh mesh, List<int> ring, Vector256<double>[] points3d, Plane plane)
+        in Precision precision, SolidMesh mesh, List<int> ring, Plane plane)
     {
-        var local2d = new Vector128<double>[ring.Count];
-        var min = Vector128.Create(double.MaxValue);
-        var max = Vector128.Create(double.MinValue);
-        for (int i = 0; i < ring.Count; i++)
-        {
-            var p2d = plane.ProjectToLocal(points3d[i]);
-            local2d[i] = p2d;
-            min = Vector128.Min(min, p2d);
-            max = Vector128.Max(max, p2d);
-        }
-
-        if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
-            return false;
-
-        var gridPointOf = new Vector128<long>[ring.Count];
-        for (int i = 0; i < ring.Count; i++)
-            gridPointOf[i] = grid.ToGrid(local2d[i]);
-
-        // Eigene Kopie fuer die Einfuege-Reihenfolge -- ring selbst (Ring-Adjazenz!) bleibt unangetastet.
-        var insertOrder = new List<int>(ring);
-        var insertGridPoints = (Vector128<long>[])gridPointOf.Clone();
-
-        int nonCollinear = -1;
-        int detSign = 0;
-        for (int i = 2; i < insertGridPoints.Length; i++)
-        {
-            detSign = DeterminantSign(insertGridPoints[0], insertGridPoints[1], insertGridPoints[i]);
-            if (detSign != 0) { nonCollinear = i; break; }
-        }
-        if (nonCollinear < 0)
-            return false;
-
-        if (nonCollinear != 2)
-        {
-            (insertOrder[2], insertOrder[nonCollinear]) = (insertOrder[nonCollinear], insertOrder[2]);
-            (insertGridPoints[2], insertGridPoints[nonCollinear]) = (insertGridPoints[nonCollinear], insertGridPoints[2]);
-        }
-        if (detSign < 0)
-        {
-            (insertOrder[0], insertOrder[1]) = (insertOrder[1], insertOrder[0]);
-            (insertGridPoints[0], insertGridPoints[1]) = (insertGridPoints[1], insertGridPoints[0]);
-        }
-
         var block = new SurfaceBlock
         {
             Index = mesh.Blocks.Count,
@@ -229,33 +186,12 @@ public static class HoleClosing
         };
         mesh.Blocks.Add(block);
 
-        mesh.BeginInsertionSession(block.Index, plane, grid);
-        for (int i = 0; i < ring.Count; i++)
-            mesh.RegisterGridPoint(ring[i], gridPointOf[i]);
-
-        mesh.BuildInitialTriangle(insertOrder[0], insertOrder[1], insertOrder[2]);
-        for (int i = 3; i < insertOrder.Count; i++)
-        {
-            if (!mesh.InsertPoint(insertOrder[i]))
-                return false;
-        }
-
-        // Echte Randschleife (Original-Reihenfolge) als EINEN Ring constrainen -- eine Lochfläche hat
-        // nach Definition keine eigenen inneren Löcher.
-        int firstFixedHalfEdge = -1;
-        for (int i = 0; i < ring.Count; i++)
-        {
-            int gA = ring[i];
-            int gB = ring[(i + 1) % ring.Count];
-            if (gA == gB) continue;
-            if (!mesh.TryConstrainSegmentSnapped(gA, gB))
-                return false;
-            if (firstFixedHalfEdge < 0)
-                firstFixedHalfEdge = mesh.FindFixedEdge(gA, gB);
-        }
-        if (firstFixedHalfEdge >= 0)
-            block.BoundaryRingStarts.Add(firstFixedHalfEdge);
-
+        var originals = new int[ring.Count];
+        Array.Fill(originals, -1);
+        var polygon = new SurfacePolygonData(new VertexRing([.. ring], originals), []);
+        if (!SurfaceIngest.TryIngestOne(
+            in precision, mesh, block, new SurfaceRingData(plane, [polygon])))
+            return false;
         block.Count = mesh.TriangleCount - block.Start;
         return true;
     }
@@ -401,6 +337,6 @@ public static class HoleClosing
         if (!PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
             return false;
 
-        return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], points3d, plane);
+        return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], plane);
     }
 }

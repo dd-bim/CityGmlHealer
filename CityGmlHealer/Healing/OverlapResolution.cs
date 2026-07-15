@@ -38,10 +38,12 @@ public static class OverlapResolution
         foreach (int guestIndex in isolatedBlocks)
         {
             var guest = mesh.Blocks[guestIndex];
-            if (guest.TriangleIndices.Count == 0 || guest.BoundaryRingStarts.Count != 1)
+            if (guest.TriangleIndices.Count == 0
+                || guest.ExteriorBoundaryRingStarts.Count != 1
+                || guest.InteriorBoundaryRingStarts.Count != 0)
                 continue; // schon verarbeitet (kann nicht als Host gedient haben) oder eigene Löcher -- TODO, vorerst überspringen.
 
-            if (!Stitching.TryCollectFixedRing(mesh, guest, guest.BoundaryRingStarts[0], out var guestRingHe))
+            if (!Stitching.TryCollectFixedRing(mesh, guest, guest.ExteriorBoundaryRingStarts[0], out var guestRingHe))
                 continue;
 
             var guestRing = new int[guestRingHe.Length];
@@ -53,28 +55,39 @@ public static class OverlapResolution
 
             // Host-Randringe (alle bisherigen, ueber die fixierten Kanten der noch intakten
             // Triangulation) einsammeln, bevor der Host geloescht wird.
-            var hostRings = new List<VertexRing>(host.BoundaryRingStarts.Count + 1);
-            foreach (int start in host.BoundaryRingStarts)
+            if (host.ExteriorBoundaryRingStarts.Count != 1)
+                continue;
+
+            if (!Stitching.TryCollectFixedRing(mesh, host, host.ExteriorBoundaryRingStarts[0], out var hostOuterHe))
+                continue;
+            var hostOuter = new int[hostOuterHe.Length];
+            for (int i = 0; i < hostOuterHe.Length; i++)
+                hostOuter[i] = mesh.OriginVertex(hostOuterHe[i]);
+
+            var hostHoles = new List<VertexRing>(host.InteriorBoundaryRingStarts.Count + 1);
+            foreach (int start in host.InteriorBoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, host, start, out var ringHe))
                 {
-                    hostRings = null!;
+                    hostHoles = null!;
                     break;
                 }
                 var ring = new int[ringHe.Length];
                 for (int i = 0; i < ringHe.Length; i++)
                     ring[i] = mesh.OriginVertex(ringHe[i]);
-                hostRings.Add(CreateRing(mesh, host, ring));
+                hostHoles.Add(CreateRing(mesh, host, ring));
             }
-            if (hostRings is null)
+            if (hostHoles is null)
                 continue;
 
-            hostRings.Add(CreateRing(mesh, guest, guestRing));
+            hostHoles.Add(CreateRing(mesh, guest, guestRing));
 
             // Gast entfernen.
             foreach (int t in guest.TriangleIndices.ToArray())
                 mesh.DeleteTriangle(t);
             guest.BoundaryRingStarts.Clear();
+            guest.ExteriorBoundaryRingStarts.Clear();
+            guest.InteriorBoundaryRingStarts.Clear();
 
             // Host komplett neu aufbauen (alte Triangulation + Constraints geloescht, neu eingefuegt --
             // reuse der bereits verifizierten SurfaceIngest-Session-Maschinerie statt eigener
@@ -82,9 +95,14 @@ public static class OverlapResolution
             foreach (int t in host.TriangleIndices.ToArray())
                 mesh.DeleteTriangle(t);
             host.BoundaryRingStarts.Clear();
+            host.ExteriorBoundaryRingStarts.Clear();
+            host.InteriorBoundaryRingStarts.Clear();
             host.Start = mesh.TriangleCount;
 
-            if (!SurfaceIngest.TryIngestOne(in precision, mesh, host, new SurfaceRingData(host.Plane, hostRings)))
+            var hostPolygon = new SurfacePolygonData(
+                CreateRing(mesh, host, hostOuter), [.. hostHoles]);
+            if (!SurfaceIngest.TryIngestOne(
+                in precision, mesh, host, new SurfaceRingData(host.Plane, [hostPolygon])))
                 return false;
             host.Count = mesh.TriangleCount - host.Start;
 
@@ -118,7 +136,7 @@ public static class OverlapResolution
         {
             if (candidate == guest || candidate.TriangleIndices.Count == 0)
                 continue;
-            if (candidate.BoundaryRingStarts.Count == 0)
+            if (candidate.ExteriorBoundaryRingStarts.Count == 0)
                 continue;
 
             // Koplanaritaet: Normalen (fast) parallel oder antiparallel, UND die Gast-Randpunkte liegen
@@ -140,7 +158,7 @@ public static class OverlapResolution
             if (!allOnPlane)
                 continue;
 
-            if (!Stitching.TryCollectFixedRing(mesh, candidate, candidate.BoundaryRingStarts[0], out var outerHe))
+            if (!Stitching.TryCollectFixedRing(mesh, candidate, candidate.ExteriorBoundaryRingStarts[0], out var outerHe))
                 continue;
             var outerRing = new int[outerHe.Length];
             for (int i = 0; i < outerHe.Length; i++)
