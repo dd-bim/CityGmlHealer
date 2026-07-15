@@ -330,6 +330,9 @@ public static class PlaneFit
     /// Fittet eine gemeinsame Ebene, lässt Outlier aber zusätzlich für JEDE durch
     /// <paramref name="groupOffsets"/> beschriebene ursprüngliche Teil-Surface separat zu. Damit kann
     /// eine kleine Gruppe nicht vollständig im Outlier-Budget einer großen Nachbarfläche verschwinden.
+    /// Eine Gruppe aus genau drei Fit-Punkten repraesentiert ein Dreieck und erlaubt grundsaetzlich
+    /// KEINEN Outlier: Jeder seiner Punkte ist topologisch erforderlich und darf durch einen Merge
+    /// nicht aus der Ebenenvalidierung verschwinden.
     /// </summary>
     public static bool TryGrouped(
         in Precision precision,
@@ -362,7 +365,11 @@ public static class PlaneFit
             int outlierCount = 0;
             for (int i = start; i < end; i++)
                 if (BitSetS.Contains(merged.FitOutliers, i)) outlierCount++;
-            if (outlierCount > GetMaxOutliers(end - start, in precision))
+            int groupPointCount = end - start;
+            int maxGroupOutliers = groupPointCount == 3
+                ? 0
+                : GetMaxOutliers(groupPointCount, in precision);
+            if (outlierCount > maxGroupOutliers)
                 return false;
         }
         return true;

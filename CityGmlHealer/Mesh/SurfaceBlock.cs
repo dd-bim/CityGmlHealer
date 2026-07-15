@@ -8,6 +8,7 @@ namespace CityGmlHealer.Mesh;
 /// Unveränderliche Fit-Stichprobe EINER ursprünglichen oder synthetischen Teil-Surface. Original-
 /// Indizes adressieren BuildingPart.Points; Vertices adressieren virtuelle/generated Mesh-Vertices.
 /// Die Trennung bleibt über Ketten-Merges erhalten, damit Outlier je Teil-Surface geprüft werden.
+/// Gruppen mit insgesamt drei Fit-Punkten sind Dreiecke und erlauben beim Merge keinen Outlier.
 /// </summary>
 public sealed record PlaneFitGroup(int[] OriginalPointIndices, int[] Vertices);
 
