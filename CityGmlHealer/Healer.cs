@@ -1,5 +1,4 @@
 using CityGmlElements.Elements;
-using CityGmlElements.Errors;
 
 using CityGmlGeometry;
 using CityGmlHealer.Healing;
@@ -53,15 +52,14 @@ public static class Healer
     /// BuildingPart kann in mehrere, sich höchstens an einzelnen Kanten berührende Solids zerfallen
     /// (z. B. Haupthaus + Anbau), siehe <see cref="Healing.Stitching"/>-Typ-Doku und
     /// <see cref="Mesh.SurfaceBlock.ComponentId"/>. Bei Misserfolg immer genau ein Element (das
-    /// unveränderte Original), damit Aufrufer wie <c>citygml2sqlite</c> weiterhin einheitlich auf
-    /// <c>[0].BuildingPartErrors</c> zugreifen können.
+    /// unveränderte Original), damit Aufrufer einheitlich auf das QualityResult zugreifen können.
     /// </summary>
     public static bool TryHeal(in Precision precision, int cityGmlFileSqlId, int buildingSqlId,
         BuildingPart buildingPart, out BuildingPart[] healedBuildingParts)
     {
         healedBuildingParts = [buildingPart];
 
-        if (buildingPart.BuildingPartErrors != BuildingPartError.None)
+        if (!buildingPart.IsValid || !buildingPart.HasValidLayout())
             return false;
 
         try

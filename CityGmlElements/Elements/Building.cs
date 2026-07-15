@@ -1,10 +1,10 @@
-﻿namespace CityGmlElements.Elements;
+using CityGmlElements.Quality;
 
-/// <summary>
-/// Represents a CityGML building and its extracted building parts.
-/// </summary>
-public sealed record Building(string GmlId,
-      Dictionary<string, string> Attributes,
-      BuildingPart[] BuildingParts,
-      bool IsValid,
-      string Log);
+namespace CityGmlElements.Elements;
+
+public sealed record Building(string GmlId, Dictionary<string, string> Attributes,
+    BuildingPart[] BuildingParts, QualityResult Quality)
+{
+    public bool IsValid => Quality.IsValid;
+    public string Log => Quality.ToLogString();
+}

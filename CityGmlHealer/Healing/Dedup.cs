@@ -1,5 +1,4 @@
 using CityGmlElements.Elements;
-using CityGmlElements.Errors;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -32,7 +31,7 @@ public static class Dedup
         var surfaces = buildingPart.Surfaces;
         perSurfaceRings = new SurfaceRingData?[surfaces.Length];
 
-        mesh.Anchor = ComputeAnchor(surfaces);
+        mesh.Anchor = buildingPart.Min + ((buildingPart.Max - buildingPart.Min) * 0.5);
 
         double cell = Math.Max(precision.PointThreshold, 1e-9);
         double thresholdSq = precision.PointThresholdSquared;
@@ -44,18 +43,29 @@ public static class Dedup
 
         for (int si = 0; si < surfaces.Length; si++)
         {
+            var surface = surfaces[si];
+            if (!surface.Quality.IsValid)
+                continue;
             var rings = new List<int[]>();
-
-            foreach (var polygon in healedSurface.Polygons)
+            int polygonStart = buildingPart.SurfacePolygonIndices[si];
+            for (int localPolygon = 0; localPolygon < surface.Polygons.Length; localPolygon++)
             {
-                foreach (var ring in polygon.LinearRings)
+                int polygonIndex = polygonStart + localPolygon;
+                var polygon = surface.Polygons[localPolygon];
+                int ringStart = buildingPart.PolygonRingIndices[polygonIndex];
+                for (int localRing = 0; localRing < polygon.LinearRings.Length; localRing++)
                 {
-                    if (ring.Points.Length < 3)
+                    if (!polygon.LinearRings[localRing].Quality.IsValid)
                         continue;
-
-                    var indices = new int[ring.Points.Length];
-                    for (int i = 0; i < ring.Points.Length; i++)
-                        indices[i] = DeduplicateOnePoint(mesh, buckets, ring.Points[i], cell, thresholdSq);
+                    int globalRing = ringStart + localRing;
+                    int pointStart = buildingPart.RingPointIndices[globalRing];
+                    int pointEnd = buildingPart.RingPointIndices[globalRing + 1];
+                    if (pointEnd - pointStart < 3)
+                        continue;
+                    var indices = new int[pointEnd - pointStart];
+                    for (int i = pointStart; i < pointEnd; i++)
+                        indices[i - pointStart] = DeduplicateOnePoint(mesh, buckets,
+                            buildingPart.Points[i] - mesh.Anchor, cell, thresholdSq);
                     rings.Add(indices);
                 }
             }
@@ -101,29 +111,12 @@ public static class Dedup
 
         bool ok = kind switch
         {
-            PlaneKind.Horizontal => PlaneFit.TryHorizontal(in precision, points, candidates, out plane, out _, out _),
-            PlaneKind.Vertical => PlaneFit.TryVertical(in precision, points, candidates, out plane, out _, out _),
-            _ => PlaneFit.TryGeneral(in precision, points, candidates, out plane, out _, out _),
+            PlaneKind.Horizontal => PlaneFit.TryHorizontal(in precision, points, candidates, out plane),
+            PlaneKind.Vertical => PlaneFit.TryVertical(in precision, points, candidates, out plane),
+            _ => PlaneFit.TryGeneral(in precision, points, candidates, out plane),
         };
 
         return ok;
-    }
-
-    /// <summary>Bounding-Box-Mitte aller Roh-Ringpunkte -- reiner Lesevorgang, keine Fehlerbehandlung noetig (bei 0 Punkten bleibt Anchor 0, spaeter bricht die eigentliche Ring-Sammlung sowieso mit &lt;3 Punkten ab).</summary>
-    private static Vector256<double> ComputeAnchor(Surface[] surfaces)
-    {
-        var min = Vector256.Create(double.MaxValue);
-        var max = Vector256.Create(double.MinValue);
-        foreach (var surface in surfaces)
-            foreach (var polygon in surface.Polygons)
-                foreach (var ring in polygon.LinearRings)
-                    foreach (var p in ring.Points)
-                    {
-                        min = Vector256.Min(min, p);
-                        max = Vector256.Max(max, p);
-                    }
-
-        return min[0] > max[0] ? Vector256<double>.Zero : (min + max) * 0.5;
     }
 
     private static int DeduplicateOnePoint(

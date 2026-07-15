@@ -1,92 +1,76 @@
-﻿using CityGmlElements.Corrections;
-using CityGmlElements.Errors;
+using CityGmlElements.Quality;
 
 using System.Runtime.Intrinsics;
 
 namespace CityGmlElements.Elements;
 
-/// <summary>
-/// Represents a building part together with its surfaces, bounds, and validation state.
-/// </summary>
 public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
-    Dictionary<string, string> Attributes,
-    BuildingPartError BuildingPartErrors,
-    BuildingPartCorrection BuildingPartCorrections,
-    Vector256<double> Min,
-    Vector256<double> Max,
-    Vector256<double>[] Points,
-    int[] SurfacePolygonIndices,
-    int[] PolygonRingIndices,
-    int[] RingPointIndices,
+    Dictionary<string, string> Attributes, QualityResult Quality,
+    Vector256<double> Min, Vector256<double> Max, Vector256<double>[] Points,
+    int[] SurfacePolygonIndices, int[] PolygonRingIndices, int[] RingPointIndices,
     Surface[] Surfaces)
 {
-    /// <summary>
-    /// Exports the valid part geometry as a Wavefront OBJ file for debugging or inspection.
-    /// </summary>
-    /// <param name="directoryPath">Optional output directory.</param>
-    /// <param name="suffix">Optional filename suffix.</param>
-    /// <returns><c>true</c> when at least one valid face was exported.</returns>
-    public bool WriteObj(string? directoryPath = null, string? suffix = null)
+    public bool IsValid => Quality.IsValid;
+
+    public bool HasValidLayout()
     {
-        if (Surfaces.Length == 0) return false;
-        if (RingPointIndices.Length == 0) return false;
+        if (SurfacePolygonIndices.Length != Surfaces.Length + 1 || SurfacePolygonIndices[0] != 0)
+            return false;
+        int polygonCount = Surfaces.Sum(static surface => surface.Polygons.Length);
+        if (SurfacePolygonIndices[^1] != polygonCount || PolygonRingIndices.Length != polygonCount + 1
+            || PolygonRingIndices[0] != 0)
+            return false;
+        int ringCount = Surfaces.Sum(static surface => surface.Polygons.Sum(static polygon => polygon.LinearRings.Length));
+        return PolygonRingIndices[^1] == ringCount && RingPointIndices.Length == ringCount + 1
+            && RingPointIndices[0] == 0 && RingPointIndices[^1] == Points.Length
+            && IsMonotonic(SurfacePolygonIndices) && IsMonotonic(PolygonRingIndices) && IsMonotonic(RingPointIndices);
+    }
 
-        string id = $"{BuildingGmlId}{(string.IsNullOrEmpty(PartGmlId) ? "" : $"_{PartGmlId}")}";
-        var filename = $"{id}{(string.IsNullOrEmpty(suffix) ? "_buildingPart" : $"_{suffix}")}.obj";
-        var filePath = string.IsNullOrEmpty(directoryPath) ? filename : Path.Combine(directoryPath, filename);
-
-        string? directory = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        using var writer = new StreamWriter(filePath, false, System.Text.Encoding.UTF8);
-        writer.WriteLine("# SolidBuilder OBJ export");
-        writer.WriteLine($"o {id}");
-
-        var anchor = Min + ((Max - Min) / Vector256.Create(2.0, 2.0, 2.0, 0.0));
-        var culture = System.Globalization.CultureInfo.InvariantCulture;
-        for (int i = 0; i < Points.Length; i++)
-        {
-            var p = Points[i] - anchor;
-            writer.Write("v ");
-            writer.Write(p[0].ToString(culture));
-            writer.Write(' ');
-            writer.Write(p[1].ToString(culture));
-            writer.Write(' ');
-            writer.WriteLine(p[2].ToString(culture));
-        }
-        for (int si = 0; si < Surfaces.Length; si++)
-        {
-            Surface? surface = Surfaces[si];
-            if (surface.SurfaceErrors != SurfaceError.None)
-                continue;
-            int polyStart = SurfacePolygonIndices[si];
-            int polyEnd = SurfacePolygonIndices[si + 1];
-            for (int pi = 0; pi < surface.Polygons.Length; pi++)
-            {
-                Polygon? polygon = surface.Polygons[pi];
-                if (polygon.PolygonErrors != PolygonError.None)
-                    continue;
-                if (polygon.LinearRings.Length == 0 || polygon.LinearRings[0].LinearRingErrors != LinearRingError.None)
-                    continue;
-                int ringStart = PolygonRingIndices[polyStart + pi];
-                int offset = RingPointIndices[ringStart];
-                int n = RingPointIndices[ringStart + 1] - offset;
-                writer.WriteLine();
-                writer.WriteLine($"g {surface.SurfaceType}_{polygon.GmlId}");
-                writer.Write("f");
-                for (int p = 0; p < n; p++)
-                {
-                    writer.Write(' ');
-                    writer.Write(offset + p);
-                }
-                writer.WriteLine();
-            }
-        }
-
+    private static bool IsMonotonic(int[] values)
+    {
+        for (int i = 1; i < values.Length; i++)
+            if (values[i] < values[i - 1]) return false;
         return true;
     }
 
+    public bool WriteObj(string? directoryPath = null, string? suffix = null)
+    {
+        if (!HasValidLayout() || Points.Length == 0) return false;
+        string id = $"{BuildingGmlId}{(string.IsNullOrEmpty(PartGmlId) ? "" : $"_{PartGmlId}")}";
+        string filename = $"{id}{(string.IsNullOrEmpty(suffix) ? "_buildingPart" : $"_{suffix}")}.obj";
+        string filePath = string.IsNullOrEmpty(directoryPath) ? filename : Path.Combine(directoryPath, filename);
+        string? directory = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+
+        using var writer = new StreamWriter(filePath, false, System.Text.Encoding.UTF8);
+        writer.WriteLine("# CityGmlHealer OBJ export");
+        writer.WriteLine($"o {id}");
+        var anchor = Min + ((Max - Min) * 0.5);
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        foreach (var absolute in Points)
+        {
+            var point = absolute - anchor;
+            writer.WriteLine($"v {point[0].ToString("R", culture)} {point[1].ToString("R", culture)} {point[2].ToString("R", culture)}");
+        }
+
+        int globalPolygon = 0;
+        foreach (var surface in Surfaces)
+        {
+            foreach (var polygon in surface.Polygons)
+            {
+                if (polygon.Quality.IsValid && polygon.LinearRings.Length > 0 && polygon.LinearRings[0].Quality.IsValid)
+                {
+                    int ring = PolygonRingIndices[globalPolygon];
+                    int start = RingPointIndices[ring];
+                    int end = RingPointIndices[ring + 1];
+                    writer.WriteLine($"g {surface.SurfaceType}_{polygon.GmlId}");
+                    writer.Write("f");
+                    for (int point = start; point < end; point++) writer.Write($" {point + 1}");
+                    writer.WriteLine();
+                }
+                globalPolygon++;
+            }
+        }
+        return true;
+    }
 }

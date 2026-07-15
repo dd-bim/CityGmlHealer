@@ -57,14 +57,15 @@ internal class Program
 
             var precision = new Precision(decimals, pointThreshold, planeThreshold);
             var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
+            var temporaryDbPath = dbPath + ".tmp";
 
-            if (!WriteSqlite.WriteToSqlite(dbPath, out var connection))
+            if (!WriteSqlite.WriteToSqlite(temporaryDbPath, out var connection))
             {
                 Console.WriteLine("Error: Failed to create SQLite database.");
                 return;
             }
 
-            Console.WriteLine($"Database created at: {dbPath}");
+            Console.WriteLine($"Temporary database created at: {temporaryDbPath}");
             Console.WriteLine("Healer engine: CityGmlHealer");
 
             try
@@ -131,12 +132,13 @@ internal class Program
                                 {
                                     string partLabel = buildingPart.PartGmlId ?? "unknown";
 
-                                    if (buildingPart.BuildingPartErrors != CityGmlElements.Errors.BuildingPartError.None)
+                                    if (!buildingPart.IsValid)
                                     {
 #if DEBUG
-                                        Console.WriteLine($"    Skipping invalid BuildingPart: {partLabel} ({buildingPart.BuildingPartErrors})");
+                                        Console.WriteLine($"    Skipping invalid BuildingPart: {partLabel} ({buildingPart.Quality.ToLogString()})");
 #endif
-                                        failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({buildingPart.BuildingPartErrors}).");
+                                        failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({buildingPart.Quality.ToLogString()}).");
+                                        WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, buildingPart);
                                         continue;
                                     }
 
@@ -152,7 +154,22 @@ internal class Program
                                         Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ Failed");
 #endif
                                         failed++;
-                                        failureMessages.Add($"BuildingPart {partLabel}: healing failed ({healedParts[0].BuildingPartErrors}).");
+                                        failureMessages.Add($"BuildingPart {partLabel}: healing failed.");
+                                        var healingIssue = new CityGmlElements.Quality.QualityIssue(
+                                            CityGmlElements.Quality.QualityCodes.HealingFailed,
+                                            CityGmlElements.Quality.QualitySeverity.Error,
+                                            CityGmlElements.Quality.QualityStage.Healing,
+                                            new CityGmlElements.Quality.GeometryTarget(
+                                                CityGmlElements.Quality.GeometryTargetKind.BuildingPart, partLabel),
+                                            []);
+                                        var failedPart = buildingPart with
+                                        {
+                                            Quality = new CityGmlElements.Quality.QualityResult(
+                                                CityGmlElements.Quality.ValidationStatus.Failed,
+                                                [.. buildingPart.Quality.Issues, healingIssue],
+                                                buildingPart.Quality.Repairs),
+                                        };
+                                        WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, failedPart);
                                         continue;
                                     }
 
@@ -199,8 +216,13 @@ internal class Program
                     }
                 }
 
+                // Erst eine vollständig geschlossene Datenbank ersetzt den letzten erfolgreichen
+                // Lauf. Bei einem Prozessabbruch bleibt BuildingParts.db dadurch unverändert.
+                File.Move(temporaryDbPath, dbPath, overwrite: true);
+
                 Console.WriteLine();
                 Console.WriteLine("Processing completed successfully.");
+                Console.WriteLine($"Database created at: {dbPath}");
                 Console.WriteLine($"  Total BuildingParts healed successfully: {sucess}");
                 Console.WriteLine($"  Total BuildingParts failed to heal: {failed}");
                 if (sucess + failed > 0)

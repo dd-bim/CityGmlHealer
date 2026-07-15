@@ -1,6 +1,5 @@
-using CityGmlElements.Corrections;
 using CityGmlElements.Elements;
-using CityGmlElements.Errors;
+using CityGmlElements.Quality;
 
 using CityGmlGeometry;
 
@@ -87,7 +86,10 @@ public static class SurfaceExport
         var surfaces = new Surface[blocks.Count];
         var min = Vector256.Create(double.MaxValue);
         var max = Vector256.Create(double.MinValue);
-        int polygonCount = 0, ringCount = 0, pointCount = 0;
+        var points = new List<Vector256<double>>();
+        var surfacePolygonOffsets = new List<int> { 0 };
+        var polygonRingOffsets = new List<int> { 0 };
+        var ringPointOffsets = new List<int> { 0 };
 
         for (int i = 0; i < blocks.Count; i++)
         {
@@ -96,30 +98,25 @@ public static class SurfaceExport
                 return false; // nach Stitching + HoleClosing sollte jeder verbliebene Block mind. einen Randring haben
 
             var rings = new LinearRing[block.BoundaryRingStarts.Count];
-            int surfacePointCount = 0;
             for (int r = 0; r < block.BoundaryRingStarts.Count; r++)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, block.BoundaryRingStarts[r], out var ringHalfEdges))
                     return false;
 
-                var points = new Vector256<double>[ringHalfEdges.Length];
                 for (int k = 0; k < ringHalfEdges.Length; k++)
                 {
                     // mesh.Points ist ANKER-RELATIV (siehe SolidMesh.Anchor-Doku) -- hier einzige
                     // Stelle im Export, an der wieder auf absolute Koordinaten zurueckgerechnet wird.
                     var p = mesh.Points[mesh.OriginVertex(ringHalfEdges[k])] + mesh.Anchor;
-                    points[k] = p;
+                    points.Add(p);
                     min = Vector256.Min(min, p);
                     max = Vector256.Max(max, p);
                 }
-
-                rings[r] = new LinearRing(LinearRingError.None, LinearRingCorrection.None, null, points);
-                surfacePointCount += points.Length;
+                ringPointOffsets.Add(points.Count);
+                rings[r] = new LinearRing(QualityResult.Valid);
             }
-
-            ringCount += rings.Length;
-            pointCount += surfacePointCount;
-            polygonCount++;
+            polygonRingOffsets.Add(ringPointOffsets.Count - 1);
+            surfacePolygonOffsets.Add(polygonRingOffsets.Count - 1);
 
             var sourceSurface = block.SourceSurfaceIndex >= 0 && block.SourceSurfaceIndex < original.Surfaces.Length
                 ? original.Surfaces[block.SourceSurfaceIndex]
@@ -129,29 +126,28 @@ public static class SurfaceExport
                 ? sourceSurface.Polygons[0].GmlId
                 : $"healed_{block.Index}";
 
-            var polygon = new Polygon(polygonGmlId, PolygonError.None, PolygonCorrection.None, rings, surfacePointCount);
+            var polygon = new Polygon(polygonGmlId, QualityResult.Valid, rings);
 
             surfaces[i] = new Surface(
                 block.SurfaceType,
                 sourceSurface?.GmlId ?? $"healed_{block.Index}",
                 sourceSurface?.Attributes ?? [],
-                SurfaceError.None,
-                sourceSurface?.SurfaceCorrections ?? SurfaceCorrection.None,
-                [polygon],
-                rings.Length,
-                surfacePointCount);
+                QualityResult.Valid,
+                [polygon]);
         }
 
+        var repair = new RepairAction(QualityCodes.SurfacesChanged, RepairOutcome.Applied,
+            QualityStage.Healing, new GeometryTarget(GeometryTargetKind.BuildingPart, partGmlId), [], []);
         part = original with
         {
             PartGmlId = partGmlId,
-            BuildingPartErrors = BuildingPartError.None,
-            BuildingPartCorrections = original.BuildingPartCorrections | BuildingPartCorrection.SurfacesChanged,
-            PolygonCount = polygonCount,
-            RingCount = ringCount,
-            PointCount = pointCount,
+            Quality = new QualityResult(ValidationStatus.Valid, original.Quality.Issues, [.. original.Quality.Repairs, repair]),
             Min = min,
             Max = max,
+            Points = [.. points],
+            SurfacePolygonIndices = [.. surfacePolygonOffsets],
+            PolygonRingIndices = [.. polygonRingOffsets],
+            RingPointIndices = [.. ringPointOffsets],
             Surfaces = surfaces,
         };
         return true;

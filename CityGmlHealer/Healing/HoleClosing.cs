@@ -148,7 +148,7 @@ public static class HoleClosing
         var localIndices = new BitSet();
         for (int i = 0; i < cycle.Count; i++) localIndices.Add(i);
 
-        if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, out _, out _))
+        if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane))
         {
             bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, points3d, plane);
 #if DEBUG
@@ -398,7 +398,7 @@ public static class HoleClosing
         var localIndices = new BitSet();
         localIndices.Add(0); localIndices.Add(1); localIndices.Add(2);
 
-        if (!PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, out _, out _))
+        if (!PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane))
             return false;
 
         return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], points3d, plane);

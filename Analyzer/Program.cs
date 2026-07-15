@@ -1,5 +1,4 @@
 ﻿using CityGmlElements;
-using CityGmlElements.Errors;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -14,7 +13,6 @@ internal class Program
     static void Main(string[] args)
     {
         //string gmlFolderPath = @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\Testklein";
-        string gmlFolderPath = @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\DDn";
         var precision = new Precision(3, 0.05, 0.02);
 
 
@@ -47,7 +45,7 @@ internal class Program
         //        sb.AppendLine($"  Building: {building.GmlId}");
         //        foreach (var buildingPart in building.BuildingParts)
         //        {
-        //            if (buildingPart.BuildingPartErrors != BuildingPartError.None)
+        //            if (!buildingPart.IsValid)
         //                continue;
 
         //            sb.AppendLine($"    BuildingPart: {buildingPart.PartGmlId}");

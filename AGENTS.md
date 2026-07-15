@@ -34,8 +34,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
 2. **CityGmlElements** — CityGML-Domänenmodell und I/O.
    - `Elements/`: `CityGmlFile` → `Building` → `BuildingPart` → `Surface` → `Polygon` → `LinearRing`; `SurfaceType` (Ground/Roof/Wall).
    - `ReadCityGml`: XML-Parsing (LINQ to XML, CityGML-1.0-Namespaces), filtert Gebäude nach Funktionscodes.
-   - `Errors/`: Flag-Enums pro Ebene (`BuildingPartError`, `SurfaceError`, `PolygonError`, `LinearRingError`) — Fehler werden nicht geworfen, sondern als Flags am Objekt gesammelt.
-   - `Corrections/`: analoge Flag-Enums, die dokumentieren, welche Korrekturen beim Heilen angewendet wurden.
+   - `Quality/`: versionsneutrales, an die CityGML Quality ADE angelehntes Modell aus `QualityResult`, lokalisierten `QualityIssue`s und getrennten `RepairAction`s.
    - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3).
 
 3. **CityGmlHealer** — der eigentliche Heilungsalgorithmus.

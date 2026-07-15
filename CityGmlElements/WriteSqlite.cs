@@ -1,675 +1,290 @@
-﻿using CityGmlElements.Corrections;
 using CityGmlElements.Elements;
-using CityGmlElements.Errors;
-
-using CityGmlGeometry;
+using CityGmlElements.Quality;
 
 using Microsoft.Data.Sqlite;
 
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace CityGmlElements;
 
-/// <summary>
-/// Source-generierter JSON-Kontext für die Attribut-Serialisierung. Notwendig, damit
-/// <see cref="WriteSqlite.SerializeAttributes"/> unter <c>PublishTrimmed</c> zuverlässig
-/// funktioniert – die reflexionsbasierte <see cref="JsonSerializer.Serialize{TValue}(TValue, JsonSerializerOptions?)"/>-
-/// Überladung kann vom Trimmer entfernte Metadaten benötigen und im getrimmten Release-Build
-/// stillschweigend fehlschlagen.
-/// </summary>
 [JsonSerializable(typeof(Dictionary<string, string>))]
-internal partial class AttributesJsonContext : JsonSerializerContext
-{
-}
+internal partial class AttributesJsonContext : JsonSerializerContext;
 
-/// <summary>
-/// Persistiert das eingelesene/geheilte CityGML-Domänenmodell in eine SQLite-Datenbank
-/// (<c>Microsoft.Data.Sqlite</c> mit der Windows-eigenen <c>winsqlite3</c>-Bridge). Jede Ebene
-/// (CityGmlFile → Building → BuildingPart → Surface → Polygon → LinearRing) landet in einer
-/// eigenen Tabelle mit <c>IsValid</c>/<c>Log</c>-Spalten; alle <c>WriteToSqlite</c>-Overloads
-/// werfen bewusst keine Exceptions nach außen, sondern fangen SQLite-/Operations-Fehler ab und
-/// melden sie über den Rückgabewert.
-/// </summary>
+/// <summary>Transaktionaler SQLite-Writer für DTO-Geometrie, Quality-Issues und Reparaturaktionen.</summary>
 public static class WriteSqlite
 {
-    static WriteSqlite()
-    {
-        // Teilt der SQLite-Bridge mit, die Windows-eigene DLL (winsqlite3) statt einer
-        // gebündelten nativen SQLite-DLL zu verwenden.
-        SQLitePCL.Batteries_V2.Init();
-    }
+    static WriteSqlite() => SQLitePCL.Batteries_V2.Init();
 
-    /// <summary>DDL für eine frisch angelegte Datenbank; wird von <see cref="WriteToSqlite(string, out SqliteConnection)"/> einmalig ausgeführt.</summary>
     private const string Schema = """
-create table CityGmlFiles
-(
-    Id       integer not null
-        constraint CityGmlFiles_pk
-            primary key autoincrement,
-    Filename TEXT    not null,
-    IsValid INTEGER not null,
-   "Log" TEXT not null
-);
+        create table CityGmlFiles(Id integer primary key, Filename text not null, IsValid integer not null, Log text not null);
+        create table Buildings(Id integer primary key, BuildingIdGml text not null, FileId integer not null references CityGmlFiles,
+            Attributes text, IsValid integer not null, Log text not null);
+        create table BuildingParts(Id integer primary key, PartIdGml text, BuildingId integer not null references Buildings,
+            Attributes text, IsValid integer not null, Log text not null);
+        create table SurfaceTypes(Id integer primary key, Name text not null unique);
+        create table Surfaces(Id integer primary key, SurfaceIdGml text not null,
+            BuildingPartId integer not null references BuildingParts, SurfaceTypeId integer not null references SurfaceTypes,
+            Attributes text, IsValid integer not null, Log text not null);
+        create table Polygons(Id integer primary key, SurfaceId integer not null references Surfaces,
+            PolygonIdGml text not null, IsValid integer not null, Log text not null);
+        create table LinearRings(PolygonId integer not null references Polygons, RingIndex integer not null,
+            PosList text not null, IsValid integer not null, Log text not null,
+            primary key(PolygonId, RingIndex)) without rowid;
+        create table QualityIssues(Id integer primary key, OwnerType text not null, OwnerId integer not null,
+            OwnerSubIndex integer not null default -1, Code text not null, Severity text not null, Stage text not null,
+            TargetKind text not null, TargetGmlId text, SurfaceIndex integer not null, PolygonIndex integer not null,
+            RingIndex integer not null, ElementIndex integer not null, Parameters text);
+        create table RepairActions(Id integer primary key, OwnerType text not null, OwnerId integer not null,
+            OwnerSubIndex integer not null default -1, Code text not null, Outcome text not null, Stage text not null,
+            TargetKind text not null, TargetGmlId text, ResolvedIssueCodes text, Parameters text);
+        create index Buildings_FileId_ix on Buildings(FileId);
+        create index BuildingParts_BuildingId_ix on BuildingParts(BuildingId);
+        create index Surfaces_BuildingPartId_ix on Surfaces(BuildingPartId);
+        create index Polygons_SurfaceId_ix on Polygons(SurfaceId);
+        create index QualityIssues_Owner_ix on QualityIssues(OwnerType, OwnerId, OwnerSubIndex);
+        create index RepairActions_Owner_ix on RepairActions(OwnerType, OwnerId, OwnerSubIndex);
+        """;
 
-create table Buildings
-(
-    Id            integer not null
-        constraint Buildings_pk
-            primary key autoincrement,
-    BuildingIdGml TEXT    not null,
-    FileId        integer not null
-        constraint BuildingParts_CityGmlFiles_Id_fk
-            references CityGmlFiles,
-    Attributes     TEXT,
-    IsValid INTEGER not null,
-    "Log" TEXT not null
-);
+    private static object SerializeAttributes(Dictionary<string, string> attributes) => attributes.Count == 0
+        ? DBNull.Value : JsonSerializer.Serialize(attributes, AttributesJsonContext.Default.DictionaryStringString);
 
-create table BuildingParts
-(
-    Id            integer not null
-        constraint BuildingParts_pk
-            primary key autoincrement,
-    PartIdGml     TEXT,
-    BuildingId        integer not null
-        constraint BuildingParts_Buildings_Id_fk
-            references Buildings,
-    Attributes     TEXT,
-    IsValid INTEGER not null,
-    "Log" TEXT not null
-);
-
-create table SurfaceTypes
-(
-    Id   integer not null
-        constraint SurfaceTypes_pk
-            primary key,
-    Name TEXT    not null
-        constraint SurfaceTypes_pk_2
-            unique
-);
-
-create table Surfaces
-(
-    Id             integer not null
-        constraint Surfaces_pk
-            primary key autoincrement,
-    SurfaceIdGml   TEXT,
-    BuildingPartId integer not null
-        constraint Surfaces_BuildingParts_Id_fk
-            references BuildingParts,
-    SurfaceTypeId  integer not null
-        constraint Surfaces_SurfaceTypes_Id_fk
-            references SurfaceTypes,
-    Attributes     TEXT,
-    IsValid INTEGER not null,
-    "Log" TEXT not null
-);
-
-create table Polygons
-(
-    Id        integer not null
-        constraint Polygons_pk
-            primary key autoincrement,
-    SurfaceId integer not null
-        constraint Polygons_Surfaces_Id_fk
-            references Surfaces,
-    PolygonIdGml TEXT not null,
-    IsValid INTEGER not null,
-    "Log" TEXT not null
-);
-
-create table LinearRings
-(
-    PolygonId integer not null
-        constraint LinearRings_Polygons_Id_fk
-            references Polygons,
-    RingIndex integer not null,
-    PosList   TEXT    not null,
-    IsValid INTEGER not null,
-    "Log" TEXT not null,
-    constraint LinearRings_pk
-        primary key (PolygonId, RingIndex)
-)
-without rowid;
-""";
-    /// <summary>Befüllt die Lookup-Tabelle <c>SurfaceTypes</c> einmalig mit allen Werten des <see cref="SurfaceType"/>-Enums.</summary>
-    private static bool InitializeSurfaceTypes(SqliteConnection connection, SqliteTransaction transaction)
+    private static string SerializeParameters(QualityParameter[] parameters)
     {
-        try
-        {
-            using var cmd = connection.CreateCommand();
-            cmd.Transaction = transaction;
-            cmd.CommandText = "INSERT INTO SurfaceTypes (Id, Name) VALUES (@id, @name)";
-            var pId = cmd.Parameters.Add("@id", SqliteType.Integer);
-            var pName = cmd.Parameters.Add("@name", SqliteType.Text);
-
-            foreach (var surfaceType in Enum.GetValues<SurfaceType>())
-            {
-                pId.Value = (int)surfaceType;
-                pName.Value = surfaceType.ToString();
-                cmd.ExecuteNonQuery();
-            }
-
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
+        if (parameters.Length == 0) return string.Empty;
+        var values = new Dictionary<string, string>(parameters.Length, StringComparer.Ordinal);
+        foreach (var parameter in parameters) values[parameter.Name] = parameter.Value;
+        return JsonSerializer.Serialize(values, AttributesJsonContext.Default.DictionaryStringString);
     }
 
-    /// <summary>Serialisiert generische Attribute als JSON-Text für die <c>Attributes</c>-Spalte, oder <see cref="DBNull.Value"/> wenn keine vorhanden sind.</summary>
-    private static object SerializeAttributes(Dictionary<string, string> attributes)
-    {
-        return attributes.Count > 0
-            ? JsonSerializer.Serialize(attributes, AttributesJsonContext.Default.DictionaryStringString)
-            : DBNull.Value;
-    }
-
-    /// <summary>Formatiert ein Fehler-/Korrektur-Flag-Enum für die <c>Log</c>-Spalte: leerer String bei <c>None</c> (Wert 0), sonst die gesetzten Flag-Namen.</summary>
-    private static string SerializeErrorCorrection<T>(T enumValue) where T : struct, Enum
-    {
-        long value = Convert.ToInt64(enumValue);
-        return value != 0 ? enumValue.ToString() : "";
-    }
-
-    /// <summary>
-    /// Hält für die Dauer einer Transaktion vorbereitete (<c>Prepare()</c>) Insert-Commands für
-    /// jede Tabellenebene bereit, um wiederholte Command-Neuanlage/-Parsing pro Zeile zu vermeiden.
-    /// Eine Instanz gehört zu genau einer <see cref="SqliteTransaction"/> und wird pro verarbeiteter
-    /// GML-Datei neu erzeugt (siehe <c>Program.cs</c>).
-    /// </summary>
     public sealed class SqliteWriteContext : IDisposable
     {
-        private readonly SqliteCommand _cityGmlFileCommand;
-        private readonly SqliteParameter _cityGmlFileFilenameParameter;
-        private readonly SqliteParameter _cityGmlFileIsValidParameter;
-        private readonly SqliteParameter _cityGmlFileLogParameter;
-        private readonly SqliteCommand _buildingCommand;
-        private readonly SqliteParameter _buildingGmlIdParameter;
-        private readonly SqliteParameter _buildingFileIdParameter;
-        private readonly SqliteParameter _buildingAttributesParameter;
-        private readonly SqliteParameter _buildingIsValidParameter;
-        private readonly SqliteParameter _buildingLogParameter;
-        private readonly SqliteCommand _buildingUpdateValidityCommand;
-        private readonly SqliteParameter _buildingUpdateIdParameter;
-        private readonly SqliteParameter _buildingUpdateIsValidParameter;
-        private readonly SqliteParameter _buildingUpdateLogParameter;
-        private readonly SqliteCommand _buildingPartCommand;
-        private readonly SqliteParameter _buildingPartGmlIdParameter;
-        private readonly SqliteParameter _buildingPartBuildingIdParameter;
-        private readonly SqliteParameter _buildingPartAttributesParameter;
-        private readonly SqliteParameter _buildingPartIsValidParameter;
-        private readonly SqliteParameter _buildingPartLogParameter;
-        private readonly SqliteCommand _surfaceCommand;
-        private readonly SqliteParameter _surfaceGmlIdParameter;
-        private readonly SqliteParameter _surfaceBuildingPartIdParameter;
-        private readonly SqliteParameter _surfaceTypeIdParameter;
-        private readonly SqliteParameter _surfaceAttributesParameter;
-        private readonly SqliteParameter _surfaceIsValidParameter;
-        private readonly SqliteParameter _surfaceLogParameter;
-        private readonly SqliteCommand _polygonCommand;
-        private readonly SqliteParameter _polygonSurfaceIdParameter;
-        private readonly SqliteParameter _polygonGmlIdParameter;
-        private readonly SqliteParameter _polygonIsValidParameter;
-        private readonly SqliteParameter _polygonLogParameter;
-        private readonly SqliteCommand _linearRingCommand;
-        private readonly SqliteParameter _linearRingPolygonIdParameter;
-        private readonly SqliteParameter _linearRingIndexParameter;
-        private readonly SqliteParameter _linearRingPosListParameter;
-        private readonly SqliteParameter _linearRingIsValidParameter;
-        private readonly SqliteParameter _linearRingLogParameter;
+        private readonly SqliteCommand _file;
+        private readonly SqliteCommand _building;
+        private readonly SqliteCommand _buildingUpdate;
+        private readonly SqliteCommand _part;
+        private readonly SqliteCommand _surface;
+        private readonly SqliteCommand _polygon;
+        private readonly SqliteCommand _ring;
+        private readonly SqliteCommand _issue;
+        private readonly SqliteCommand _repair;
 
         public SqliteWriteContext(SqliteConnection connection, SqliteTransaction transaction)
         {
-            _cityGmlFileCommand = connection.CreateCommand();
-            _cityGmlFileCommand.Transaction = transaction;
-            _cityGmlFileCommand.CommandText = "INSERT INTO CityGmlFiles (Filename, IsValid, Log) VALUES (@fn, @v, @log) RETURNING Id";
-            _cityGmlFileFilenameParameter = _cityGmlFileCommand.Parameters.Add("@fn", SqliteType.Text);
-            _cityGmlFileIsValidParameter = _cityGmlFileCommand.Parameters.Add("@v", SqliteType.Integer);
-            _cityGmlFileLogParameter = _cityGmlFileCommand.Parameters.Add("@log", SqliteType.Text);
-            _cityGmlFileCommand.Prepare();
-
-            _buildingCommand = connection.CreateCommand();
-            _buildingCommand.Transaction = transaction;
-            _buildingCommand.CommandText = "INSERT INTO Buildings (BuildingIdGml, FileId, Attributes, IsValid, Log) VALUES (@gml, @fid, @attr, @v, @log) RETURNING Id";
-            _buildingGmlIdParameter = _buildingCommand.Parameters.Add("@gml", SqliteType.Text);
-            _buildingFileIdParameter = _buildingCommand.Parameters.Add("@fid", SqliteType.Integer);
-            _buildingAttributesParameter = _buildingCommand.Parameters.Add("@attr", SqliteType.Text);
-            _buildingIsValidParameter = _buildingCommand.Parameters.Add("@v", SqliteType.Integer);
-            _buildingLogParameter = _buildingCommand.Parameters.Add("@log", SqliteType.Text);
-            _buildingCommand.Prepare();
-
-            // Ermöglicht es, den bereits geschriebenen Building-Datensatz nachträglich als
-            // ungültig zu markieren, sobald das Heilungsergebnis seiner BuildingParts bekannt ist
-            // (die Building-Zeile muss vor ihren BuildingParts existieren, das Ergebnis der
-            // Heilung aber erst danach).
-            _buildingUpdateValidityCommand = connection.CreateCommand();
-            _buildingUpdateValidityCommand.Transaction = transaction;
-            _buildingUpdateValidityCommand.CommandText = "UPDATE Buildings SET IsValid = @v, Log = @log WHERE Id = @id";
-            _buildingUpdateIsValidParameter = _buildingUpdateValidityCommand.Parameters.Add("@v", SqliteType.Integer);
-            _buildingUpdateLogParameter = _buildingUpdateValidityCommand.Parameters.Add("@log", SqliteType.Text);
-            _buildingUpdateIdParameter = _buildingUpdateValidityCommand.Parameters.Add("@id", SqliteType.Integer);
-            _buildingUpdateValidityCommand.Prepare();
-
-            _buildingPartCommand = connection.CreateCommand();
-            _buildingPartCommand.Transaction = transaction;
-            _buildingPartCommand.CommandText = "INSERT INTO BuildingParts (PartIdGml, BuildingId, Attributes, IsValid, Log) VALUES (@pgml, @bid, @attr, @v, @log) RETURNING Id";
-            _buildingPartGmlIdParameter = _buildingPartCommand.Parameters.Add("@pgml", SqliteType.Text);
-            _buildingPartBuildingIdParameter = _buildingPartCommand.Parameters.Add("@bid", SqliteType.Integer);
-            _buildingPartAttributesParameter = _buildingPartCommand.Parameters.Add("@attr", SqliteType.Text);
-            _buildingPartIsValidParameter = _buildingPartCommand.Parameters.Add("@v", SqliteType.Integer);
-            _buildingPartLogParameter = _buildingPartCommand.Parameters.Add("@log", SqliteType.Text);
-            _buildingPartCommand.Prepare();
-
-            _surfaceCommand = connection.CreateCommand();
-            _surfaceCommand.Transaction = transaction;
-            _surfaceCommand.CommandText = "INSERT INTO Surfaces (SurfaceIdGml, BuildingPartId, SurfaceTypeId, Attributes, IsValid, Log) VALUES (@gml, @pid, @tid, @attr, @v, @log) RETURNING Id";
-            _surfaceGmlIdParameter = _surfaceCommand.Parameters.Add("@gml", SqliteType.Text);
-            _surfaceBuildingPartIdParameter = _surfaceCommand.Parameters.Add("@pid", SqliteType.Integer);
-            _surfaceTypeIdParameter = _surfaceCommand.Parameters.Add("@tid", SqliteType.Integer);
-            _surfaceAttributesParameter = _surfaceCommand.Parameters.Add("@attr", SqliteType.Text);
-            _surfaceIsValidParameter = _surfaceCommand.Parameters.Add("@v", SqliteType.Integer);
-            _surfaceLogParameter = _surfaceCommand.Parameters.Add("@log", SqliteType.Text);
-            _surfaceCommand.Prepare();
-
-            _polygonCommand = connection.CreateCommand();
-            _polygonCommand.Transaction = transaction;
-            _polygonCommand.CommandText = "INSERT INTO Polygons (SurfaceId, PolygonIdGml, IsValid, Log) VALUES (@sid, @gml, @v, @log) RETURNING Id";
-            _polygonSurfaceIdParameter = _polygonCommand.Parameters.Add("@sid", SqliteType.Integer);
-            _polygonGmlIdParameter = _polygonCommand.Parameters.Add("@gml", SqliteType.Text);
-            _polygonIsValidParameter = _polygonCommand.Parameters.Add("@v", SqliteType.Integer);
-            _polygonLogParameter = _polygonCommand.Parameters.Add("@log", SqliteType.Text);
-            _polygonCommand.Prepare();
-
-            _linearRingCommand = connection.CreateCommand();
-            _linearRingCommand.Transaction = transaction;
-            _linearRingCommand.CommandText = "INSERT INTO LinearRings (PolygonId, RingIndex, PosList, IsValid, Log) VALUES (@pid, @ri, @pos, @v, @log)";
-            _linearRingPolygonIdParameter = _linearRingCommand.Parameters.Add("@pid", SqliteType.Integer);
-            _linearRingIndexParameter = _linearRingCommand.Parameters.Add("@ri", SqliteType.Integer);
-            _linearRingPosListParameter = _linearRingCommand.Parameters.Add("@pos", SqliteType.Text);
-            _linearRingIsValidParameter = _linearRingCommand.Parameters.Add("@v", SqliteType.Integer);
-            _linearRingLogParameter = _linearRingCommand.Parameters.Add("@log", SqliteType.Text);
-            _linearRingCommand.Prepare();
+            _file = Prepare(connection, transaction,
+                "insert into CityGmlFiles(Filename,IsValid,Log) values(@name,@valid,@log) returning Id",
+                ("@name", SqliteType.Text), ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _building = Prepare(connection, transaction,
+                "insert into Buildings(BuildingIdGml,FileId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log) returning Id",
+                ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
+                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _buildingUpdate = Prepare(connection, transaction,
+                "update Buildings set IsValid=@valid,Log=@log where Id=@id",
+                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text), ("@id", SqliteType.Integer));
+            _part = Prepare(connection, transaction,
+                "insert into BuildingParts(PartIdGml,BuildingId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log) returning Id",
+                ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
+                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _surface = Prepare(connection, transaction,
+                "insert into Surfaces(SurfaceIdGml,BuildingPartId,SurfaceTypeId,Attributes,IsValid,Log) values(@gml,@parent,@type,@attributes,@valid,@log) returning Id",
+                ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@type", SqliteType.Integer),
+                ("@attributes", SqliteType.Text), ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _polygon = Prepare(connection, transaction,
+                "insert into Polygons(SurfaceId,PolygonIdGml,IsValid,Log) values(@parent,@gml,@valid,@log) returning Id",
+                ("@parent", SqliteType.Integer), ("@gml", SqliteType.Text),
+                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _ring = Prepare(connection, transaction,
+                "insert into LinearRings(PolygonId,RingIndex,PosList,IsValid,Log) values(@parent,@index,@pos,@valid,@log)",
+                ("@parent", SqliteType.Integer), ("@index", SqliteType.Integer), ("@pos", SqliteType.Text),
+                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
+            _issue = Prepare(connection, transaction,
+                "insert into QualityIssues(OwnerType,OwnerId,OwnerSubIndex,Code,Severity,Stage,TargetKind,TargetGmlId," +
+                "SurfaceIndex,PolygonIndex,RingIndex,ElementIndex,Parameters) " +
+                "values(@owner,@id,@sub,@code,@severity,@stage,@kind,@gml,@surface,@polygon,@ring,@element,@parameters)",
+                ("@owner", SqliteType.Text), ("@id", SqliteType.Integer), ("@sub", SqliteType.Integer),
+                ("@code", SqliteType.Text), ("@severity", SqliteType.Text), ("@stage", SqliteType.Text),
+                ("@kind", SqliteType.Text), ("@gml", SqliteType.Text), ("@surface", SqliteType.Integer),
+                ("@polygon", SqliteType.Integer), ("@ring", SqliteType.Integer), ("@element", SqliteType.Integer),
+                ("@parameters", SqliteType.Text));
+            _repair = Prepare(connection, transaction,
+                "insert into RepairActions(OwnerType,OwnerId,OwnerSubIndex,Code,Outcome,Stage,TargetKind,TargetGmlId," +
+                "ResolvedIssueCodes,Parameters) values(@owner,@id,@sub,@code,@outcome,@stage,@kind,@gml,@resolved,@parameters)",
+                ("@owner", SqliteType.Text), ("@id", SqliteType.Integer), ("@sub", SqliteType.Integer),
+                ("@code", SqliteType.Text), ("@outcome", SqliteType.Text), ("@stage", SqliteType.Text),
+                ("@kind", SqliteType.Text), ("@gml", SqliteType.Text), ("@resolved", SqliteType.Text),
+                ("@parameters", SqliteType.Text));
         }
 
-        /// <summary>Fügt einen <c>CityGmlFiles</c>-Datensatz ein und liefert dessen generierte Id.</summary>
-        public int InsertCityGmlFile(CityGmlFile cityGmlFile)
+        private static SqliteCommand Prepare(SqliteConnection connection, SqliteTransaction transaction,
+            string sql, params (string Name, SqliteType Type)[] parameters)
         {
-            _cityGmlFileFilenameParameter.Value = cityGmlFile.Filename;
-            _cityGmlFileIsValidParameter.Value = cityGmlFile.IsValid ? 1 : 0;
-            _cityGmlFileLogParameter.Value = cityGmlFile.Log;
-            return checked((int)(long)_cityGmlFileCommand.ExecuteScalar()!);
+            var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = sql;
+            foreach (var parameter in parameters) command.Parameters.Add(parameter.Name, parameter.Type);
+            command.Prepare();
+            return command;
         }
 
-        /// <summary>Fügt einen <c>Buildings</c>-Datensatz ein und liefert dessen generierte Id.</summary>
-        public int InsertBuilding(int cityGmlFileSqlId, Building building)
+        private static int ExecuteId(SqliteCommand command) => checked((int)(long)command.ExecuteScalar()!);
+        private static void Set(SqliteCommand command, string name, object? value)
+            => command.Parameters[name].Value = value ?? DBNull.Value;
+
+        public int InsertFile(CityGmlFile value)
         {
-            _buildingGmlIdParameter.Value = building.GmlId;
-            _buildingFileIdParameter.Value = cityGmlFileSqlId;
-            _buildingAttributesParameter.Value = SerializeAttributes(building.Attributes);
-            _buildingIsValidParameter.Value = building.IsValid ? 1 : 0;
-            _buildingLogParameter.Value = building.Log;
-            return checked((int)(long)_buildingCommand.ExecuteScalar()!);
+            Set(_file, "@name", value.Filename); Set(_file, "@valid", value.IsValid ? 1 : 0); Set(_file, "@log", value.Log);
+            int id = ExecuteId(_file); InsertQuality("CityGmlFile", id, -1, value.Quality); return id;
         }
 
-        /// <summary>
-        /// Markiert einen bereits geschriebenen Building-Datensatz nachträglich als ungültig,
-        /// z. B. wenn eine oder mehrere seiner BuildingParts nicht geheilt werden konnten.
-        /// </summary>
-        public void UpdateBuildingValidity(int buildingSqlId, bool isValid, string log)
+        public int InsertBuilding(int parent, Building value)
         {
-            _buildingUpdateIsValidParameter.Value = isValid ? 1 : 0;
-            _buildingUpdateLogParameter.Value = log;
-            _buildingUpdateIdParameter.Value = buildingSqlId;
-            _buildingUpdateValidityCommand.ExecuteNonQuery();
+            Set(_building, "@gml", value.GmlId); Set(_building, "@parent", parent);
+            Set(_building, "@attributes", SerializeAttributes(value.Attributes)); Set(_building, "@valid", value.IsValid ? 1 : 0);
+            Set(_building, "@log", value.Log); int id = ExecuteId(_building); InsertQuality("Building", id, -1, value.Quality); return id;
         }
 
-        /// <summary>
-        /// Fügt einen <c>BuildingParts</c>-Datensatz ein. <c>IsValid</c>/<c>Log</c> werden dabei
-        /// automatisch aus <see cref="BuildingPart.BuildingPartErrors"/> abgeleitet — anders als bei
-        /// <see cref="Building"/> gibt es hier kein separates <c>IsValid</c>-Feld auf dem Domänenobjekt.
-        /// </summary>
-        public int InsertBuildingPart(int buildingSqlId, BuildingPart buildingPart)
+        public int InsertPart(int parent, BuildingPart value)
         {
-            _buildingPartGmlIdParameter.Value = (object?)buildingPart.PartGmlId ?? DBNull.Value;
-            _buildingPartBuildingIdParameter.Value = buildingSqlId;
-            _buildingPartAttributesParameter.Value = SerializeAttributes(buildingPart.Attributes);
-            _buildingPartIsValidParameter.Value = buildingPart.BuildingPartErrors == BuildingPartError.None ? 1 : 0;
-            _buildingPartLogParameter.Value = SerializeErrorCorrection(buildingPart.BuildingPartErrors);
-            return checked((int)(long)_buildingPartCommand.ExecuteScalar()!);
+            Set(_part, "@gml", value.PartGmlId); Set(_part, "@parent", parent);
+            Set(_part, "@attributes", SerializeAttributes(value.Attributes)); Set(_part, "@valid", value.IsValid ? 1 : 0);
+            Set(_part, "@log", value.Quality.ToLogString()); int id = ExecuteId(_part); InsertQuality("BuildingPart", id, -1, value.Quality); return id;
         }
 
-        /// <summary>Fügt einen <c>Surfaces</c>-Datensatz ein und liefert dessen generierte Id.</summary>
-        public int InsertSurface(int buildingPartSqlId, Surface surface)
+        public int InsertSurface(int parent, Surface value)
         {
-            _surfaceGmlIdParameter.Value = surface.GmlId;
-            _surfaceBuildingPartIdParameter.Value = buildingPartSqlId;
-            _surfaceTypeIdParameter.Value = (int)surface.SurfaceType;
-            _surfaceAttributesParameter.Value = SerializeAttributes(surface.Attributes);
-            _surfaceIsValidParameter.Value = surface.SurfaceErrors == SurfaceError.None ? 1 : 0;
-            _surfaceLogParameter.Value = SerializeErrorCorrection(surface.SurfaceErrors);
-            return checked((int)(long)_surfaceCommand.ExecuteScalar()!);
+            Set(_surface, "@gml", value.GmlId); Set(_surface, "@parent", parent); Set(_surface, "@type", (int)value.SurfaceType);
+            Set(_surface, "@attributes", SerializeAttributes(value.Attributes)); Set(_surface, "@valid", value.Quality.IsValid ? 1 : 0);
+            Set(_surface, "@log", value.Quality.ToLogString()); int id = ExecuteId(_surface); InsertQuality("Surface", id, -1, value.Quality); return id;
         }
 
-        /// <summary>Fügt einen <c>Polygons</c>-Datensatz ein und liefert dessen generierte Id.</summary>
-        public int InsertPolygon(int surfaceSqlId, Polygon polygon)
+        public int InsertPolygon(int parent, Polygon value)
         {
-            _polygonSurfaceIdParameter.Value = surfaceSqlId;
-            _polygonGmlIdParameter.Value = polygon.GmlId;
-            _polygonIsValidParameter.Value = polygon.PolygonErrors == PolygonError.None ? 1 : 0;
-            _polygonLogParameter.Value = SerializeErrorCorrection(polygon.PolygonErrors);
-            return checked((int)(long)_polygonCommand.ExecuteScalar()!);
+            Set(_polygon, "@parent", parent); Set(_polygon, "@gml", value.GmlId); Set(_polygon, "@valid", value.Quality.IsValid ? 1 : 0);
+            Set(_polygon, "@log", value.Quality.ToLogString()); int id = ExecuteId(_polygon); InsertQuality("Polygon", id, -1, value.Quality); return id;
         }
 
-        /// <summary>Fügt einen <c>LinearRings</c>-Datensatz ein (zusammengesetzter Primärschlüssel Polygon+RingIndex, daher kein Rückgabewert).</summary>
-        public void InsertLinearRing(int polygonSqlId, int ringIndex, LinearRing linearRing)
+        public void InsertRing(int parent, int index, LinearRing value, string posList)
         {
-            _linearRingPolygonIdParameter.Value = polygonSqlId;
-            _linearRingIndexParameter.Value = ringIndex;
-            _linearRingPosListParameter.Value = linearRing.PosList ?? string.Empty;
-            _linearRingIsValidParameter.Value = linearRing.LinearRingErrors == LinearRingError.None ? 1 : 0;
-            _linearRingLogParameter.Value = SerializeErrorCorrection(linearRing.LinearRingErrors);
-            _linearRingCommand.ExecuteNonQuery();
+            Set(_ring, "@parent", parent); Set(_ring, "@index", index); Set(_ring, "@pos", posList);
+            Set(_ring, "@valid", value.Quality.IsValid ? 1 : 0); Set(_ring, "@log", value.Quality.ToLogString());
+            _ring.ExecuteNonQuery(); InsertQuality("LinearRing", parent, index, value.Quality);
+        }
+
+        public void UpdateBuildingValidity(int id, bool valid, string log)
+        {
+            Set(_buildingUpdate, "@valid", valid ? 1 : 0); Set(_buildingUpdate, "@log", log); Set(_buildingUpdate, "@id", id);
+            if (_buildingUpdate.ExecuteNonQuery() != 1) throw new InvalidOperationException($"Building {id} not found.");
+        }
+
+        private void InsertQuality(string owner, int id, int subIndex, QualityResult quality)
+        {
+            foreach (var issue in quality.Issues)
+            {
+                Set(_issue, "@owner", owner); Set(_issue, "@id", id); Set(_issue, "@sub", subIndex); Set(_issue, "@code", issue.Code);
+                Set(_issue, "@severity", issue.Severity.ToString()); Set(_issue, "@stage", issue.Stage.ToString());
+                Set(_issue, "@kind", issue.Target.Kind.ToString()); Set(_issue, "@gml", issue.Target.GmlId);
+                Set(_issue, "@surface", issue.Target.SurfaceIndex); Set(_issue, "@polygon", issue.Target.PolygonIndex);
+                Set(_issue, "@ring", issue.Target.RingIndex); Set(_issue, "@element", issue.Target.ElementIndex);
+                Set(_issue, "@parameters", SerializeParameters(issue.Parameters)); _issue.ExecuteNonQuery();
+            }
+            foreach (var repair in quality.Repairs)
+            {
+                Set(_repair, "@owner", owner); Set(_repair, "@id", id); Set(_repair, "@sub", subIndex); Set(_repair, "@code", repair.Code);
+                Set(_repair, "@outcome", repair.Outcome.ToString()); Set(_repair, "@stage", repair.Stage.ToString());
+                Set(_repair, "@kind", repair.Target.Kind.ToString()); Set(_repair, "@gml", repair.Target.GmlId);
+                Set(_repair, "@resolved", string.Join(',', repair.ResolvedIssueCodes));
+                Set(_repair, "@parameters", SerializeParameters(repair.Parameters)); _repair.ExecuteNonQuery();
+            }
         }
 
         public void Dispose()
         {
-            _linearRingCommand.Dispose();
-            _polygonCommand.Dispose();
-            _surfaceCommand.Dispose();
-            _buildingPartCommand.Dispose();
-            _buildingUpdateValidityCommand.Dispose();
-            _buildingCommand.Dispose();
-            _cityGmlFileCommand.Dispose();
+            _repair.Dispose(); _issue.Dispose(); _ring.Dispose(); _polygon.Dispose(); _surface.Dispose();
+            _part.Dispose(); _buildingUpdate.Dispose(); _building.Dispose(); _file.Dispose();
         }
     }
 
-    /// <summary>
-    /// Komfort-Overload: legt die Datenbank neu an und schreibt mehrere <see cref="CityGmlFile"/>s
-    /// in einer einzigen Transaktion. Wird von der aktuellen Pipeline nicht genutzt (dort läuft je
-    /// Datei eine eigene Transaktion, siehe <c>Program.cs</c>) — vorhanden für Aufrufer, die den
-    /// gesamten Batch atomar committen/rollbacken wollen.
-    /// </summary>
-    /// <param name="messages">Warn-/Fehlermeldungen zu übersprungenen Einträgen, auch bei Rückgabe <c>true</c>.</param>
-    public static bool WriteToSqlite(string sqliteFilePath, ReadOnlySpan<CityGmlFile> cityGmlFiles, out string[] messages)
-    {
-        var messageList = new List<string>();
-        if (!WriteToSqlite(sqliteFilePath, out var connection))
-        {
-            messageList.Add("Error: Failed to create SQLite database.");
-            messages = messageList.ToArray();
-            return false;
-        }
-
-        using var sqliteConnection = connection;
-        using var transaction = sqliteConnection.BeginTransaction();
-        using var writeContext = new SqliteWriteContext(sqliteConnection, transaction);
-
-        try
-        {
-            foreach (var cityGmlFile in cityGmlFiles)
-            {
-                if (!WriteToSqlite(writeContext, cityGmlFile, out var cityGmlFileSqlId))
-                {
-                    messageList.Add($"Warning: Failed to write CityGmlFile '{cityGmlFile.Filename}' to database.");
-                    continue;
-                }
-
-                Console.WriteLine($"  CityGmlFile ID: {cityGmlFileSqlId}");
-
-                foreach (var building in cityGmlFile.Buildings)
-                {
-                    if (!WriteToSqlite(writeContext, cityGmlFileSqlId, building, out var buildingSqlId))
-                    {
-                        messageList.Add($"Warning: Failed to write Building '{building.GmlId}' to database.");
-                        continue;
-                    }
-
-                    foreach (var buildingPart in building.BuildingParts)
-                    {
-                        if (!WriteToSqlite(writeContext, buildingSqlId, buildingPart))
-                        {
-                            messageList.Add($"Error: Failed to write invalid BuildingPart '{(buildingPart.BuildingGmlId is null ? building.GmlId : buildingPart.BuildingGmlId)}' to database.");
-                        }
-                    }
-                }
-            }
-
-            transaction.Commit();
-            messages = messageList.ToArray();
-            return true;
-        }
-        catch (SqliteException)
-        {
-            transaction.Rollback();
-            messageList.Add("Error: SQLite exception occurred during writing to database.");
-            messages = messageList.ToArray();
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            messageList.Add("Error: Invalid operation occurred during writing to database.");
-            messages = messageList.ToArray();
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Legt eine neue SQLite-Datenbank unter <paramref name="sqliteFilePath"/> an (eine evtl.
-    /// vorhandene Datei wird vorher gelöscht — jeder Lauf erzeugt also eine frische Datenbank),
-    /// führt das Schema aus und befüllt die <c>SurfaceTypes</c>-Lookup-Tabelle.
-    /// </summary>
-    public static bool WriteToSqlite(string sqliteFilePath, out SqliteConnection connection)
+    public static bool WriteToSqlite(string path, out SqliteConnection connection)
     {
         connection = null!;
-
         try
         {
-            if (System.IO.File.Exists(sqliteFilePath))
-                System.IO.File.Delete(sqliteFilePath);
-
-            connection = new SqliteConnection($"Data Source={sqliteFilePath}");
-            connection.Open();
-
+            if (File.Exists(path)) File.Delete(path);
+            var builder = new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Pooling = false,
+            };
+            connection = new SqliteConnection(builder.ToString()); connection.Open();
+            using (var pragma = connection.CreateCommand())
+            {
+                pragma.CommandText = "PRAGMA foreign_keys=ON";
+                pragma.ExecuteNonQuery();
+            }
             using var transaction = connection.BeginTransaction();
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.Transaction = transaction;
-                cmd.CommandText = Schema;
-                cmd.ExecuteNonQuery();
-            }
-
-            if (!InitializeSurfaceTypes(connection, transaction))
-            {
-                connection.Dispose();
-                connection = null!;
-                return false;
-            }
-
-            transaction.Commit();
-            return true;
+            using var command = connection.CreateCommand(); command.Transaction = transaction;
+            command.CommandText = Schema; command.ExecuteNonQuery();
+            command.CommandText = "insert into SurfaceTypes(Id,Name) values(@id,@name)";
+            var id = command.Parameters.Add("@id", SqliteType.Integer); var name = command.Parameters.Add("@name", SqliteType.Text);
+            foreach (var type in Enum.GetValues<SurfaceType>()) { id.Value = (int)type; name.Value = type.ToString(); command.ExecuteNonQuery(); }
+            transaction.Commit(); return true;
         }
-        catch (SqliteException)
+        catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            connection?.Dispose();
-            connection = null!;
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            connection?.Dispose();
-            connection = null!;
-            return false;
+            connection?.Dispose(); connection = null!; return false;
         }
     }
 
-    /// <summary>Schreibt einen <see cref="CityGmlFile"/>-Datensatz über einen bestehenden <see cref="SqliteWriteContext"/>.</summary>
-    public static bool WriteToSqlite(SqliteWriteContext writeContext, CityGmlFile cityGmlFile, out int cityGmlFileSqlId)
+    public static bool WriteToSqlite(SqliteWriteContext context, CityGmlFile file, out int id) { id = context.InsertFile(file); return true; }
+    public static bool WriteToSqlite(SqliteWriteContext context, int fileId, Building building, out int id) { id = context.InsertBuilding(fileId, building); return true; }
+    public static bool TryUpdateBuildingValidity(SqliteWriteContext context, int id, bool valid, string log) { context.UpdateBuildingValidity(id, valid, log); return true; }
+
+    public static bool WriteToSqlite(SqliteWriteContext context, int buildingId, BuildingPart part)
     {
-        cityGmlFileSqlId = -1;
-
-        try
+        if (!part.HasValidLayout()) throw new InvalidOperationException("BuildingPart has inconsistent geometry offsets.");
+        int partId = context.InsertPart(buildingId, part);
+        int globalPolygon = 0;
+        foreach (var surface in part.Surfaces)
         {
-            cityGmlFileSqlId = writeContext.InsertCityGmlFile(cityGmlFile);
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>Schreibt einen <see cref="Building"/>-Datensatz. Dessen <c>BuildingParts</c> werden separat über die entsprechende Overload geschrieben.</summary>
-    public static bool WriteToSqlite(SqliteWriteContext writeContext, int cityGmlFileSqlId, Building building, out int buildingSqlId)
-    {
-        buildingSqlId = -1;
-
-        try
-        {
-            buildingSqlId = writeContext.InsertBuilding(cityGmlFileSqlId, building);
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Markiert einen bereits geschriebenen Building-Datensatz nachträglich als ungültig
-    /// (z. B. weil das Heilen einer oder mehrerer seiner BuildingParts fehlgeschlagen ist).
-    /// </summary>
-    public static bool TryUpdateBuildingValidity(SqliteWriteContext writeContext, int buildingSqlId, bool isValid, string log)
-    {
-        try
-        {
-            writeContext.UpdateBuildingValidity(buildingSqlId, isValid, log);
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Schreibt einen <see cref="BuildingPart"/> samt seiner kompletten Surface/Polygon/LinearRing-
-    /// Hierarchie. Bricht beim ersten Fehler auf einer tieferen Ebene ab (<c>return false</c>) —
-    /// der Aufrufer (siehe <c>Program.cs</c>) schreibt hier ausschließlich bereits erfolgreich
-    /// geheilte BuildingParts, sodass ein Fehlschlag an dieser Stelle einen reinen DB-/IO-Fehler
-    /// bedeutet, keinen inhaltlichen Heilungsfehler.
-    /// </summary>
-    public static bool WriteToSqlite(SqliteWriteContext writeContext, int buildingSqlId, BuildingPart buildingPart)
-    {
-        try
-        {
-            var buildingPartSqlId = writeContext.InsertBuildingPart(buildingSqlId, buildingPart);
-            foreach (var surface in buildingPart.Surfaces)
-            {
-                if (!WriteSurfaceToSqlite(surface, buildingPartSqlId, writeContext))
-                    return false;
-            }
-
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>Schreibt eine <see cref="Surface"/> samt ihrer Polygone.</summary>
-    private static bool WriteSurfaceToSqlite(Surface surface, int buildingPartSqlId, SqliteWriteContext writeContext)
-    {
-        try
-        {
-            var surfaceSqlId = writeContext.InsertSurface(buildingPartSqlId, surface);
+            int surfaceId = context.InsertSurface(partId, surface);
             foreach (var polygon in surface.Polygons)
             {
-                if (!WritePolygonToSqlite(polygon, surfaceSqlId, writeContext))
-                    return false;
+                int polygonId = context.InsertPolygon(surfaceId, polygon);
+                int globalRingStart = part.PolygonRingIndices[globalPolygon];
+                for (int localRing = 0; localRing < polygon.LinearRings.Length; localRing++)
+                {
+                    int globalRing = globalRingStart + localRing;
+                    int pointStart = part.RingPointIndices[globalRing];
+                    int pointEnd = part.RingPointIndices[globalRing + 1];
+                    context.InsertRing(polygonId, localRing, polygon.LinearRings[localRing],
+                        FormatPosList(part.Points.AsSpan(pointStart, pointEnd - pointStart)));
+                }
+                globalPolygon++;
             }
-
-            return true;
         }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
+        return true;
     }
 
-    /// <summary>Schreibt ein <see cref="Polygon"/> samt seiner Ringe (Index 0 = Außenring, weitere Indizes = Löcher).</summary>
-    private static bool WritePolygonToSqlite(Polygon polygon, int surfaceSqlId, SqliteWriteContext writeContext)
+    private static string FormatPosList(ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> points)
     {
-        try
+        if (points.IsEmpty) return string.Empty;
+        var builder = new StringBuilder((points.Length + 1) * 48);
+        Append(points, builder);
+        Append(points[..1], builder);
+        return builder.ToString();
+
+        static void Append(ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> values, StringBuilder target)
         {
-            var polygonSqlId = writeContext.InsertPolygon(surfaceSqlId, polygon);
-            for (int ringIndex = 0; ringIndex < polygon.LinearRings.Length; ringIndex++)
+            foreach (var point in values)
             {
-                if (!WriteLinearRingToSqlite(polygon.LinearRings[ringIndex], polygonSqlId, ringIndex, writeContext))
-                    return false;
+                if (target.Length > 0) target.Append(' ');
+                target.Append(point[0].ToString("R", CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(point[1].ToString("R", CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(point[2].ToString("R", CultureInfo.InvariantCulture));
             }
-
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
         }
     }
-
-    /// <summary>Schreibt einen einzelnen <see cref="LinearRing"/> eines Polygons.</summary>
-    private static bool WriteLinearRingToSqlite(LinearRing linearRing, int polygonSqlId, int ringIndex, SqliteWriteContext writeContext)
-    {
-        try
-        {
-            writeContext.InsertLinearRing(polygonSqlId, ringIndex, linearRing);
-            return true;
-        }
-        catch (SqliteException)
-        {
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
 }
