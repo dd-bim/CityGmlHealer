@@ -73,6 +73,7 @@ public static class BitSetS
         if (destination.Length < maxChunks)
             throw new ArgumentException("Destination span is too short.", nameof(destination));
 
+        destination.Clear();
         for (int i = 0; i < maxChunks; i++)
         {
             ulong leftChunk = i < left.Length ? left[i] : 0UL;

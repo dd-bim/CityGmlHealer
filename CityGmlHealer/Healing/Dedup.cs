@@ -31,7 +31,7 @@ public static class Dedup
         var surfaces = buildingPart.Surfaces;
         perSurfaceRings = new SurfaceRingData?[surfaces.Length];
 
-        mesh.Anchor = buildingPart.Min + ((buildingPart.Max - buildingPart.Min) * 0.5);
+        mesh.Anchor = buildingPart.Anchor;
 
         double cell = Math.Max(precision.PointThreshold, 1e-9);
         double thresholdSq = precision.PointThresholdSquared;
@@ -40,6 +40,7 @@ public static class Dedup
         // Rohringe je Flaeche einsammeln + global deduplizieren, Ergebnis direkt als globale
         // Punktindizes je Ring ablegen (RingIndices[surface][ring] = int[]).
         var ringIndicesPerSurface = new List<int[]>?[surfaces.Length];
+        var sourceIndicesPerSurface = new BitSet?[surfaces.Length];
 
         for (int si = 0; si < surfaces.Length; si++)
         {
@@ -47,6 +48,7 @@ public static class Dedup
             if (!surface.Quality.IsValid)
                 continue;
             var rings = new List<int[]>();
+            var sourceIndices = new BitSet();
             int polygonStart = buildingPart.SurfacePolygonIndices[si];
             for (int localPolygon = 0; localPolygon < surface.Polygons.Length; localPolygon++)
             {
@@ -64,14 +66,20 @@ public static class Dedup
                         continue;
                     var indices = new int[pointEnd - pointStart];
                     for (int i = pointStart; i < pointEnd; i++)
+                    {
+                        sourceIndices.Set(i);
                         indices[i - pointStart] = DeduplicateOnePoint(mesh, buckets,
-                            buildingPart.Points[i] - mesh.Anchor, cell, thresholdSq);
+                            buildingPart.Points[i], cell, thresholdSq);
+                    }
                     rings.Add(indices);
                 }
             }
 
             if (rings.Count > 0)
+            {
                 ringIndicesPerSurface[si] = rings;
+                sourceIndicesPerSurface[si] = sourceIndices;
+            }
         }
 
         var pointSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(mesh.Points);
@@ -86,7 +94,8 @@ public static class Dedup
                 foreach (int idx in ring)
                     candidates.Add(idx);
 
-            if (!TryFitPlane(surfaces[si].SurfaceType, in precision, pointSpan, candidates, out var plane))
+            if (!TryFitPlane(surfaces[si].SurfaceType, in precision, pointSpan, candidates,
+                sourceIndicesPerSurface[si]!, out var plane))
                 continue;
 
             perSurfaceRings[si] = new SurfaceRingData(plane, rings);
@@ -100,6 +109,7 @@ public static class Dedup
         in Precision precision,
         ReadOnlySpan<Vector256<double>> points,
         BitSet candidates,
+        BitSet sourceIndices,
         out Plane plane)
     {
         var kind = surfaceType switch
@@ -111,9 +121,9 @@ public static class Dedup
 
         bool ok = kind switch
         {
-            PlaneKind.Horizontal => PlaneFit.TryHorizontal(in precision, points, candidates, out plane),
-            PlaneKind.Vertical => PlaneFit.TryVertical(in precision, points, candidates, out plane),
-            _ => PlaneFit.TryGeneral(in precision, points, candidates, out plane),
+            PlaneKind.Horizontal => PlaneFit.TryHorizontal(in precision, points, candidates, out plane, sourceIndices),
+            PlaneKind.Vertical => PlaneFit.TryVertical(in precision, points, candidates, out plane, sourceIndices),
+            _ => PlaneFit.TryGeneral(in precision, points, candidates, out plane, sourceIndices),
         };
 
         return ok;

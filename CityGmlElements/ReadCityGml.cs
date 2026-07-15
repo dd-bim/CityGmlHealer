@@ -120,8 +120,20 @@ public static class ReadCityGml
         if (points.Count == 0)
             min = max = Vector256<double>.Zero;
 
+        // Ein einziges, dauerhaftes Koordinatensystem fuer die gesamte weitere Pipeline:
+        // alle Punkte liegen relativ zur Mitte der beim Import bestimmten Bounding-Box.
+        var anchor = min + ((max - min) * 0.5);
+        if (points.Count != 0)
+        {
+            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(points);
+            for (int i = 0; i < span.Length; i++)
+                span[i] -= anchor;
+            min -= anchor;
+            max -= anchor;
+        }
+
         return new BuildingPart(buildingId, partId, attributes, CreateQuality(ownerIssues, ownerRepairs),
-            min, max, [.. points], [.. surfacePolygonOffsets], [.. polygonRingOffsets],
+            anchor, min, max, [.. points], [.. surfacePolygonOffsets], [.. polygonRingOffsets],
             [.. ringPointOffsets], surfaces);
     }
 

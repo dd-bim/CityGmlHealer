@@ -1,92 +1,66 @@
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry.Planes;
 
 /// <summary>
-/// EINE Ebenen-Darstellung für alle drei fachlichen Ebenenarten (<see cref="PlaneKind"/>), als
-/// unveränderlicher Wert-Typ statt einer Interface+3-Klassen-Hierarchie. Der Grund: bei getrennten
-/// Implementierungen musste die Invariante <c>AxisY = Normal × AxisX</c> in jeder Klasse einzeln
-/// hergestellt werden -- genau daraus entstand in der Vorgänger-Codebasis ein Vorzeichenfehler
-/// (<c>VerticalPlane.From3Points</c> nutzte versehentlich die entgegengesetzte Konvention zum
-/// N-Punkte-Pfad derselben Klasse). Hier gibt es nur einen einzigen Konstruktor, der die Achse
-/// erzwingt -- ein zweiter, abweichender Code-Pfad ist strukturell unmöglich.
+/// Einheitliche, unveränderliche Ebenendarstellung. <see cref="Kind"/> wählt nur dort einen
+/// spezialisierten Rechenweg, wo die geometrische Einschränkung tatsächlich Arbeit spart.
+/// Alle Koordinaten beziehen sich auf den unveränderlichen Anchor des BuildingParts.
 /// </summary>
-public readonly struct Plane : IDisposable
+public readonly struct Plane
 {
-    private readonly ulong[]? _pointIndicesArr, _outliersArr;
-    private readonly ReadOnlyMemory<ulong> _pointIndices, _outliers;
-
+    private readonly ulong[]? _fitPointIndices;
+    private readonly ulong[]? _sourcePointIndices;
+    private readonly ulong[]? _fitOutliers;
 
     public readonly Vector256<double> Normal;
     public readonly double D;
-
-    /// <summary>2D-Projektionsursprung. Liegt per Konstruktion auf der Ebene (<c>Dot(Origin, Normal) == D</c>).</summary>
     public readonly Vector256<double> Origin;
-
     public readonly Vector256<double> AxisX;
-
-    /// <summary>Immer <c>Normal × AxisX</c> -- nie unabhängig gesetzt, siehe Typ-Dokumentation.</summary>
     public readonly Vector256<double> AxisY;
-
     public readonly PlaneKind Kind;
 
-    public ReadOnlySpan<ulong> PointIndices => _pointIndices.Span;
+    /// <summary>Indizes in dem unveränderlichen <c>BuildingPart.Points</c>-Array.</summary>
+    public ReadOnlySpan<ulong> SourcePointIndices => _sourcePointIndices;
 
-    public ReadOnlySpan<ulong> Outliers => _outliers.Span;
+    internal ReadOnlySpan<ulong> FitPointIndices => _fitPointIndices;
+    internal ReadOnlySpan<ulong> FitOutliers => _fitOutliers;
 
-    private Plane(Vector256<double> normal,
-        Vector256<double> origin,
-        Vector256<double> axisX,
-        PlaneKind kind,
-        ReadOnlySpan<ulong> pointIndices,
-        ReadOnlySpan<ulong> outliers)
+    private Plane(Vector256<double> normal, double d, Vector256<double> axisX, PlaneKind kind,
+        ulong[] fitPointIndices, ulong[] sourcePointIndices, ulong[] fitOutliers)
     {
         Normal = normal;
-        Origin = origin;
-        D = Vector256.Dot(normal, origin);
+        D = d;
+        Origin = normal * d; // Projektion von (0,0,0) auf die normierte Ebene.
         AxisX = axisX;
         AxisY = normal.CrossProduct(axisX);
         Kind = kind;
-        _pointIndicesArr = ArrayPool<ulong>.Shared.Rent(pointIndices.Length);
-        _outliersArr = ArrayPool<ulong>.Shared.Rent(outliers.Length);
-        pointIndices.CopyTo(_pointIndicesArr);
-        outliers.CopyTo(_outliersArr);
-        _pointIndices = new ReadOnlyMemory<ulong>(_pointIndicesArr, 0, _pointIndicesArr.Length);
-        _outliers = new ReadOnlyMemory<ulong>(_outliersArr, 0, _outliersArr.Length);
+        _fitPointIndices = fitPointIndices;
+        _sourcePointIndices = sourcePointIndices;
+        _fitOutliers = fitOutliers;
     }
 
-    public void Dispose()
+    internal static Plane Create(Vector256<double> normal, double d, Vector256<double> axisX,
+        PlaneKind kind, BitSet fitPointIndices, BitSet sourcePointIndices, BitSet fitOutliers)
+        => new(normal, d, axisX, kind, CopyExact(fitPointIndices.Chunks),
+            CopyExact(sourcePointIndices.Chunks), CopyExact(fitOutliers.Chunks));
+
+    private static ulong[] CopyExact(ReadOnlySpan<ulong> source)
     {
-        if (_pointIndicesArr != null)
-        {
-            ArrayPool<ulong>.Shared.Return(_pointIndicesArr);
-        }
-        if (_outliersArr != null)
-        {
-            ArrayPool<ulong>.Shared.Return(_outliersArr);
-        }
+        int length = source.Length;
+        while (length > 0 && source[length - 1] == 0) length--;
+        return source[..length].ToArray();
     }
 
-    /// <summary>Nur für <see cref="PlaneFit"/> gedacht -- Aufrufer trägt die Verantwortung, dass <paramref name="normal"/>/<paramref name="axisX"/> normiert und orthogonal sind.</summary>
-    internal static Plane Create(Vector256<double> normal, Vector256<double> origin, Vector256<double> axisX, PlaneKind kind,
-        BitSet pointIndices,
-        BitSet outliers)
-        => new(normal, origin, axisX, kind, pointIndices.Chunks, outliers.Chunks);
+    private Plane WithOrientation(Vector256<double> normal, Vector256<double> axisX)
+        => new(normal, -D, axisX, Kind, _fitPointIndices ?? [], _sourcePointIndices ?? [], _fitOutliers ?? []);
 
-    /// <summary>
-    /// Gespiegelte Ebene (Normale zeigt in die Gegenrichtung). Horizontal-Flächen (Ground) werden
-    /// per Definition NIE gespiegelt -- eine Ground-Fläche zeigt immer nach unten/außen, ein Flip
-    /// wäre ein Orientierungsfehler auf einer höheren Ebene, kein legitimer Zustand dieser Fläche.
-    /// </summary>
     public Plane Flipped() => Kind switch
     {
         PlaneKind.Horizontal => this,
-        // AxisX wird mitgespiegelt, damit AxisY (bei Vertical konstruktionsbedingt Welt-Z) UNVERÄNDERT bleibt.
-        PlaneKind.Vertical => new(-Normal, Origin, -AxisX, Kind, PointIndices, Outliers),
-        // AxisX bleibt, AxisY kehrt sich automatisch mit Normal um (Cross-Produkt-Linearität).
-        _ => new(-Normal, Origin, AxisX, Kind, PointIndices, Outliers),
+        PlaneKind.Vertical => WithOrientation(-Normal, -AxisX),
+        _ => WithOrientation(-Normal, AxisX),
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -101,74 +75,70 @@ public readonly struct Plane : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)
     {
-        double dist = DistanceToPoint(point);
-        differenceSquared = dist * dist;
-        return Vector256.FusedMultiplyAdd(Normal, Vector256.Create(-dist), point);
+        double distance = DistanceToPoint(point);
+        differenceSquared = distance * distance;
+        return Kind switch
+        {
+            PlaneKind.Horizontal => point.WithElement(2, -D),
+            PlaneKind.Vertical => Vector256.Create(
+                point[0] - (Normal[0] * distance), point[1] - (Normal[1] * distance), point[2], 0.0),
+            _ => Vector256.FusedMultiplyAdd(Normal, Vector256.Create(-distance), point),
+        };
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Vector128<double> ProjectToLocal(in Vector256<double> point3d)
+    public Vector128<double> ProjectToLocal(in Vector256<double> point)
+        => Kind switch
+        {
+            PlaneKind.Horizontal => Vector128.Create(point[0], -point[1]),
+            PlaneKind.Vertical => Vector128.Create(
+                double.FusedMultiplyAdd(point[0] - Origin[0], AxisX[0],
+                    (point[1] - Origin[1]) * AxisX[1]), point[2]),
+            _ => ProjectGeneralToLocal(point),
+        };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Vector128<double> ProjectGeneralToLocal(in Vector256<double> point)
     {
-        var d = point3d - Origin;
-        double px = Vector256.Dot(d, AxisX);
-        double py = Vector256.Dot(d, AxisY);
-        return Vector128.Create(px, py);
+        var delta = point - Origin;
+        return Vector128.Create(Vector256.Dot(delta, AxisX), Vector256.Dot(delta, AxisY));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Vector256<double> ProjectToGlobal(in Vector128<double> point2d)
-    {
-        var px = Vector256.Create(point2d[0]);
-        var py = Vector256.Create(point2d[1]);
-        return Vector256.FusedMultiplyAdd(py, AxisY, Vector256.FusedMultiplyAdd(px, AxisX, Origin));
-    }
+    public Vector256<double> ProjectToGlobal(in Vector128<double> point)
+        => Kind switch
+        {
+            PlaneKind.Horizontal => Vector256.Create(point[0], -point[1], -D, 0.0),
+            PlaneKind.Vertical => Vector256.Create(
+                double.FusedMultiplyAdd(point[0], AxisX[0], Origin[0]),
+                double.FusedMultiplyAdd(point[0], AxisX[1], Origin[1]), point[1], 0.0),
+            _ => Vector256.FusedMultiplyAdd(Vector256.Create(point[1]), AxisY,
+                Vector256.FusedMultiplyAdd(Vector256.Create(point[0]), AxisX, Origin)),
+        };
 
-    /// <summary>
-    /// Schnittpunkt dreier Ebenen über Cramersche Regel, EINE Formel für alle 27 Kind-Kombinationen
-    /// (ersetzt die alte, nach Ebenenart aufgefächerte <c>IntersectPlanes</c>-Überladungsfamilie --
-    /// mit einer einheitlichen <see cref="Normal"/>/<see cref="D"/>-Repräsentation braucht die lineare
-    /// Algebra keine Typkenntnis mehr). <c>false</c> bei (nahezu) parallelen/singulären Ebenen.
-    /// </summary>
     public static bool TryIntersectThree(in Plane p1, in Plane p2, in Plane p3, out Vector256<double> point)
     {
         var c23 = VectorExtensions.CrossProduct(p2.Normal, p3.Normal);
         double det = Vector256.Dot(p1.Normal, c23);
-        if (Math.Abs(det) < 1e-12)
-        {
-            point = default;
-            return false;
-        }
-
+        if (Math.Abs(det) < 1e-12) { point = default; return false; }
         var c31 = VectorExtensions.CrossProduct(p3.Normal, p1.Normal);
         var c12 = VectorExtensions.CrossProduct(p1.Normal, p2.Normal);
         double invDet = 1.0 / det;
-
         point = Vector256.FusedMultiplyAdd(c23, Vector256.Create(p1.D * invDet),
-                Vector256.FusedMultiplyAdd(c31, Vector256.Create(p2.D * invDet), c12 * (p3.D * invDet)));
+            Vector256.FusedMultiplyAdd(c31, Vector256.Create(p2.D * invDet), c12 * (p3.D * invDet)));
         return true;
     }
 
-    /// <summary>
-    /// Nächster Punkt zur Schnittgeraden zweier Ebenen, ausgehend von <paramref name="near"/>
-    /// (Minimalabstands-Projektion). Gleiche Vereinheitlichung wie <see cref="TryIntersectThree"/>.
-    /// </summary>
     public static bool TryIntersectTwo(in Plane p1, in Plane p2, in Vector256<double> near, out Vector256<double> point)
     {
-        var dir = VectorExtensions.CrossProduct(p1.Normal, p2.Normal);
-        double dirLenSq = Vector256.Dot(dir, dir);
-        if (dirLenSq < 1e-12)
-        {
-            point = default;
-            return false;
-        }
-
-        double invDirLenSq = 1.0 / dirLenSq;
-        var n2xd = VectorExtensions.CrossProduct(p2.Normal, dir);
-        var dxn1 = VectorExtensions.CrossProduct(dir, p1.Normal);
-        var anchor = Vector256.FusedMultiplyAdd(n2xd, Vector256.Create(p1.D * invDirLenSq), dxn1 * (p2.D * invDirLenSq));
-
-        double t = Vector256.Dot(dir, near - anchor) * invDirLenSq;
-        point = Vector256.FusedMultiplyAdd(dir, Vector256.Create(t), anchor);
+        var direction = VectorExtensions.CrossProduct(p1.Normal, p2.Normal);
+        double lengthSquared = Vector256.Dot(direction, direction);
+        if (lengthSquared < 1e-12) { point = default; return false; }
+        double inverse = 1.0 / lengthSquared;
+        var anchor = Vector256.FusedMultiplyAdd(VectorExtensions.CrossProduct(p2.Normal, direction),
+            Vector256.Create(p1.D * inverse), VectorExtensions.CrossProduct(direction, p1.Normal) * (p2.D * inverse));
+        double t = Vector256.Dot(direction, near - anchor) * inverse;
+        point = Vector256.FusedMultiplyAdd(direction, Vector256.Create(t), anchor);
         return true;
     }
 }

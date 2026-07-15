@@ -29,7 +29,8 @@ public static class PlaneFit
         in Precision precision,
         ReadOnlySpan<Vector256<double>> allPoints,
         BitSet candidateIndices,
-        out Plane plane)
+        out Plane plane,
+        BitSet? sourcePointIndices = null)
     {
         plane = default;
         var outliers = new BitSet();
@@ -65,8 +66,8 @@ public static class PlaneFit
 
             if (worst < 0)
             {
-                var origin = Vector256.Create(0.0, 0.0, meanZ, 0.0);
-                plane = Plane.Create(VectorExtensions.NegUnitZ, origin, WorldX, PlaneKind.Horizontal, candidateIndices, outliers);
+                plane = Plane.Create(VectorExtensions.NegUnitZ, -meanZ, WorldX,
+                    PlaneKind.Horizontal, candidateIndices, sourcePointIndices ?? candidateIndices, outliers);
                 return true;
             }
 
@@ -93,7 +94,8 @@ public static class PlaneFit
         in Precision precision,
         ReadOnlySpan<Vector256<double>> allPoints,
         BitSet candidateIndices,
-        out Plane plane)
+        out Plane plane,
+        BitSet? sourcePointIndices = null)
     {
         plane = default;
         var outliers = new BitSet();
@@ -143,10 +145,10 @@ public static class PlaneFit
 
             if (worst < 0)
             {
-                plane = Plane.Create(
-                    Vector256.Create(normal2d, Vector128<double>.Zero) ,
-                    Vector256.Create(mean2d.GetElement(0), mean2d.GetElement(1), sum.GetElement(2) / count, 0.0),
-                    WorldZ, PlaneKind.Vertical, candidateIndices, outliers);
+                var normal = Vector256.Create(normal2d, Vector128<double>.Zero);
+                CanonicalizeVertical(ref normal, ref axisX);
+                plane = Plane.Create(normal, Vector128.Dot(normal.GetLower(), mean2d), axisX,
+                    PlaneKind.Vertical, candidateIndices, sourcePointIndices ?? candidateIndices, outliers);
                 return true;
             }
 
@@ -224,7 +226,8 @@ public static class PlaneFit
         in Precision precision,
         ReadOnlySpan<Vector256<double>> allPoints,
         BitSet candidateIndices,
-        out Plane plane)
+        out Plane plane,
+        BitSet? sourcePointIndices = null)
     {
         plane = default;
         var outliers = new BitSet();
@@ -281,8 +284,9 @@ public static class PlaneFit
 
             if (worst < 0)
             {
-                if (normal[2] < 0) normal = -normal;
-                plane = Plane.Create(normal, mean, normal.Perp(), PlaneKind.General, candidateIndices, outliers);
+                CanonicalizeGeneral(ref normal);
+                plane = Plane.Create(normal, Vector256.Dot(normal, mean), normal.Perp(),
+                    PlaneKind.General, candidateIndices, sourcePointIndices ?? candidateIndices, outliers);
                 return true;
             }
 
@@ -302,6 +306,25 @@ public static class PlaneFit
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CanonicalizeVertical(ref Vector256<double> normal, ref Vector256<double> axisX)
+    {
+        // Eindeutiges Vorzeichen verhindert 180-Grad-Spruenge bei minimalen Eingabeaenderungen.
+        if (normal[0] < 0 || (normal[0] == 0 && normal[1] < 0))
+        {
+            normal = -normal;
+            axisX = -axisX;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CanonicalizeGeneral(ref Vector256<double> normal)
+    {
+        if (normal[2] < 0 || (normal[2] == 0 &&
+            (normal[1] < 0 || (normal[1] == 0 && normal[0] < 0))))
+            normal = -normal;
+    }
+
     public static bool TryMergePlanes(
         ReadOnlySpan<Vector256<double>> points,
         in Precision precision,
@@ -309,27 +332,34 @@ public static class PlaneFit
         PlaneKind kind,
         out Plane merged)
     {
-        var union = new ulong[Math.Max(p1.PointIndices.Length, p2.PointIndices.Length)];
-        BitSetS.Union(p1.PointIndices, p2.PointIndices, union);
+        var union = new ulong[Math.Max(p1.FitPointIndices.Length, p2.FitPointIndices.Length)];
+        BitSetS.Union(p1.FitPointIndices, p2.FitPointIndices, union);
         var candidates = new BitSet(union, BitSetS.Count(union));
+        var sourceUnion = new ulong[Math.Max(p1.SourcePointIndices.Length, p2.SourcePointIndices.Length)];
+        BitSetS.Union(p1.SourcePointIndices, p2.SourcePointIndices, sourceUnion);
+        var sources = new BitSet(sourceUnion, BitSetS.Count(sourceUnion));
         bool result = kind switch
         {
-            PlaneKind.Horizontal => TryHorizontal(in precision,points, candidates, out merged),
-            PlaneKind.Vertical => TryVertical(in precision, points, candidates, out merged),
-            _ => TryGeneral(in precision, points, candidates, out merged),
+            PlaneKind.Horizontal => TryHorizontal(in precision,points, candidates, out merged, sources),
+            PlaneKind.Vertical => TryVertical(in precision, points, candidates, out merged, sources),
+            _ => TryGeneral(in precision, points, candidates, out merged, sources),
         };
         if (!result)
         {
             return false;
         }
-        int maxOutliers = (int)(BitSetS.Count(p1.PointIndices) * (1.0 - MinInlierRatio));
-        BitSetS.Intersect(merged.Outliers, p1.PointIndices, union);
+        // Der Fit hat eine kanonische Richtung; innerhalb eines bereits orientierten Solids muss
+        // die zusammengefuehrte Ebene jedoch die Orientierung der primaeren Flaeche beibehalten.
+        if (kind != PlaneKind.Horizontal && merged.NormalDot(p1) < 0)
+            merged = merged.Flipped();
+        int maxOutliers = (int)(BitSetS.Count(p1.FitPointIndices) * (1.0 - MinInlierRatio));
+        BitSetS.Intersect(merged.FitOutliers, p1.FitPointIndices, union);
         if(BitSetS.Count(union) > maxOutliers)
         {
             return false;
         }
-        maxOutliers = (int)(BitSetS.Count(p2.PointIndices) * (1.0 - MinInlierRatio));
-        BitSetS.Intersect(merged.Outliers, p2.PointIndices, union);
+        maxOutliers = (int)(BitSetS.Count(p2.FitPointIndices) * (1.0 - MinInlierRatio));
+        BitSetS.Intersect(merged.FitOutliers, p2.FitPointIndices, union);
         return BitSetS.Count(union) <= maxOutliers;
     }
 

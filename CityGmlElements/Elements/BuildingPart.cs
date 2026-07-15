@@ -6,7 +6,7 @@ namespace CityGmlElements.Elements;
 
 public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Dictionary<string, string> Attributes, QualityResult Quality,
-    Vector256<double> Min, Vector256<double> Max, Vector256<double>[] Points,
+    Vector256<double> Anchor, Vector256<double> Min, Vector256<double> Max, Vector256<double>[] Points,
     int[] SurfacePolygonIndices, int[] PolygonRingIndices, int[] RingPointIndices,
     Surface[] Surfaces)
 {
@@ -45,11 +45,10 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
         using var writer = new StreamWriter(filePath, false, System.Text.Encoding.UTF8);
         writer.WriteLine("# CityGmlHealer OBJ export");
         writer.WriteLine($"o {id}");
-        var anchor = Min + ((Max - Min) * 0.5);
         var culture = System.Globalization.CultureInfo.InvariantCulture;
-        foreach (var absolute in Points)
+        foreach (var relative in Points)
         {
-            var point = absolute - anchor;
+            var point = relative + Anchor;
             writer.WriteLine($"v {point[0].ToString("R", culture)} {point[1].ToString("R", culture)} {point[2].ToString("R", culture)}");
         }
 

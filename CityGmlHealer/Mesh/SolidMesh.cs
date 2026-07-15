@@ -52,15 +52,14 @@ public sealed partial class SolidMesh
     public readonly List<Vector256<double>> Points = [];
 
     /// <summary>
-    /// Bounding-Box-Mitte des BuildingParts (roh, vor Dedup), von <see cref="CityGmlHealer.Healing.Dedup"/>
-    /// EINMALIG gesetzt, bevor der erste Punkt in <see cref="Points"/> abgelegt wird -- jeder Punkt in
-    /// <see cref="Points"/> ist bereits <c>roh - Anchor</c>. Grund: reale CityGML-Koordinaten liegen im
+    /// Absolute Bounding-Box-Mitte des BuildingParts. Sie wird bereits beim Import bestimmt und
+    /// unverändert durch die gesamte Pipeline gereicht; jeder Punkt in <see cref="Points"/> ist
+    /// bereits <c>absolut - Anchor</c>. Grund: reale CityGML-Koordinaten liegen im
     /// UTM-Bereich (~4e6/5.6e6), Ebenen-Fitting (<see cref="CityGmlGeometry.Planes.PlaneFit"/>) bildet
     /// dabei Summen von Quadraten -- ohne Anker loeschen sich bei der Kovarianzberechnung fast gleich
     /// grosse ~1e13-Zahlen gegeneinander aus (katastrophische Ausloeschung), was bei exakt planaren,
     /// unverrauschten Waenden zu einer Schein-Restabweichung von mehreren Zentimetern fuehrte und
-    /// PlaneFit grundlos scheitern liess. <see cref="CityGmlHealer.Export.SurfaceExport"/> MUSS den
-    /// Anchor beim Zurueckschreiben der finalen 3D-Punkte wieder addieren.
+    /// PlaneFit grundlos scheitern liess. Nur externe Ausgabeformate addieren den Anchor wieder.
     /// </summary>
     public Vector256<double> Anchor;
 

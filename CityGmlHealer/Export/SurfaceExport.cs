@@ -105,9 +105,7 @@ public static class SurfaceExport
 
                 for (int k = 0; k < ringHalfEdges.Length; k++)
                 {
-                    // mesh.Points ist ANKER-RELATIV (siehe SolidMesh.Anchor-Doku) -- hier einzige
-                    // Stelle im Export, an der wieder auf absolute Koordinaten zurueckgerechnet wird.
-                    var p = mesh.Points[mesh.OriginVertex(ringHalfEdges[k])] + mesh.Anchor;
+                    var p = mesh.Points[mesh.OriginVertex(ringHalfEdges[k])];
                     points.Add(p);
                     min = Vector256.Min(min, p);
                     max = Vector256.Max(max, p);
@@ -142,6 +140,7 @@ public static class SurfaceExport
         {
             PartGmlId = partGmlId,
             Quality = new QualityResult(ValidationStatus.Valid, original.Quality.Issues, [.. original.Quality.Repairs, repair]),
+            Anchor = mesh.Anchor,
             Min = min,
             Max = max,
             Points = [.. points],
