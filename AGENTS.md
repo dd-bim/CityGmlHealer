@@ -12,6 +12,9 @@ CityGmlHealer liest CityGML-1.0-Dateien (LOD2-Gebäudemodelle), „heilt" fehler
 # Build (Solution im neuen .slnx-Format, Plattform ist immer x64)
 dotnet build CityGmlHealer.slnx
 
+# Automatisierte Parser- und SQLite-Transaktionstests
+dotnet test CityGmlHealer.slnx -p:Platform=x64
+
 # Ausführen (CLI-Einstiegspunkt)
 dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
 
@@ -20,7 +23,8 @@ dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-thresh
 ```
 
 - Argumente: Ordner mit `*.gml`-Dateien (Pflicht), `--decimals`, `--point-threshold`, `--plane-threshold`, `--functions` (Filter auf CityGML-Gebäudefunktions-Codes, z. B. 1000 = Wohngebäude).
-- Es gibt **keine Testprojekte** in der Solution.
+- `CityGmlHealer.Tests` enthält synthetische Parser- und SQLite-Transaktionstests. Die Fixtures
+  werden zur Laufzeit in temporären Verzeichnissen erzeugt; reale GML-Testdaten sind dafür nicht erforderlich.
 - Zielframework ist **net10.0** (CityGmlGeometry) bzw. **net10.0-windows** (übrige Projekte, wegen `SQLitePCLRaw.bundle_winsqlite3`). Nur x64.
 - Reale Startargumente für das Debugging stehen in `citygml2sqlite/Properties/launchSettings.json` (verweist auf lokale Testdaten unter `E:\Arbeit\...`).
 - `--metrics[=<json-path>]` schreibt Laufzeit-, Allokations-, Workload- und Healer-Phasenmessungen;
@@ -29,7 +33,8 @@ dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-thresh
 
 ## Architektur
 
-Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
+Vier Produktionsprojekte mit klarer Schichtung (Abhängigkeiten von unten nach oben) sowie das
+separate Testprojekt `CityGmlHealer.Tests`:
 
 1. **CityGmlGeometry** — geometrische Grundbausteine, keine Abhängigkeiten.
    - `Precision`: zentrales Toleranz-/Rundungsobjekt (decimals, point-/plane-threshold), wird durch die gesamte Pipeline gereicht.

@@ -206,7 +206,7 @@ internal class Program
         }
     }
 
-    private static bool ProcessFile(in Precision precision,
+    internal static bool ProcessFile(in Precision precision,
         Microsoft.Data.Sqlite.SqliteConnection connection, string gmlFile, string outputFolder,
         string[] buildingFunctions, RunMetrics? metrics,
         out int succeededParts, out int failedParts)

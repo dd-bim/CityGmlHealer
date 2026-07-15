@@ -18,4 +18,7 @@
   <Project Path="CityGmlHealer/CityGmlHealer.csproj" Id="a1b2c3d4-5e6f-47a8-9b01-c2d3e4f5a6b7">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
+  <Project Path="CityGmlHealer.Tests/CityGmlHealer.Tests.csproj" Id="c4f70142-623e-4c40-a197-88fbaddb2192">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
 </Solution>

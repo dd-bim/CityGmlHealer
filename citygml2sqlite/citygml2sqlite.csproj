@@ -14,4 +14,8 @@
     <ProjectReference Include="..\CityGmlGeometry\CityGmlGeometry.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CityGmlHealer.Tests" />
+  </ItemGroup>
+
 </Project>
