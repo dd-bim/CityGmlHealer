@@ -85,6 +85,18 @@ internal static class TestData
             Surface("WallSurface", "north", "10 10 0 0 10 0 0 10 10 10 10 10 10 10 0"),
             Surface("WallSurface", "west",
                 "0 10 0 0 0 0 0 0 5 0 0 10 0 10 10 0 10 0"));
+
+    public static string OversizedClosedBoxGeometry()
+    {
+        const string w = "200000000";
+        return string.Concat(
+            Surface("GroundSurface", "ground", $"0 0 0 0 10 0 {w} 10 0 {w} 0 0 0 0 0"),
+            Surface("RoofSurface", "roof", $"0 0 10 {w} 0 10 {w} 10 10 0 10 10 0 0 10"),
+            Surface("WallSurface", "south", $"0 0 0 {w} 0 0 {w} 0 10 0 0 10 0 0 0"),
+            Surface("WallSurface", "east", $"{w} 0 0 {w} 10 0 {w} 10 10 {w} 0 10 {w} 0 0"),
+            Surface("WallSurface", "north", $"{w} 10 0 0 10 0 0 10 10 {w} 10 10 {w} 10 0"),
+            Surface("WallSurface", "west", "0 10 0 0 0 0 0 0 10 0 10 10 0 10 0"));
+    }
 }
 
 internal sealed class TemporaryDirectory : IDisposable

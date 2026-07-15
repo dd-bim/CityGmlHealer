@@ -11,6 +11,9 @@ using static CityGmlGeometry.VectorExtensions;
 
 namespace CityGmlHealer.Healing;
 
+internal readonly record struct SurfaceIngestFailure(
+    string Reason, int ElementIndex = -1, int VertexA = -1, int VertexB = -1);
+
 /// <summary>
 /// Phase 2: jede Fläche unabhängig in <see cref="SolidMesh"/> einfügen (unconstrained Delaunay-
 /// Triangulation + Ring-Kanten als Constraints, siehe <see cref="SolidMesh.InsertPoint"/> /
@@ -27,7 +30,18 @@ public static class SurfaceIngest
         SolidMesh mesh,
         BuildingPart buildingPart,
         SurfaceRingData?[] perSurfaceRings)
+        => TryIngestAll(in precision, mesh, buildingPart, perSurfaceRings, out _, out _);
+
+    internal static bool TryIngestAll(
+        in Precision precision,
+        SolidMesh mesh,
+        BuildingPart buildingPart,
+        SurfaceRingData?[] perSurfaceRings,
+        out int failedSurfaceIndex,
+        out SurfaceIngestFailure failure)
     {
+        failedSurfaceIndex = -1;
+        failure = default;
         var surfaces = buildingPart.Surfaces;
         for (int si = 0; si < surfaces.Length; si++)
         {
@@ -45,8 +59,11 @@ public static class SurfaceIngest
             AddFitGroup(block, data);
             mesh.Blocks.Add(block);
 
-            if (!TryIngestOne(in precision, mesh, block, data))
+            if (!TryIngestOne(in precision, mesh, block, data, out failure))
+            {
+                failedSurfaceIndex = si;
                 return false;
+            }
             block.Count = mesh.TriangleCount - block.Start;
         }
 
@@ -58,7 +75,13 @@ public static class SurfaceIngest
     /// Zeitpunkt leer sein: keine Dreiecke und keine <see cref="SurfaceBlock.BoundaryRingStarts"/>.
     /// </summary>
     internal static bool TryIngestOne(in Precision precision, SolidMesh mesh, SurfaceBlock block, SurfaceRingData data)
+        => TryIngestOne(in precision, mesh, block, data, out _);
+
+    private static bool TryIngestOne(
+        in Precision precision, SolidMesh mesh, SurfaceBlock block, SurfaceRingData data,
+        out SurfaceIngestFailure failure)
     {
+        failure = default;
         var plane = data.Plane;
 
         // Alle Ring-Punkte (Außenring + Löcher) EINMAL sammeln, 2D projizieren, Bounding-Box bilden.
@@ -78,7 +101,10 @@ public static class SurfaceIngest
         }
 
         if (globalIndices.Count < 3)
+        {
+            failure = new("too-few-ring-points");
             return false;
+        }
 
         var local2d = new Vector128<double>[globalIndices.Count];
         var min = Vector128.Create(double.MaxValue);
@@ -94,7 +120,10 @@ public static class SurfaceIngest
         }
 
         if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
+        {
+            failure = new("grid-unavailable");
             return false;
+        }
 
         // Keine zweite Deduplizierung: gleiche globale IDs werden nur einmal trianguliert. Treffen
         // verschiedene globale IDs auf dieselbe Rasterkoordinate, darf hier nicht heimlich
@@ -112,12 +141,20 @@ public static class SurfaceIngest
             var g = grid.ToGrid(local2d[i]);
             if (seenGlobal.IsSet(global))
             {
-                if (gridOfVertex[global] != g) return false;
+                if (gridOfVertex[global] != g)
+                {
+                    failure = new("vertex-grid-inconsistent", ElementIndex: global);
+                    return false;
+                }
                 continue;
             }
             var key = (g.GetElement(0), g.GetElement(1));
             if (gridOwner.TryGetValue(key, out int existing) && existing != global)
+            {
+                failure = new("grid-coordinate-collision", ElementIndex: global,
+                    VertexA: existing, VertexB: global);
                 return false;
+            }
             gridOwner[key] = global;
             gridOfVertex[global] = g;
             seenGlobal.Set(global);
@@ -126,7 +163,10 @@ public static class SurfaceIngest
         }
 
         if (uniqueGlobal.Count < 3)
+        {
+            failure = new("too-few-unique-vertices");
             return false;
+        }
 
         // Ersten nicht-kollinearen dritten Punkt suchen, CCW-Reihenfolge herstellen.
         int nonCollinear = -1;
@@ -137,7 +177,10 @@ public static class SurfaceIngest
             if (detSign != 0) { nonCollinear = i; break; }
         }
         if (nonCollinear < 0)
+        {
+            failure = new("all-points-collinear");
             return false;
+        }
 
         if (nonCollinear != 2)
         {
@@ -158,7 +201,11 @@ public static class SurfaceIngest
         for (int i = 3; i < uniqueGlobal.Count; i++)
         {
             if (!mesh.InsertPoint(uniqueGlobal[i]))
+            {
+                failure = new("point-insertion-failed", ElementIndex: i,
+                    VertexA: uniqueGlobal[i]);
                 return false;
+            }
         }
 
         // Ring-Kanten als Constraints einfuegen (Phase 1: sanftes Flippen, Phase 2: Snap-Rounding-
@@ -166,25 +213,31 @@ public static class SurfaceIngest
         // Constraints verwenden unveraendert die globalen virtuellen Vertex-IDs.
         foreach (var polygon in data.Polygons)
         {
-            if (!TryConstrainRing(mesh, polygon.Exterior))
+            if (!TryConstrainRing(mesh, polygon.Exterior, out failure))
                 return false;
             foreach (var hole in polygon.Holes)
-                if (!TryConstrainRing(mesh, hole))
+                if (!TryConstrainRing(mesh, hole, out failure))
                     return false;
         }
 
-        return TryClassifyAndBuildGhosts(mesh, block, data);
+        return TryClassifyAndBuildGhosts(mesh, block, data, out failure);
     }
 
-    private static bool TryConstrainRing(SolidMesh mesh, VertexRing ring)
+    private static bool TryConstrainRing(
+        SolidMesh mesh, VertexRing ring, out SurfaceIngestFailure failure)
     {
+        failure = default;
         int ringLength = ring.Vertices.Length;
         for (int i = 0; i < ringLength; i++)
         {
             int a = ring.Vertices[i];
             int b = ring.Vertices[(i + 1) % ringLength];
             if (a != b && !mesh.TryConstrainSegmentSnapped(a, b))
+            {
+                failure = new("segment-constraint-failed", ElementIndex: i,
+                    VertexA: a, VertexB: b);
                 return false;
+            }
         }
         return true;
     }
@@ -225,8 +278,10 @@ public static class SurfaceIngest
     /// Schnittkante wird anschließend ein expliziter Randzyklus samt Ghost-Fächer aufgebaut.
     /// </summary>
     private static bool TryClassifyAndBuildGhosts(
-        SolidMesh mesh, SurfaceBlock block, SurfaceRingData data)
+        SolidMesh mesh, SurfaceBlock block, SurfaceRingData data,
+        out SurfaceIngestFailure failure)
     {
+        failure = default;
         var kept = new BitSet(mesh.TriangleCount);
         foreach (int triangle in block.TriangleIndices)
         {
@@ -244,7 +299,10 @@ public static class SurfaceIngest
         }
 
         if (kept.Count == 0)
+        {
+            failure = new("no-interior-triangles");
             return false;
+        }
 
         var boundaryEdges = new List<int>();
         foreach (int triangle in kept)
@@ -259,13 +317,20 @@ public static class SurfaceIngest
                 // Die Klassifikationsgrenze muss auf einem zuvor eingezogenen Constraint liegen.
                 // Andernfalls wären Polygonklassifikation und CDT-Topologie widersprüchlich.
                 if (!mesh.IsFixed(edge) && !mesh.IsFixed(mesh.Twin(edge)))
+                {
+                    failure = new("unconstrained-classification-boundary",
+                        ElementIndex: edge);
                     return false;
+                }
                 boundaryEdges.Add(edge);
             }
         }
 
         if (!TryBuildBoundaryRings(mesh, boundaryEdges, out var rings))
+        {
+            failure = new("boundary-ring-build-failed");
             return false;
+        }
 
         block.BoundaryRingStarts.Clear();
         block.ExteriorBoundaryRingStarts.Clear();

@@ -106,11 +106,52 @@ public sealed class FileTransactionTests
                 Assert.AreEqual(2, parameters.RootElement.EnumerateObject().Count());
             }
 
+            string log = Text(connection, "select Log from Buildings where Id=1");
+            StringAssert.Contains(log, "TEST_ISSUE [Warning, Healing, Edge:edge-1");
+            StringAssert.Contains(log, "same=last");
+            StringAssert.Contains(log, "TEST_REPAIR [Applied, Export, Surface:surface-1");
+            StringAssert.Contains(log, "resolves=A,B");
+
             Assert.AreEqual("Warning|Healing|Edge|edge-1|2|3|4|5", Text(connection,
                 "select Severity||'|'||Stage||'|'||TargetKind||'|'||TargetGmlId||'|'||SurfaceIndex||'|'||PolygonIndex||'|'||RingIndex||'|'||ElementIndex from QualityIssues where Code='TEST_ISSUE'"));
             Assert.AreEqual("Applied|Export|Surface|A,B", Text(connection,
                 "select Outcome||'|'||Stage||'|'||TargetKind||'|'||ResolvedIssueCodes from RepairActions where Code='TEST_REPAIR'"));
             Assert.AreEqual(1L, Scalar(connection, "select count(*) from LinearRings"));
+        }
+    }
+
+    [TestMethod]
+    public void ProgramPersistsStructuredHealingPhaseAndReason()
+    {
+        using var temporary = new TemporaryDirectory();
+        string gmlPath = temporary.Write("oversized.gml", TestData.CityModel(
+            TestData.Building("oversized", TestData.BuildingPart(
+                TestData.OversizedClosedBoxGeometry(), "oversized-part"), "1000")));
+        string databasePath = System.IO.Path.Combine(temporary.Path, "structured.db");
+        Assert.IsTrue(WriteSqlite.WriteToSqlite(databasePath, out var connection));
+
+        using (connection)
+        {
+            var precision = new Precision(3, 0.05, 0.02);
+            Assert.IsTrue(citygml2sqlite.Program.ProcessFile(in precision, connection,
+                gmlPath, temporary.Path, ["1000"], null, out int healed, out int failed));
+            Assert.AreEqual(0, healed);
+            Assert.AreEqual(1, failed);
+
+            string parametersJson = Text(connection,
+                "select Parameters from QualityIssues where OwnerType='BuildingPart' and Code='GE_BP_HEALING_FAILED'");
+            using JsonDocument parameters = JsonDocument.Parse(parametersJson);
+            Assert.AreEqual("SurfaceIngest", parameters.RootElement.GetProperty("phase").GetString());
+            Assert.AreEqual("grid-unavailable", parameters.RootElement.GetProperty("reason").GetString());
+            Assert.AreEqual("Surface|ground|0", Text(connection,
+                "select TargetKind||'|'||TargetGmlId||'|'||SurfaceIndex from QualityIssues where OwnerType='BuildingPart' and Code='GE_BP_HEALING_FAILED'"));
+
+            string partLog = Text(connection, "select Log from BuildingParts limit 1");
+            StringAssert.Contains(partLog, "phase=SurfaceIngest");
+            StringAssert.Contains(partLog, "reason=grid-unavailable");
+            string buildingLog = Text(connection, "select Log from Buildings limit 1");
+            StringAssert.Contains(buildingLog, "BuildingPart oversized-part:");
+            StringAssert.Contains(buildingLog, "phase=SurfaceIngest");
         }
     }
 

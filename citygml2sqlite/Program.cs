@@ -2,6 +2,7 @@
 using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 using CityGmlGeometry;
+using CityGmlHealer;
 
 using System;
 using System.Globalization;
@@ -336,32 +337,29 @@ internal class Program
                     ? buildingPart.Quality.ToLogString()
                     : "inconsistent geometry layout";
                 failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({detail}).");
-                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Invalid, null));
+                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Invalid, []));
                 continue;
             }
 
-            bool healed;
-            BuildingPart[] healedParts;
+            HealingResult healingResult;
             using (metrics?.Measure(BatchPhase.Healing) ?? default)
-                healed = CityGmlHealer.Healer.TryHeal(
-                    in precision, buildingPart, out healedParts, metrics?.Healing);
+                healingResult = CityGmlHealer.Healer.Heal(
+                    in precision, buildingPart, metrics?.Healing);
 
-            if (!healed || healedParts.Length == 0
-                || healedParts.Any(static part => !part.IsValid || !part.HasValidLayout()))
+            if (!healingResult.Succeeded)
             {
 #if DEBUG
-                Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ Failed");
+                Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ {healingResult.ToLogString()}");
 #endif
                 failedParts++;
                 if (metrics is not null) metrics.FailedInputBuildingParts++;
-                failureMessages.Add($"BuildingPart {partLabel}: healing failed.");
-                var issue = new QualityIssue(QualityCodes.HealingFailed,
-                    QualitySeverity.Error, QualityStage.Healing,
-                    new GeometryTarget(GeometryTargetKind.BuildingPart, partLabel), []);
-                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Failed, issue));
+                failureMessages.Add($"BuildingPart {partLabel}: {healingResult.ToLogString()}.");
+                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Failed,
+                    healingResult.Issues));
                 continue;
             }
 
+            BuildingPart[] healedParts = healingResult.BuildingParts;
             succeededParts++;
             if (metrics is not null)
             {
@@ -456,7 +454,7 @@ internal class Program
     /// praezisen Surface-/Polygon-/Ring-Quelle erhalten.
     /// </summary>
     private static BuildingPart MarkInvalidTree(
-        BuildingPart part, ValidationStatus status, QualityIssue? additionalIssue)
+        BuildingPart part, ValidationStatus status, QualityIssue[] additionalIssues)
     {
         var surfaces = new Surface[part.Surfaces.Length];
         for (int surfaceIndex = 0; surfaceIndex < part.Surfaces.Length; surfaceIndex++)
@@ -488,9 +486,9 @@ internal class Program
             };
         }
 
-        var issues = additionalIssue is null
+        var issues = additionalIssues.Length == 0
             ? part.Quality.Issues
-            : [.. part.Quality.Issues, additionalIssue];
+            : [.. part.Quality.Issues, .. additionalIssues];
         return part with
         {
             Quality = new QualityResult(status, issues, part.Quality.Repairs),
