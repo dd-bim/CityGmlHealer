@@ -120,9 +120,12 @@ public static class ReadCityGml
         if (points.Count == 0)
             min = max = Vector256<double>.Zero;
 
-        // Ein einziges, dauerhaftes Koordinatensystem fuer die gesamte weitere Pipeline:
-        // alle Punkte liegen relativ zur Mitte der beim Import bestimmten Bounding-Box.
+        // Ein einziges, dauerhaftes Koordinatensystem fuer die gesamte weitere Pipeline. Der Anchor
+        // liegt selbst auf dem konfigurierten Dezimalraster; damit ist spaeteres Runden relativer
+        // Koordinaten exakt aequivalent zum Runden der absoluten Exportkoordinaten.
         var anchor = min + ((max - min) * 0.5);
+        double anchorScale = double.Exp10(precision.Decimals);
+        anchor = Vector256.Round(anchor * anchorScale) / anchorScale;
         if (points.Count != 0)
         {
             var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(points);

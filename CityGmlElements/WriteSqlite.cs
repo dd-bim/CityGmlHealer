@@ -1,5 +1,6 @@
 using CityGmlElements.Elements;
 using CityGmlElements.Quality;
+using CityGmlGeometry;
 
 using Microsoft.Data.Sqlite;
 
@@ -242,7 +243,7 @@ public static class WriteSqlite
     public static bool WriteToSqlite(SqliteWriteContext context, int fileId, Building building, out int id) { id = context.InsertBuilding(fileId, building); return true; }
     public static bool TryUpdateBuildingValidity(SqliteWriteContext context, int id, bool valid, string log) { context.UpdateBuildingValidity(id, valid, log); return true; }
 
-    public static bool WriteToSqlite(SqliteWriteContext context, int buildingId, BuildingPart part)
+    public static bool WriteToSqlite(in Precision precision, SqliteWriteContext context, int buildingId, BuildingPart part)
     {
         if (!part.HasValidLayout()) throw new InvalidOperationException("BuildingPart has inconsistent geometry offsets.");
         int partId = context.InsertPart(buildingId, part);
@@ -260,7 +261,7 @@ public static class WriteSqlite
                     int pointStart = part.RingPointIndices[globalRing];
                     int pointEnd = part.RingPointIndices[globalRing + 1];
                     context.InsertRing(polygonId, localRing, polygon.LinearRings[localRing],
-                        FormatPosList(part.Points.AsSpan(pointStart, pointEnd - pointStart), part.Anchor));
+                        FormatPosList(in precision, part.Points.AsSpan(pointStart, pointEnd - pointStart), part.Anchor));
                 }
                 globalPolygon++;
             }
@@ -268,25 +269,25 @@ public static class WriteSqlite
         return true;
     }
 
-    private static string FormatPosList(ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> points,
+    private static string FormatPosList(in Precision precision,
+        ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> points,
         System.Runtime.Intrinsics.Vector256<double> anchor)
     {
         if (points.IsEmpty) return string.Empty;
         var builder = new StringBuilder((points.Length + 1) * 48);
-        Append(points, anchor, builder);
-        Append(points[..1], anchor, builder);
+        Append(precision, points, anchor, builder);
+        Append(precision, points[..1], anchor, builder);
         return builder.ToString();
 
-        static void Append(ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> values,
+        static void Append(Precision precision,
+            ReadOnlySpan<System.Runtime.Intrinsics.Vector256<double>> values,
             System.Runtime.Intrinsics.Vector256<double> anchor, StringBuilder target)
         {
             foreach (var relative in values)
             {
                 var point = relative + anchor;
                 if (target.Length > 0) target.Append(' ');
-                target.Append(point[0].ToString("R", CultureInfo.InvariantCulture)).Append(' ')
-                    .Append(point[1].ToString("R", CultureInfo.InvariantCulture)).Append(' ')
-                    .Append(point[2].ToString("R", CultureInfo.InvariantCulture));
+                target.Append(precision.FormatXYZ(point));
             }
         }
     }

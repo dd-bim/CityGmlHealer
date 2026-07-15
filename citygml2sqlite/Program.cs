@@ -138,7 +138,7 @@ internal class Program
                                         Console.WriteLine($"    Skipping invalid BuildingPart: {partLabel} ({buildingPart.Quality.ToLogString()})");
 #endif
                                         failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({buildingPart.Quality.ToLogString()}).");
-                                        WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, buildingPart);
+                                        WriteSqlite.WriteToSqlite(in precision, writeContext, buildingSqlId, buildingPart);
                                         continue;
                                     }
 
@@ -169,7 +169,7 @@ internal class Program
                                                 [.. buildingPart.Quality.Issues, healingIssue],
                                                 buildingPart.Quality.Repairs),
                                         };
-                                        WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, failedPart);
+                                        WriteSqlite.WriteToSqlite(in precision, writeContext, buildingSqlId, failedPart);
                                         continue;
                                     }
 
@@ -185,7 +185,7 @@ internal class Program
                                         healedPart.WriteObj(processDirectory, "healed");
 #endif
 
-                                        if (!WriteSqlite.WriteToSqlite(writeContext, buildingSqlId, healedPart))
+                                        if (!WriteSqlite.WriteToSqlite(in precision, writeContext, buildingSqlId, healedPart))
                                         {
                                             Console.WriteLine($"      Error: Failed to write BuildingPart to database.");
                                             failureMessages.Add($"BuildingPart {partLabel}: failed to write to database.");

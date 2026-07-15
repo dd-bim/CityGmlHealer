@@ -38,9 +38,9 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
    - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3).
 
 3. **CityGmlHealer** — der eigentliche Heilungsalgorithmus.
-   - `Healer.TryHeal(...)`: globale Pipeline aus Dedup/Plane-Fit, Surface-Ingest, transaktionalem Stitching, kollinearer Randangleichung, Lochschluss, Surface-Merge, solid-weiter Kantenvereinfachung, Koordinaturreparatur und Export. Die Kantenvereinfachung entfernt einen Vertex stets gemeinsam aus allen angrenzenden Surfaces und trianguliert diese vor dem Commit vollständig neu.
+   - `Healer.TryHeal(...)`: globale Pipeline aus Dedup/Plane-Fit, Surface-Ingest, transaktionalem Stitching, kollinearer Randangleichung, Lochschluss, Surface-Merge, solid-weiter Kantenvereinfachung, Koordinaturreparatur und Export. Die Kantenvereinfachung entfernt einen Vertex stets gemeinsam aus allen angrenzenden Surfaces und trianguliert diese vor dem Commit vollständig neu. CoordinateRepair löst jeden Vertex auf dem `decimals`-Raster gegen alle verbindlichen Ebenen; nicht gemeinsam erfüllbare Surface-Zwänge werden priorisiert gelockert und bei Bedarf als Dreieckspolygone derselben semantischen Surface exportiert.
    - `Mesh/SolidMesh*`: ein gemeinsames, indexbasiertes Dreiecksnetz für das gesamte BuildingPart. Alle Flächen verwenden globale Punktindizes; constrained Delaunay-Operationen arbeiten auf flachen `int`-Arrays mit Ghost-Dreiecken und Integer-Raster.
-   - `Healing/`: getrennte Pipelinephasen; `Export/SurfaceExport` erzeugt je Solid-Komponente ein Ausgabe-BuildingPart.
+   - `Healing/`: getrennte Pipelinephasen; `Export/SurfaceExport` erzeugt je Solid-Komponente ein Ausgabe-BuildingPart. Der SQLite-Export rundet absolute Koordinaten auf `Precision.Decimals`; der beim Import erzeugte Anchor liegt deshalb selbst auf diesem Raster.
 
 4. **citygml2sqlite** — CLI (`Program.cs`): Argument-Parsing, Datei-Schleife, Fortschrittsausgabe, Erfolgs-/Fehlerstatistik.
 

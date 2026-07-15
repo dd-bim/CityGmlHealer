@@ -65,6 +65,19 @@ public sealed class SurfaceBlock
     public readonly List<PlaneFitGroup> PlaneFitGroups = [];
 
     /// <summary>
+    /// Die urspruengliche Blockebene ist fuer die finale Koordinate nicht mehr verbindlich. Bei
+    /// bereits dreieckigen Polygonen genuegt diese Markierung; groessere Polygone setzen zusaetzlich
+    /// <see cref="ExportAsTriangles"/>.
+    /// </summary>
+    public bool PlaneConstraintRelaxed;
+
+    /// <summary>
+    /// Exportiert jedes reale CDT-Dreieck als eigenes Polygon innerhalb derselben semantischen
+    /// CityGML-Surface. Surface-ID, Typ und Attribute bleiben dabei erhalten.
+    /// </summary>
+    public bool ExportAsTriangles;
+
+    /// <summary>
     /// Kompatible Gesamtsicht aller klassifizierten Surface-Ränder: zuerst Exterior-, danach
     /// Interior-Ringe. Jeder Wert adressiert EINE fixierte Halbkante auf der realen Seite der
     /// Real↔Ghost-Grenze (Dreieck*3+gegenüberliegende Ecke). Die semantisch eindeutigen Quellen sind

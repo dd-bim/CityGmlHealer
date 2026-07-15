@@ -18,13 +18,9 @@ namespace CityGmlHealer.Export;
 /// kann in mehrere, sich höchstens an einzelnen Kanten berührende Solids zerfallen (Nutzer-Erkenntnis,
 /// siehe <c>Healing.Stitching</c>-Typ-Doku) -- jede Komponente wird ein EIGENES Ausgabe-BuildingPart.
 ///
-/// Ein <see cref="Polygon"/> braucht nur seine RANDRINGE (<see cref="LinearRing"/>), keine
-/// Dreiecksdaten -- deshalb genügt hier der Randlauf über <see cref="SurfaceBlock.BoundaryRingStarts"/>
-/// (<see cref="Stitching.TryCollectFixedRing"/>), OHNE Innen-/Außen-Klassifikation der Dreiecke per
-/// Winding Number. Diese Klassifikation wäre nur für eine echte Dreiecks-Vermaschung (z. B. OBJ-Export
-/// mit korrekt ausgeschnittenen Löchern) nötig -- siehe <see cref="SolidMesh.WriteObj"/>, das diesen
-/// einen bekannten Schönheitsfehler (Lochinneres wird mangels Klassifikation mit exportiert) bewusst in
-/// Kauf nimmt, da echte Polygonlöcher in LOD2-Daten praktisch nicht vorkommen.
+/// Normalerweise entsteht aus einem Block ein Randpolygon. Hat <see cref="CoordinateRepair"/> dessen
+/// Ebenenzwang gelockert, werden dagegen alle realen CDT-Dreiecke als einzelne Polygone INNERHALB
+/// derselben semantischen Surface ausgegeben. GML-ID, Typ und Attribute der Surface bleiben erhalten.
 /// </summary>
 public static class SurfaceExport
 {
@@ -65,7 +61,7 @@ public static class SurfaceExport
                 ? (string.IsNullOrEmpty(original.PartGmlId) ? $"solid{solidNumber}" : $"{original.PartGmlId}_solid{solidNumber}")
                 : original.PartGmlId;
 
-            if (!TryBuildOnePart(mesh, original, blocks, partGmlId, out var part))
+            if (!TryBuildOnePart(in precision, mesh, original, blocks, partGmlId, out var part))
                 return false;
             results.Add(part);
         }
@@ -75,6 +71,7 @@ public static class SurfaceExport
     }
 
     private static bool TryBuildOnePart(
+        in Precision precision,
         SolidMesh mesh,
         BuildingPart original,
         List<SurfaceBlock> blocks,
@@ -83,7 +80,7 @@ public static class SurfaceExport
     {
         part = original;
 
-        var surfaces = new Surface[blocks.Count];
+        var surfaces = new List<Surface>(blocks.Count);
         var min = Vector256.Create(double.MaxValue);
         var max = Vector256.Create(double.MinValue);
         var points = new List<Vector256<double>>();
@@ -91,47 +88,98 @@ public static class SurfaceExport
         var polygonRingOffsets = new List<int> { 0 };
         var ringPointOffsets = new List<int> { 0 };
 
-        for (int i = 0; i < blocks.Count; i++)
+        foreach (var block in blocks)
         {
-            var block = blocks[i];
             if (block.BoundaryRingStarts.Count == 0)
                 return false; // nach Stitching + HoleClosing sollte jeder verbliebene Block mind. einen Randring haben
-
-            var rings = new LinearRing[block.BoundaryRingStarts.Count];
-            for (int r = 0; r < block.BoundaryRingStarts.Count; r++)
-            {
-                if (!Stitching.TryCollectFixedRing(mesh, block, block.BoundaryRingStarts[r], out var ringHalfEdges))
-                    return false;
-
-                for (int k = 0; k < ringHalfEdges.Length; k++)
-                {
-                    var p = mesh.GetFinalPoint(block, mesh.OriginVertex(ringHalfEdges[k]));
-                    points.Add(p);
-                    min = Vector256.Min(min, p);
-                    max = Vector256.Max(max, p);
-                }
-                ringPointOffsets.Add(points.Count);
-                rings[r] = new LinearRing(QualityResult.Valid);
-            }
-            polygonRingOffsets.Add(ringPointOffsets.Count - 1);
-            surfacePolygonOffsets.Add(polygonRingOffsets.Count - 1);
 
             var sourceSurface = block.SourceSurfaceIndex >= 0 && block.SourceSurfaceIndex < original.Surfaces.Length
                 ? original.Surfaces[block.SourceSurfaceIndex]
                 : null;
-
-            var polygonGmlId = sourceSurface?.Polygons.Length > 0
+            string basePolygonId = sourceSurface?.Polygons.Length > 0
                 ? sourceSurface.Polygons[0].GmlId
                 : $"healed_{block.Index}";
 
-            var polygon = new Polygon(polygonGmlId, QualityResult.Valid, rings);
+            var polygons = new List<Polygon>();
+            bool exportTriangles = block.ExportAsTriangles || block.ExteriorBoundaryRingStarts.Count != 1;
+            if (exportTriangles)
+            {
+                int triangleNumber = 0;
+                foreach (int triangle in block.TriangleIndices.Order())
+                {
+                    if (mesh.IsGhostTriangle(triangle))
+                        continue;
+                    int baseVertex = triangle * 3;
+                    int aVertex = mesh.TriVerts[baseVertex];
+                    int bVertex = mesh.TriVerts[baseVertex + 1];
+                    int cVertex = mesh.TriVerts[baseVertex + 2];
+                    var a = mesh.GetFinalPoint(block, aVertex);
+                    var b = mesh.GetFinalPoint(block, bVertex);
+                    var c = mesh.GetFinalPoint(block, cVertex);
+                    var cross = (b - a).CrossProduct(c - a);
+                    double signedDoubleArea = Vector256.Dot(cross, block.Plane.Normal);
+                    if (!(signedDoubleArea > precision.DecimalsThresholdSquared))
+                        return false;
 
-            surfaces[i] = new Surface(
+                    AddPoint(a); AddPoint(b); AddPoint(c);
+                    ringPointOffsets.Add(points.Count);
+                    polygonRingOffsets.Add(ringPointOffsets.Count - 1);
+                    triangleNumber++;
+                    polygons.Add(new Polygon($"{basePolygonId}__triangle_{triangleNumber}",
+                        QualityResult.Valid, [new LinearRing(QualityResult.Valid)]));
+                }
+                if (polygons.Count == 0)
+                    return false;
+            }
+            else
+            {
+                var starts = new List<int>(1 + block.InteriorBoundaryRingStarts.Count)
+                {
+                    block.ExteriorBoundaryRingStarts[0]
+                };
+                starts.AddRange(block.InteriorBoundaryRingStarts);
+                var rings = new LinearRing[starts.Count];
+                for (int ringIndex = 0; ringIndex < starts.Count; ringIndex++)
+                {
+                    if (!Stitching.TryCollectFixedRing(mesh, block, starts[ringIndex], out var ringHalfEdges))
+                        return false;
+                    var ringPoints = new Vector256<double>[ringHalfEdges.Length];
+                    var uniqueGridPoints = new HashSet<(double x, double y, double z)>();
+                    for (int pointIndex = 0; pointIndex < ringHalfEdges.Length; pointIndex++)
+                    {
+                        var point = mesh.GetFinalPoint(block, mesh.OriginVertex(ringHalfEdges[pointIndex]));
+                        ringPoints[pointIndex] = point;
+                        if (!uniqueGridPoints.Add((point[0], point[1], point[2])))
+                            return false; // Rundung darf keine zwei Ringvertices kollabieren lassen.
+                    }
+                    if (VectorExtensions.CalculatePolygonArea(ringPoints, block.Plane.Normal)
+                        <= precision.DecimalsThresholdSquared)
+                        return false;
+                    foreach (var point in ringPoints)
+                        AddPoint(point);
+                    ringPointOffsets.Add(points.Count);
+                    rings[ringIndex] = new LinearRing(QualityResult.Valid);
+                }
+                polygonRingOffsets.Add(ringPointOffsets.Count - 1);
+                polygons.Add(new Polygon(basePolygonId, QualityResult.Valid, rings));
+            }
+            surfacePolygonOffsets.Add(polygonRingOffsets.Count - 1);
+
+            surfaces.Add(new Surface(
                 block.SurfaceType,
                 sourceSurface?.GmlId ?? $"healed_{block.Index}",
-                sourceSurface?.Attributes ?? [],
+                sourceSurface is null
+                    ? []
+                    : new Dictionary<string, string>(sourceSurface.Attributes, StringComparer.Ordinal),
                 QualityResult.Valid,
-                [polygon]);
+                [.. polygons]));
+
+            void AddPoint(Vector256<double> point)
+            {
+                points.Add(point);
+                min = Vector256.Min(min, point);
+                max = Vector256.Max(max, point);
+            }
         }
 
         var repair = new RepairAction(QualityCodes.SurfacesChanged, RepairOutcome.Applied,
@@ -147,7 +195,7 @@ public static class SurfaceExport
             SurfacePolygonIndices = [.. surfacePolygonOffsets],
             PolygonRingIndices = [.. polygonRingOffsets],
             RingPointIndices = [.. ringPointOffsets],
-            Surfaces = surfaces,
+            Surfaces = [.. surfaces],
         };
         return true;
     }

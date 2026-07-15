@@ -33,14 +33,19 @@ namespace CityGmlHealer;
 ///   Plane-Fit durch vollständige Neu-Triangulation der vereinigten Randpolygone. Gemeinsame Nähte,
 ///   innere Strukturen und reine Seam-Vertices entfallen; 3D-Punkte werden dabei NICHT bewegt. Eine
 ///   Lochflaeche (SurfaceType.None) darf dabei mit JEDEM Nachbarn verschmelzen (nicht nur
-///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ.</item>
+///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ. Zwei urspruengliche
+///   attribuierte Surfaces werden nicht verschmolzen, weil geometrieabhaengige Attribute dadurch
+///   unbemerkt veralten koennten.</item>
 /// <item><see cref="CollinearCleanup"/> als eigene solid-weite Vereinfachungsphase: Jede physische
 ///   Solidkante wird auf entfernbaren Zwischenvertices untersucht. Bei einem Treffer werden alle
 ///   angrenzenden Surfaces gemeinsam und transaktional ohne diesen Vertex neu trianguliert. Dieser
 ///   Schritt kann das Solid erheblich vereinfachen und liegt bewusst erst nach Stitching, Lochschluss
 ///   und Merge, weil diese Phasen jeden Punkt noch als moeglichen Kantenmatch benoetigen.</item>
-/// <item><see cref="CoordinateRepair"/> (Ende): letzte Stelle, an der 3D-Punkte bewegt werden
-///   (Mehrebenen-Punkte per Ebenenschnitt neu berechnen).</item>
+/// <item><see cref="CoordinateRepair"/> (Ende): bestimmt pro virtueller Vertex-ID genau eine auf
+///   <see cref="Precision.Decimals"/> gerundete Koordinate und validiert sie gegen ALLE verbindlichen
+///   anliegenden Ebenen. Nur unloesbare Plane-Zwaenge werden priorisiert gelockert; betroffene
+///   nicht-dreieckige Surfaces werden als mehrere Dreieckspolygone derselben semantischen Surface
+///   exportiert.</item>
 /// </list>
 /// Lokale 2D-Koordinaten werden nirgends dauerhaft gespeichert, sondern bei Bedarf aus den (bis dahin
 /// unveraenderten) 3D-Punkten ueber <c>Plane.ProjectToLocal</c> neu berechnet.
@@ -101,7 +106,7 @@ public static class Healer
                     return false;
             }
 
-            SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh);
+            SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, buildingPart);
 
             // Eigene Hauptphase: solid-weite Kantenvereinfachung mit gemeinsamer, transaktionaler
             // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.

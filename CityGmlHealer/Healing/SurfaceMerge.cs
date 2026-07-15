@@ -24,14 +24,14 @@ public static class SurfaceMerge
     private readonly record struct CandidatePair(int First, int Second);
     private sealed record RingInfo(VertexRing Ring, Vector128<double>[] Points, double AbsoluteArea);
 
-    public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh)
+    public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh, BuildingPart buildingPart)
     {
         while (true)
         {
             bool mergedAny = false;
             foreach (var candidate in CollectCandidatePairs(mesh))
             {
-                if (!TryMergePair(in precision, mesh, candidate))
+                if (!TryMergePair(in precision, mesh, buildingPart, candidate))
                     continue;
                 mergedAny = true;
 #if DEBUG
@@ -85,13 +85,15 @@ public static class SurfaceMerge
         return result;
     }
 
-    private static bool TryMergePair(in Precision precision, SolidMesh mesh, CandidatePair candidate)
+    private static bool TryMergePair(
+        in Precision precision, SolidMesh mesh, BuildingPart buildingPart, CandidatePair candidate)
     {
         var first = mesh.Blocks[candidate.First];
         var second = mesh.Blocks[candidate.Second];
         if (first.TriangleIndices.Count == 0 || second.TriangleIndices.Count == 0
             || first.ComponentId != second.ComponentId
-            || !TypesCompatible(first.SurfaceType, second.SurfaceType, out var mergedType))
+            || !TypesCompatible(first.SurfaceType, second.SurfaceType, out var mergedType)
+            || !AttributesCompatible(buildingPart, first, second))
             return false;
 
         SurfaceBlock primary, secondary;
@@ -139,6 +141,19 @@ public static class SurfaceMerge
 
         CommitTemporary(mesh, primary, secondary, temporary, mergedType, refitted, groups);
         return true;
+    }
+
+    /// <summary>
+    /// Attribuierte urspruengliche Surfaces werden nicht zusammengefasst: Auch identische Werte
+    /// koennen geometrieabhaengig sein (z. B. Flaecheninhalt) und waeren nach dem Merge veraltet.
+    /// Attributlose Original-Surfaces sowie synthetische Lochflaechen duerfen regulär verschmelzen.
+    /// </summary>
+    private static bool AttributesCompatible(BuildingPart buildingPart, SurfaceBlock first, SurfaceBlock second)
+    {
+        if (first.SourceSurfaceIndex < 0 || second.SourceSurfaceIndex < 0)
+            return true;
+        return buildingPart.Surfaces[first.SourceSurfaceIndex].Attributes.Count == 0
+            && buildingPart.Surfaces[second.SourceSurfaceIndex].Attributes.Count == 0;
     }
 
     private static bool TryFitGroups(

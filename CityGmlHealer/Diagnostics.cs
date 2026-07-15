@@ -23,6 +23,8 @@ public static class HealerDiagnostics
 
     public static int CoordinateRepairApplied;
     public static int CoordinateRepairFailed;
+    public static int CoordinatePlaneConstraintsRelaxed;
+    public static int CoordinateSurfacesTriangulated;
 
     public static void PrintSummary()
     {
@@ -32,7 +34,7 @@ public static class HealerDiagnostics
         Console.WriteLine($"  HoleClosing: {HolesFilledViaPlane} via gemeinsamer Ebene, {HolesFilledViaEarClip} via Ear-Clipping, {HoleFillFailed} fehlgeschlagen");
         Console.WriteLine($"  SurfaceMerge: {SurfaceMerges} koplanare Nachbarn verschmolzen");
         Console.WriteLine($"  CollinearCleanup: {CollinearVerticesRemoved} Solidkanten-Vertices entfernt, {CollinearVerticesSkipped} transaktional verworfen");
-        Console.WriteLine($"  CoordinateRepair: {CoordinateRepairApplied} Vertices neu berechnet, {CoordinateRepairFailed} Kombinationen verworfen (parallel/zu grosse Abweichung)");
+        Console.WriteLine($"  CoordinateRepair: {CoordinateRepairApplied} Rastervertices neu berechnet, {CoordinatePlaneConstraintsRelaxed} Plane-Zwaenge gelockert, {CoordinateSurfacesTriangulated} Surfaces als Dreiecke exportiert, {CoordinateRepairFailed} fehlgeschlagen");
     }
 }
 #endif
