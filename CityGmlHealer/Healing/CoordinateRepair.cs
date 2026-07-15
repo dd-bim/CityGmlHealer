@@ -10,7 +10,7 @@ using System.Runtime.Intrinsics;
 namespace CityGmlHealer.Healing;
 
 /// <summary>
-/// Phase 8 (Ende): letzte Stelle, an der 3D-Punkte bewegt werden. Vertices, an denen mehrere Flächen
+/// Phase 7 (Ende): letzte Stelle, an der 3D-Punkte bewegt werden. Vertices, an denen mehrere Flächen
 /// mit unterschiedlichen Ebenen zusammentreffen, werden per <see cref="Plane.TryIntersectTwo"/>
 /// (genau 2 anliegende Flächen) bzw. <see cref="Plane.TryIntersectThree"/> (genau 3, oder eine daraus
 /// ausgewählte Teilmenge bei ≥4) neu berechnet und als finale Realisation der virtuellen Vertex-ID

@@ -21,10 +21,6 @@ public static class HealerDiagnostics
     public static int CollinearVerticesRemoved;
     public static int CollinearVerticesSkipped;
 
-    // Feingranulare Fehlschlagsgruende innerhalb SolidMesh.TryRemoveVertex.
-    public static int CollinearFail_GridFailed;
-    public static int CollinearFail_FlipFailed;
-
     public static int CoordinateRepairApplied;
     public static int CoordinateRepairFailed;
 
@@ -35,8 +31,7 @@ public static class HealerDiagnostics
         Console.WriteLine($"  BoundaryAlignment: {BoundaryVerticesInserted} kollineare Randvertices eingefuegt");
         Console.WriteLine($"  HoleClosing: {HolesFilledViaPlane} via gemeinsamer Ebene, {HolesFilledViaEarClip} via Ear-Clipping, {HoleFillFailed} fehlgeschlagen");
         Console.WriteLine($"  SurfaceMerge: {SurfaceMerges} koplanare Nachbarn verschmolzen");
-        Console.WriteLine($"  CollinearCleanup: {CollinearVerticesRemoved} Vertices entfernt, {CollinearVerticesSkipped} Kandidaten uebersprungen (reflex/nicht-uniform)");
-        Console.WriteLine($"    davon Grid={CollinearFail_GridFailed}, Flip/Endstruktur={CollinearFail_FlipFailed}");
+        Console.WriteLine($"  CollinearCleanup: {CollinearVerticesRemoved} Solidkanten-Vertices entfernt, {CollinearVerticesSkipped} transaktional verworfen");
         Console.WriteLine($"  CoordinateRepair: {CoordinateRepairApplied} Vertices neu berechnet, {CoordinateRepairFailed} Kombinationen verworfen (parallel/zu grosse Abweichung)");
     }
 }

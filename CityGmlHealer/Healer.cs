@@ -34,8 +34,11 @@ namespace CityGmlHealer;
 ///   innere Strukturen und reine Seam-Vertices entfallen; 3D-Punkte werden dabei NICHT bewegt. Eine
 ///   Lochflaeche (SurfaceType.None) darf dabei mit JEDEM Nachbarn verschmelzen (nicht nur
 ///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ.</item>
-/// <item>Kollinearpunkt-Bereinigung -- ERST jetzt (nicht vorher, siehe Nutzer-Vorgabe), weil Stitching
-///   jeden Punkt als moeglichen Kantenmatch braucht.</item>
+/// <item><see cref="CollinearCleanup"/> als eigene solid-weite Vereinfachungsphase: Jede physische
+///   Solidkante wird auf entfernbaren Zwischenvertices untersucht. Bei einem Treffer werden alle
+///   angrenzenden Surfaces gemeinsam und transaktional ohne diesen Vertex neu trianguliert. Dieser
+///   Schritt kann das Solid erheblich vereinfachen und liegt bewusst erst nach Stitching, Lochschluss
+///   und Merge, weil diese Phasen jeden Punkt noch als moeglichen Kantenmatch benoetigen.</item>
 /// <item><see cref="CoordinateRepair"/> (Ende): letzte Stelle, an der 3D-Punkte bewegt werden
 ///   (Mehrebenen-Punkte per Ebenenschnitt neu berechnen).</item>
 /// </list>
@@ -100,7 +103,10 @@ public static class Healer
 
             SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh);
 
-            CollinearCleanup.RemoveRedundantVertices(in precision, mesh);
+            // Eigene Hauptphase: solid-weite Kantenvereinfachung mit gemeinsamer, transaktionaler
+            // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.
+            if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh))
+                return false;
 
             if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh))
                 return false;

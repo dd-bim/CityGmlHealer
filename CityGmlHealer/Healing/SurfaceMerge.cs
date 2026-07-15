@@ -10,7 +10,7 @@ using System.Runtime.Intrinsics;
 namespace CityGmlHealer.Healing;
 
 /// <summary>
-/// Verschmilzt ausschließlich direkt benachbarte, bereits gestitchte Surfaces derselben Solid-
+/// Phase 5: Verschmilzt ausschließlich direkt benachbarte, bereits gestitchte Surfaces derselben Solid-
 /// Komponente. Zulässig sind gleiche <see cref="SurfaceType"/>s sowie Kombinationen mit einer durch
 /// <see cref="HoleClosing"/> erzeugten <see cref="SurfaceType.None"/>-Fläche.
 ///
