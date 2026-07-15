@@ -1,8 +1,10 @@
 using CityGmlElements.Elements;
+using CityGmlGeometry;
 
 using CityGmlHealer.Mesh;
 
 using System.Linq;
+using System.Runtime.Intrinsics;
 
 namespace CityGmlHealer.Healing;
 
@@ -21,11 +23,20 @@ namespace CityGmlHealer.Healing;
 /// Unkritisch an dieser Stelle, weil noch keine Cross-Block-Twin-Verknüpfung existiert.
 ///
 /// Randkanten mit nur EINEM Eigentümer sind ein echtes Loch im Solid (an <see cref="HoleClosing"/>
-/// delegiert). Randkanten mit ≥3 Eigentümern sind non-manifold -- noch nicht behandelt, siehe TODO
-/// unten.
+/// delegiert). Kanten mit ≥3 Eigentümern werden erst nach einer vorläufigen Komponententrennung
+/// ausgewertet: liefert jede unabhängig verbundene Shell genau zwei Eigentümer, bleiben die sich an
+/// dieser Kante berührenden Solids getrennt; jede andere Aufteilung ist mehrdeutig und wird ohne
+/// Änderung des Mesh abgelehnt.
+///
+/// Die gesamte Methode arbeitet transaktional: Paarungen, Komponenten, Flip-Paritäten und
+/// FullyStitched-Status entstehen zunächst nur in Scratch-Arrays. Erst wenn ALLE Prüfungen erfolgreich
+/// waren, werden Block-Metadaten und gegebenenfalls Winding/Plane gemeinsam aktualisiert.
 /// </summary>
 public static class Stitching
 {
+    private readonly record struct EdgeOwner(int Block, int HalfEdge);
+    private readonly record struct SurfacePair(EdgeOwner First, EdgeOwner Second, bool SameDirection);
+
     /// <summary>
     /// <paramref name="openHalfEdges"/> sammelt alle Randkanten mit genau EINEM Eigentümer (echte
     /// Löcher im Solid) -- Rohmaterial für <see cref="HoleClosing"/>, das daraus geschlossene
@@ -55,87 +66,130 @@ public static class Stitching
         }
 
         // 2. Randkanten solid-weit nach ungeordnetem Vertex-Paar gruppieren.
-        var owners = new Dictionary<(int, int), List<(int block, int halfEdge)>>();
+        var owners = new Dictionary<(int, int), List<EdgeOwner>>();
+        var seenBoundaryEdges = new BitSet(mesh.TriangleCount * 3);
         for (int bi = 0; bi < blockCount; bi++)
         {
             foreach (var ring in ringsPerBlock[bi])
             {
                 foreach (int he in ring)
                 {
+                    if (seenBoundaryEdges.Contains(he))
+                        return false;
+                    seenBoundaryEdges.Set(he);
                     int a = mesh.OriginVertex(he), b = mesh.DestVertex(he);
                     var key = a < b ? (a, b) : (b, a);
                     if (!owners.TryGetValue(key, out var list))
                         owners[key] = list = [];
-                    list.Add((bi, he));
+                    list.Add(new EdgeOwner(bi, he));
                 }
             }
         }
 
-        // 2b. Isolierte Blöcke: KEINE einzige Kante irgendeines Rings hat einen zweiten Eigentümer --
-        //     dieser Block hat ueberhaupt keine Verbindung zum Rest des Solids gefunden. Typischer Fall:
-        //     eine koplanare Doppelabdeckung (Gaube/Schornstein als eigene, redundante Flaeche exakt auf
-        //     einer anderen Flaeche) -- siehe OverlapResolution, das solche Blöcke als Loch in ihren Host
-        //     hineinstanzt. Kein Fehlerfall an sich, nur Rohmaterial für die nächste Phase.
-        for (int bi = 0; bi < blockCount; bi++)
+        // 3. Zuerst nur zweifelsfreie Zweiergruppen paaren. Gruppen mit >=3 Eigentümern werden erst
+        // nach dieser vorläufigen Komponententrennung betrachtet: bei zwei sich nur an einer Kante
+        // berührenden Solids liegen dann idealerweise je zwei Eigentümer in jeder Komponente.
+        var parent = new int[blockCount];
+        var rank = new byte[blockCount];
+        for (int i = 0; i < blockCount; i++) parent[i] = i;
+
+        int Find(int value)
         {
-            var rings = ringsPerBlock[bi];
-            if (rings.Count == 0)
-                continue;
-
-            bool anyConnected = false;
-            foreach (var ring in rings)
+            int root = value;
+            while (parent[root] != root) root = parent[root];
+            while (parent[value] != value)
             {
-                foreach (int he in ring)
-                {
-                    if (owners[Key(mesh, he)].Count == 2)
-                    {
-                        anyConnected = true;
-                        break;
-                    }
-                }
-                if (anyConnected) break;
+                int next = parent[value];
+                parent[value] = root;
+                value = next;
             }
-            if (!anyConnected)
-                isolatedBlocks.Add(bi);
+            return root;
         }
 
-        // 3. Adjazenzgraph aus Kanten mit genau 2 Eigentümern; markiert Randkanten mit 1 Eigentümer
-        //    als offen (Loch) und zaehlt Nicht-Manifold-Faelle (>=3 Eigentuemer).
-        var adjacency = new List<(int neighbor, bool sameDirection)>[blockCount];
-        for (int i = 0; i < blockCount; i++) adjacency[i] = [];
+        void Union(int first, int second)
+        {
+            int a = Find(first), b = Find(second);
+            if (a == b) return;
+            if (rank[a] < rank[b]) (a, b) = (b, a);
+            parent[b] = a;
+            if (rank[a] == rank[b]) rank[a]++;
+        }
 
+        var pairs = new List<SurfacePair>();
+        var pairedHalfEdges = new BitSet(mesh.TriangleCount * 3);
+        var ambiguousGroups = new List<List<EdgeOwner>>();
         foreach (var list in owners.Values)
         {
             if (list.Count == 1)
             {
-                openHalfEdges.Add(list[0].halfEdge);
+                openHalfEdges.Add(list[0].HalfEdge);
                 continue;
             }
 
             if (list.Count > 2)
             {
-                // Nutzer-Erkenntnis: eine Kante mit >=3 Eigentuemern bedeutet in der Praxis meist NICHT
-                // eine einzelne non-manifold Flaeche, sondern dass der BuildingPart in Wirklichkeit aus
-                // MEHREREN, sich nur an dieser einen Kante beruehrenden Solids besteht ("kissing
-                // volumes", z. B. zwei koplanare, kuenstlich getrennte Wandstuecke je eigenem Anbau,
-                // deren Naht zufaellig auf Bodenhoehe liegt). Diese Kante wird bewusst NICHT in die
-                // Adjazenz aufgenommen -- jede Seite bleibt in ihrer eigenen Zusammenhangskomponente
-                // (siehe Phase 4/ComponentId), die Kante bleibt in KEINER der beiden Komponenten
-                // "offen" registriert (sie ist ja pro Komponente durch jeweils eine ihrer eigenen
-                // Randketten bereits durchlaufen -- die andere(n) Seite(n) gehoeren zu einer anderen
-                // Komponente und werden dort separat behandelt).
+                ambiguousGroups.Add(list);
                 continue;
             }
 
-            var (b1, he1) = list[0];
-            var (b2, he2) = list[1];
-            bool sameDirection = mesh.OriginVertex(he1) == mesh.OriginVertex(he2);
-            adjacency[b1].Add((b2, sameDirection));
-            adjacency[b2].Add((b1, sameDirection));
+            if (list[0].Block == list[1].Block)
+                return false;
+
+            // Koplanare Flächen, deren reale Dreiecke auf derselben Seite der gemeinsamen Kante
+            // liegen, überdecken sich. Sie sind Overlap-Kandidaten, aber keine Solid-Nachbarn.
+            if (!CanPair(mesh, list[0], list[1]))
+                continue;
+
+            AddPair(mesh, list[0], list[1], pairs, pairedHalfEdges);
+            Union(list[0].Block, list[1].Block);
         }
 
-        // 4. BFS je Zusammenhangskomponente (durch die oben bewusst weggelassenen >=3-Eigentuemer-
-        // Kanten koennen mehrere Solids in einem BuildingPart entstehen, siehe Typ-Doku). Wurzel-Wahl
+        foreach (var group in ambiguousGroups)
+        {
+            var byComponent = new Dictionary<int, List<EdgeOwner>>();
+            foreach (var owner in group)
+            {
+                int component = Find(owner.Block);
+                if (!byComponent.TryGetValue(component, out var componentOwners))
+                    byComponent[component] = componentOwners = [];
+                componentOwners.Add(owner);
+            }
+
+            foreach (var componentOwners in byComponent.Values)
+            {
+                // Eine mehrdeutige geometrische Kante ist nur dann sicher auflösbar, wenn jede
+                // bereits unabhängig ermittelte Shell exakt zwei eigene Randflächen beisteuert.
+                if (componentOwners.Count != 2
+                    || componentOwners[0].Block == componentOwners[1].Block
+                    || !CanPair(mesh, componentOwners[0], componentOwners[1]))
+                    return false;
+                AddPair(mesh, componentOwners[0], componentOwners[1], pairs, pairedHalfEdges);
+            }
+        }
+
+        // 3b. Isoliert bedeutet jetzt: keine einzige VALIDIERTE Paarung, nicht bloß irgendein
+        // zweiter Eigentümer mit denselben Vertex-IDs. So bleiben koplanare Überdeckungen getrennt.
+        var hasPair = new bool[blockCount];
+        foreach (var pair in pairs)
+        {
+            hasPair[pair.First.Block] = true;
+            hasPair[pair.Second.Block] = true;
+        }
+        for (int bi = 0; bi < blockCount; bi++)
+            if (ringsPerBlock[bi].Count > 0 && !hasPair[bi])
+                isolatedBlocks.Add(bi);
+
+        var adjacency = new List<(int neighbor, bool sameDirection)>[blockCount];
+        for (int i = 0; i < blockCount; i++) adjacency[i] = [];
+        foreach (var pair in pairs)
+        {
+            adjacency[pair.First.Block].Add((pair.Second.Block, pair.SameDirection));
+            adjacency[pair.Second.Block].Add((pair.First.Block, pair.SameDirection));
+        }
+
+        // 4. BFS je validierter Zusammenhangskomponente. Mehrfachkanten verbinden ausschließlich
+        // Eigentümer innerhalb derselben vorläufigen Shell und niemals zwei berührende Solids.
+        // Wurzel-Wahl
         // in drei Staffeln, je die sicherste zuerst:
         //   a) Ground -- Normale konstruktionsbedingt immer nach unten/aussen, nie spiegelbar.
         //   b) Roof mit eindeutig nach oben zeigender Normale (Nutzer-Vorgabe: genauso sicher
@@ -147,21 +201,20 @@ public static class Stitching
         //      (Rohdaten-Konvention: Aussenflaechen zeigen bereits nach aussen).
         var visited = new bool[blockCount];
         var flip = new bool[blockCount];
+        var componentOf = new int[blockCount];
+        Array.Fill(componentOf, -1);
         int componentId = 0;
         var componentMembers = new List<int>();
 
-        bool IsSafeRoot(SurfaceBlock b) =>
-            b.SurfaceType == SurfaceType.Ground || (b.SurfaceType == SurfaceType.Roof && b.Plane.Normal[2] > 0.5);
-
         for (int bi = 0; bi < blockCount; bi++)
         {
-            if (visited[bi] || !IsSafeRoot(mesh.Blocks[bi]))
+            if (visited[bi] || !IsOrientationLocked(mesh.Blocks[bi]))
                 continue;
             componentMembers.Clear();
             if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
                 return false;
             foreach (int m in componentMembers)
-                mesh.Blocks[m].ComponentId = componentId;
+                componentOf[m] = componentId;
             componentId++;
         }
         for (int bi = 0; bi < blockCount; bi++)
@@ -172,16 +225,22 @@ public static class Stitching
             if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
                 return false;
             foreach (int m in componentMembers)
-                mesh.Blocks[m].ComponentId = componentId;
+                componentOf[m] = componentId;
             componentId++;
         }
 
-        // 5. Ergebnis anwenden -- FullyStitched ZUERST bestimmen (Key ist richtungsunabhängig, aber
-        //    übersichtlicher vor dem Flip berechnet), dann erst die Dreiecke drehen.
+        // 5. Ergebnis vollständig im Scratch-Zustand fertigstellen, danach gemeinsam anwenden.
+        var fullyStitched = new bool[blockCount];
+        for (int bi = 0; bi < blockCount; bi++)
+            fullyStitched[bi] = ringsPerBlock[bi].Count > 0
+                && ringsPerBlock[bi].All(ring => ring.All(pairedHalfEdges.Contains));
+
+        // Transaktionaler Commit: erst ab hier wird irgendein dauerhafter Mesh-/Blockzustand
+        // verändert. Jeder vorherige Fehler hinterlässt das Gesamtmodell bitgenau unverändert.
         for (int bi = 0; bi < blockCount; bi++)
         {
-            mesh.Blocks[bi].FullyStitched = ringsPerBlock[bi].Count > 0
-                && ringsPerBlock[bi].All(ring => ring.All(he => owners[Key(mesh, he)].Count == 2));
+            mesh.Blocks[bi].ComponentId = componentOf[bi];
+            mesh.Blocks[bi].FullyStitched = fullyStitched[bi];
         }
         for (int bi = 0; bi < blockCount; bi++)
         {
@@ -194,11 +253,59 @@ public static class Stitching
         return true;
     }
 
-    private static (int, int) Key(SolidMesh mesh, int halfEdge)
+    private static void AddPair(
+        SolidMesh mesh,
+        EdgeOwner first,
+        EdgeOwner second,
+        List<SurfacePair> pairs,
+        BitSet pairedHalfEdges)
     {
-        int a = mesh.OriginVertex(halfEdge), b = mesh.DestVertex(halfEdge);
-        return a < b ? (a, b) : (b, a);
+        bool sameDirection = mesh.OriginVertex(first.HalfEdge) == mesh.OriginVertex(second.HalfEdge);
+        pairs.Add(new SurfacePair(first, second, sameDirection));
+        pairedHalfEdges.Set(first.HalfEdge);
+        pairedHalfEdges.Set(second.HalfEdge);
     }
+
+    /// <summary>
+    /// Verhindert, dass zwei deckungsgleiche koplanare Flächen allein wegen identischer globaler
+    /// Rand-IDs als Solid-Nachbarn gelten. Bei echten koplanaren Nachbarn zeigen die beiden
+    /// flächeninneren Richtungen quer zur gemeinsamen Kante voneinander weg; bei einer Überdeckung
+    /// zeigen sie auf dieselbe Seite. Nicht-koplanare Flächen dürfen regulär gepaart werden.
+    /// </summary>
+    private static bool CanPair(SolidMesh mesh, EdgeOwner first, EdgeOwner second)
+    {
+        var firstBlock = mesh.Blocks[first.Block];
+        var secondBlock = mesh.Blocks[second.Block];
+        if (Math.Abs(firstBlock.Plane.NormalDot(secondBlock.Plane)) < 1.0 - 1e-8)
+            return true;
+
+        int a = mesh.OriginVertex(first.HalfEdge);
+        int b = mesh.DestVertex(first.HalfEdge);
+        var edge = mesh.GetSearchPoint(b) - mesh.GetSearchPoint(a);
+        double edgeLengthSquared = Vector256.Dot(edge, edge);
+        if (!(edgeLengthSquared > 1e-24))
+            return false;
+
+        var firstMidpoint = (mesh.GetSurfacePoint(firstBlock, a) + mesh.GetSurfacePoint(firstBlock, b)) * 0.5;
+        var secondMidpoint = (mesh.GetSurfacePoint(secondBlock, a) + mesh.GetSurfacePoint(secondBlock, b)) * 0.5;
+        var firstInward = mesh.GetSurfacePoint(firstBlock, mesh.TriVerts[first.HalfEdge]) - firstMidpoint;
+        var secondInward = mesh.GetSurfacePoint(secondBlock, mesh.TriVerts[second.HalfEdge]) - secondMidpoint;
+
+        firstInward -= edge * (Vector256.Dot(firstInward, edge) / edgeLengthSquared);
+        secondInward -= edge * (Vector256.Dot(secondInward, edge) / edgeLengthSquared);
+        double firstLengthSquared = Vector256.Dot(firstInward, firstInward);
+        double secondLengthSquared = Vector256.Dot(secondInward, secondInward);
+        if (!(firstLengthSquared > 1e-24) || !(secondLengthSquared > 1e-24))
+            return false;
+
+        double cosine = Vector256.Dot(firstInward, secondInward)
+            / Math.Sqrt(firstLengthSquared * secondLengthSquared);
+        return cosine < -1e-8;
+    }
+
+    private static bool IsOrientationLocked(SurfaceBlock block)
+        => block.SurfaceType == SurfaceType.Ground
+            || (block.SurfaceType == SurfaceType.Roof && block.Plane.Normal[2] > 0.5);
 
     /// <summary>
     /// BFS-Paritätspropagation ab <paramref name="root"/>: <paramref name="root"/> selbst bekommt
@@ -233,8 +340,8 @@ public static class Stitching
 
                 if (!visited[neighbor])
                 {
-                    if (expectedFlip && mesh.Blocks[neighbor].SurfaceType == SurfaceType.Ground)
-                        return false; // Ground-Flaechen duerfen nie gespiegelt werden -- echter Konflikt
+                    if (expectedFlip && IsOrientationLocked(mesh.Blocks[neighbor]))
+                        return false; // Ground bzw. sicher aufwärts orientiertes Roof sind gesperrt
 
                     visited[neighbor] = true;
                     flip[neighbor] = expectedFlip;
@@ -252,20 +359,26 @@ public static class Stitching
     }
 
     /// <summary>
-    /// Läuft den Ring ab <paramref name="start"/> (eine fixierte Halbkante dieses Rings) über die
-    /// Fixed-Kanten-Kette ab: von <c>Dest(current)</c> aus wird unter den dort inzidenten Kanten
-    /// dieses Blocks die ANDERE fixierte Halbkante gesucht (die mit <c>current</c> selbst, sofern sie
-    /// dort inzident wäre, wird ausgeschlossen). Bricht sauber ab (liefert <c>false</c>), wenn der
-    /// Ring sich nicht schließt -- Symptom einer nicht-manifold oder anderweitig fehlerhaften Fläche.
+    /// Läuft den Ring ab <paramref name="start"/> über die fixierte Real↔Ghost-Randkette ab. Pro
+    /// Ursprung darf innerhalb des Blocks exakt eine ausgehende Fixed-Kante existieren; eine
+    /// Verzweigung wird als non-manifold abgelehnt, statt willkürlich eine Fortsetzung auszuwählen.
     /// </summary>
     internal static bool TryCollectFixedRing(SolidMesh mesh, SurfaceBlock block, int start, out int[] ring)
     {
-        // Lokale Origin -> [fixierte Halbkanten] Nachschlagetabelle, einmalig für diesen Block.
+        ring = [];
+        if (start < 0 || start >= mesh.TriVerts.Count
+            || !mesh.IsFixed(start)
+            || mesh.TriSurface[SolidMesh.TriangleOf(start)] != block.Index)
+            return false;
+
+        // Lokale Origin -> fixierte Halbkante. Mehr als eine ausgehende Randkante desselben Blocks
+        // an einem Vertex wäre eine Verzweigung/non-manifold Kontur und darf nicht durch willkürliche
+        // Wahl der "ersten" Kante verborgen werden.
         // TriangleIndices statt [Start,Count)-Bereich -- siehe SurfaceBlock.Start-Doku, warum ein
         // reiner Zahlenbereich nach mesh-weitem Slot-Recycling nicht mehr verlässlich ist (genau das
         // war die Ursache für die vielen scheinbar offenen Randkanten bei eigentlich geschlossenen
         // Gebäuden).
-        var byOrigin = new Dictionary<int, List<int>>();
+        var byOrigin = new Dictionary<int, int>();
         foreach (int t in block.TriangleIndices)
         {
             for (int c = 0; c < 3; c++)
@@ -274,48 +387,36 @@ public static class Stitching
                 if (!mesh.IsFixed(he))
                     continue;
                 int origin = mesh.OriginVertex(he);
-                if (!byOrigin.TryGetValue(origin, out var list))
-                    byOrigin[origin] = list = [];
-                list.Add(he);
+                if (origin == SolidMesh.GhostVertex || mesh.DestVertex(he) == SolidMesh.GhostVertex
+                    || !byOrigin.TryAdd(origin, he))
+                    return false;
             }
         }
 
-        var result = new List<int> { start };
+        var result = new List<int>();
+        var visited = new BitSet(mesh.TriangleCount * 3);
         int current = start;
-        int guard = block.TriangleIndices.Count + 16;
+        int guard = byOrigin.Count + 1;
         while (guard-- > 0)
         {
+            if (visited.Contains(current))
+                return false;
+            visited.Set(current);
+            result.Add(current);
+
             int dest = mesh.DestVertex(current);
             if (dest == mesh.OriginVertex(start))
             {
+                if (result.Count < 3)
+                    return false;
                 ring = [.. result];
                 return true;
             }
 
-            if (!byOrigin.TryGetValue(dest, out var candidates))
-            {
-                ring = [];
+            if (!byOrigin.TryGetValue(dest, out current))
                 return false;
-            }
-
-            int next = -1;
-            foreach (int candidate in candidates)
-            {
-                if (candidate == current) continue;
-                next = candidate;
-                break;
-            }
-            if (next < 0)
-            {
-                ring = [];
-                return false;
-            }
-
-            result.Add(next);
-            current = next;
         }
 
-        ring = [];
         return false;
     }
 }
