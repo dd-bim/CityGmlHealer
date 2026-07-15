@@ -5,6 +5,13 @@ using CityGmlGeometry.Planes;
 namespace CityGmlHealer.Mesh;
 
 /// <summary>
+/// Unveränderliche Fit-Stichprobe EINER ursprünglichen oder synthetischen Teil-Surface. Original-
+/// Indizes adressieren BuildingPart.Points; Vertices adressieren virtuelle/generated Mesh-Vertices.
+/// Die Trennung bleibt über Ketten-Merges erhalten, damit Outlier je Teil-Surface geprüft werden.
+/// </summary>
+public sealed record PlaneFitGroup(int[] OriginalPointIndices, int[] Vertices);
+
+/// <summary>
 /// Beschreibt den Dreiecksbereich einer einzelnen Fläche innerhalb der gemeinsamen,
 /// solid-weiten Arrays von <see cref="SolidMesh"/>. Es gibt keine pro-Fläche-Kopie der Topologie
 /// mehr (das war das nie fertiggestellte Muster des Vorgängerprojekts) -- dieser Block IST die
@@ -53,6 +60,8 @@ public sealed class SurfaceBlock
 
     /// <summary>Flächenspezifische Realisation eines virtuellen Vertex in BuildingPart.Points.</summary>
     public readonly Dictionary<int, int> OriginalPointOfVertex = [];
+
+    public readonly List<PlaneFitGroup> PlaneFitGroups = [];
 
     /// <summary>
     /// Kompatible Gesamtsicht aller klassifizierten Surface-Ränder: zuerst Exterior-, danach

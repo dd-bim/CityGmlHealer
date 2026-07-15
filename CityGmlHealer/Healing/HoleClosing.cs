@@ -339,6 +339,7 @@ public static class HoleClosing
             Plane = plane,
             ComponentId = componentId,
         };
+        block.PlaneFitGroups.Add(new PlaneFitGroup([], [.. ring]));
         mesh.Blocks.Add(block);
 
         var originals = new int[ring.Count];

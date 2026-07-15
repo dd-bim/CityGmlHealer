@@ -25,11 +25,18 @@ public readonly struct Precision
 
     public readonly double PlaneThresholdSquared;
 
-    public Precision(int decimals, double pointThreshold, double planeThreshold)
+    /// <summary>Maximaler Outlier-Anteil je unabhängigem Plane-Fit beziehungsweise Teil-Surface.</summary>
+    public readonly double MaxPlaneOutlierRatio;
+
+    public Precision(int decimals, double pointThreshold, double planeThreshold,
+        double maxPlaneOutlierRatio = 1.0 / 3.0)
     {
         Decimals = Math.Clamp(decimals, 0, 9);
         PointThreshold = pointThreshold;
         PlaneThreshold = planeThreshold;
+        MaxPlaneOutlierRatio = double.IsFinite(maxPlaneOutlierRatio)
+            ? Math.Clamp(maxPlaneOutlierRatio, 0.0, 0.95)
+            : 1.0 / 3.0;
 
         double ds = double.Exp10(Decimals);
         DecimalsThreshold = 1.0 / ds;

@@ -17,8 +17,9 @@ public static class PlaneFit
     private static readonly Vector256<double> WorldY = Vector256.Create(0.0, 1.0, 0.0, 0.0);
     private static readonly Vector256<double> WorldZ = Vector256.Create(0.0, 0.0, 1.0, 0.0);
 
-    /// <summary>Mindestanteil an Punkten, der nach Outlier-Verwerfung erhalten bleiben muss.</summary>
-    private const double MinInlierRatio = 1.0 - 0.33333333333333337;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetMaxOutliers(int pointCount, in Precision precision)
+        => (int)Math.Floor(pointCount * precision.MaxPlaneOutlierRatio);
 
     // ---------------------------------------------------------------------
     // Horizontal (Ground): Normale fix (0,0,-1), nur Hoehe (Z) wird gefittet,
@@ -43,7 +44,7 @@ public static class PlaneFit
         foreach (int i in candidateIndices)
             sum += allPoints[i];
 
-        int maxOutliers = (int)(count * (1.0 - MinInlierRatio));
+        int maxOutliers = GetMaxOutliers(count, in precision);
         double thresholdSq = precision.PlaneThresholdSquared;
 
         while (count >= 3)
@@ -115,7 +116,7 @@ public static class PlaneFit
             sumXY = double.FusedMultiplyAdd(p[0], p[1], sumXY);
         }
 
-        int maxOutliers = (int)(count * (1.0 - MinInlierRatio));
+        int maxOutliers = GetMaxOutliers(count, in precision);
         double thresholdSq = precision.PlaneThresholdSquared;
 
         while (count >= 3)
@@ -249,7 +250,7 @@ public static class PlaneFit
                 Vector256.Shuffle(p, VectorExtensions.MaskYZZW), sumCross);
         }
 
-        int maxOutliers = (int)(count * (1.0 - MinInlierRatio));
+        int maxOutliers = GetMaxOutliers(count, in precision);
         double thresholdSq = precision.PlaneThresholdSquared;
 
         while (count >= 3)
@@ -325,42 +326,46 @@ public static class PlaneFit
             normal = -normal;
     }
 
-    public static bool TryMergePlanes(
-        ReadOnlySpan<Vector256<double>> points,
+    /// <summary>
+    /// Fittet eine gemeinsame Ebene, lässt Outlier aber zusätzlich für JEDE durch
+    /// <paramref name="groupOffsets"/> beschriebene ursprüngliche Teil-Surface separat zu. Damit kann
+    /// eine kleine Gruppe nicht vollständig im Outlier-Budget einer großen Nachbarfläche verschwinden.
+    /// </summary>
+    public static bool TryGrouped(
         in Precision precision,
-        in Plane p1, in Plane p2,
+        ReadOnlySpan<Vector256<double>> points,
+        ReadOnlySpan<int> groupOffsets,
         PlaneKind kind,
         out Plane merged)
     {
-        var union = new ulong[Math.Max(p1.FitPointIndices.Length, p2.FitPointIndices.Length)];
-        BitSetS.Union(p1.FitPointIndices, p2.FitPointIndices, union);
-        var candidates = new BitSet(union, BitSetS.Count(union));
-        var sourceUnion = new ulong[Math.Max(p1.SourcePointIndices.Length, p2.SourcePointIndices.Length)];
-        BitSetS.Union(p1.SourcePointIndices, p2.SourcePointIndices, sourceUnion);
-        var sources = new BitSet(sourceUnion, BitSetS.Count(sourceUnion));
+        merged = default;
+        if (points.Length < 3 || groupOffsets.Length < 2 || groupOffsets[0] != 0
+            || groupOffsets[^1] != points.Length)
+            return false;
+
+        var candidates = new BitSet(points.Length);
+        for (int i = 0; i < points.Length; i++) candidates.Set(i);
         bool result = kind switch
         {
-            PlaneKind.Horizontal => TryHorizontal(in precision,points, candidates, out merged, sources),
-            PlaneKind.Vertical => TryVertical(in precision, points, candidates, out merged, sources),
-            _ => TryGeneral(in precision, points, candidates, out merged, sources),
+            PlaneKind.Horizontal => TryHorizontal(in precision, points, candidates, out merged, new BitSet()),
+            PlaneKind.Vertical => TryVertical(in precision, points, candidates, out merged, new BitSet()),
+            _ => TryGeneral(in precision, points, candidates, out merged, new BitSet()),
         };
         if (!result)
-        {
             return false;
-        }
-        // Der Fit hat eine kanonische Richtung; innerhalb eines bereits orientierten Solids muss
-        // die zusammengefuehrte Ebene jedoch die Orientierung der primaeren Flaeche beibehalten.
-        if (kind != PlaneKind.Horizontal && merged.NormalDot(p1) < 0)
-            merged = merged.Flipped();
-        int maxOutliers = (int)(BitSetS.Count(p1.FitPointIndices) * (1.0 - MinInlierRatio));
-        BitSetS.Intersect(merged.FitOutliers, p1.FitPointIndices, union);
-        if(BitSetS.Count(union) > maxOutliers)
+
+        for (int group = 0; group < groupOffsets.Length - 1; group++)
         {
-            return false;
+            int start = groupOffsets[group], end = groupOffsets[group + 1];
+            if (start < 0 || end <= start || end > points.Length)
+                return false;
+            int outlierCount = 0;
+            for (int i = start; i < end; i++)
+                if (BitSetS.Contains(merged.FitOutliers, i)) outlierCount++;
+            if (outlierCount > GetMaxOutliers(end - start, in precision))
+                return false;
         }
-        maxOutliers = (int)(BitSetS.Count(p2.FitPointIndices) * (1.0 - MinInlierRatio));
-        BitSetS.Intersect(merged.FitOutliers, p2.FitPointIndices, union);
-        return BitSetS.Count(union) <= maxOutliers;
+        return true;
     }
 
 }

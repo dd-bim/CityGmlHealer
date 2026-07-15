@@ -42,6 +42,7 @@ public static class SurfaceIngest
                 Start = mesh.TriangleCount,
                 Plane = data.Plane,
             };
+            AddFitGroup(block, data);
             mesh.Blocks.Add(block);
 
             if (!TryIngestOne(in precision, mesh, block, data))
@@ -186,6 +187,36 @@ public static class SurfaceIngest
                 return false;
         }
         return true;
+    }
+
+    private static void AddFitGroup(SurfaceBlock block, SurfaceRingData data)
+    {
+        var originals = new List<int>();
+        var vertices = new List<int>();
+        var seenOriginals = new HashSet<int>();
+        var seenVertices = new HashSet<int>();
+        void AddRing(VertexRing ring)
+        {
+            for (int i = 0; i < ring.Vertices.Length; i++)
+            {
+                int original = ring.OriginalPointIndices[i];
+                if (original >= 0)
+                {
+                    if (seenOriginals.Add(original)) originals.Add(original);
+                }
+                else if (seenVertices.Add(ring.Vertices[i]))
+                {
+                    vertices.Add(ring.Vertices[i]);
+                }
+            }
+        }
+
+        foreach (var polygon in data.Polygons)
+        {
+            AddRing(polygon.Exterior);
+            foreach (var hole in polygon.Holes) AddRing(hole);
+        }
+        block.PlaneFitGroups.Add(new PlaneFitGroup([.. originals], [.. vertices]));
     }
 
     /// <summary>

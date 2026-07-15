@@ -29,8 +29,9 @@ namespace CityGmlHealer;
 ///   keine Loch-Sonderregeln braucht; ein echtes Loch wird genau wie eine
 ///   normale Flaechen-Erzeugung behandelt (Ghost-Randkette gibt die Polygongrenze vor, ihre Punkte
 ///   die Ebene), neue Flaeche bekommt <see cref="CityGmlElements.Elements.SurfaceType.None"/>.</item>
-/// <item><see cref="SurfaceMerge"/>: koplanare, gestitchte Nachbarn verschmelzen -- reine
-///   Netzoperation (fixierte Kante + ueberfluessige Vertices entfernen), KEINE Punktbewegung. Eine
+/// <item><see cref="SurfaceMerge"/>: koplanare, gestitchte Nachbarn verschmelzen nach gruppiertem
+///   Plane-Fit durch vollständige Neu-Triangulation der vereinigten Randpolygone. Gemeinsame Nähte,
+///   innere Strukturen und reine Seam-Vertices entfallen; 3D-Punkte werden dabei NICHT bewegt. Eine
 ///   Lochflaeche (SurfaceType.None) darf dabei mit JEDEM Nachbarn verschmelzen (nicht nur
 ///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ.</item>
 /// <item>Kollinearpunkt-Bereinigung -- ERST jetzt (nicht vorher, siehe Nutzer-Vorgabe), weil Stitching

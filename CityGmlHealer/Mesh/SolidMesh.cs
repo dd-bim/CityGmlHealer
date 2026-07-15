@@ -55,6 +55,7 @@ public sealed partial class SolidMesh
 
     public ReadOnlySpan<Vector256<double>> OriginalPoints => _originalPoints;
     public int VertexCount => (_vertexMap?.VertexCount ?? 0) + _generatedPoints.Count;
+    internal int GeneratedVertexCount => _generatedPoints.Count;
 
     /// <summary>
     /// Absolute Bounding-Box-Mitte des BuildingParts. Sie wird bereits beim Import bestimmt und
@@ -97,6 +98,17 @@ public sealed partial class SolidMesh
         int vertex = _vertexMap.VertexCount + _generatedPoints.Count;
         _generatedPoints.Add(point);
         return vertex;
+    }
+
+    internal void TruncateGeneratedVertices(int count)
+    {
+        if ((uint)count > (uint)_generatedPoints.Count)
+            throw new ArgumentOutOfRangeException(nameof(count));
+        if (count == _generatedPoints.Count) return;
+        int firstRemovedVertex = _vertexMap.VertexCount + count;
+        _generatedPoints.RemoveRange(count, _generatedPoints.Count - count);
+        foreach (int vertex in _resolvedPoints.Keys.Where(vertex => vertex >= firstRemovedVertex).ToArray())
+            _resolvedPoints.Remove(vertex);
     }
 
     public Vector256<double> GetSearchPoint(int vertex)
