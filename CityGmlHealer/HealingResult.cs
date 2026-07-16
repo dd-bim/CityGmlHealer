@@ -35,9 +35,9 @@ public sealed record HealingResult(
         HealingPhase? phase,
         string reason,
         params QualityParameter[] details)
-        => CreateFailure(source, status, phase, reason,
-            new GeometryTarget(GeometryTargetKind.BuildingPart,
-                source.PartGmlId ?? source.BuildingGmlId), details);
+        => new(status, phase, [source],
+            [BuildIssue(new GeometryTarget(GeometryTargetKind.BuildingPart,
+                source.PartGmlId ?? source.BuildingGmlId), phase, reason, details)]);
 
     internal static HealingResult FailureAt(
         BuildingPart source,
@@ -46,15 +46,34 @@ public sealed record HealingResult(
         string reason,
         GeometryTarget target,
         params QualityParameter[] details)
-        => CreateFailure(source, status, phase, reason, target, details);
+        => new(status, phase, [source], [BuildIssue(target, phase, reason, details)]);
 
-    private static HealingResult CreateFailure(
-        BuildingPart source,
+    /// <summary>
+    /// Building-weites Gegenstück zu <see cref="Failure"/>: <see cref="BuildingParts"/> trägt ALLE
+    /// ursprünglichen Teile des Buildings (nicht nur eines), da eine Building-weite Heilung entweder
+    /// ganz gelingt oder ganz scheitert -- passend zur ohnehin schon vor der Umstellung geltenden
+    /// Alles-oder-nichts-Ausgabesemantik in <c>citygml2sqlite/Program.cs</c>.
+    /// </summary>
+    internal static HealingResult FailureForBuilding(
+        Building building,
         HealingStatus status,
         HealingPhase? phase,
         string reason,
+        params QualityParameter[] details)
+        => new(status, phase, building.BuildingParts,
+            [BuildIssue(new GeometryTarget(GeometryTargetKind.Building, building.GmlId), phase, reason, details)]);
+
+    internal static HealingResult FailureForBuildingAt(
+        Building building,
+        HealingStatus status,
+        HealingPhase phase,
+        string reason,
         GeometryTarget target,
-        QualityParameter[] details)
+        params QualityParameter[] details)
+        => new(status, phase, building.BuildingParts, [BuildIssue(target, phase, reason, details)]);
+
+    private static QualityIssue BuildIssue(
+        GeometryTarget target, HealingPhase? phase, string reason, QualityParameter[] details)
     {
         int fixedParameters = phase.HasValue ? 2 : 1;
         var parameters = new QualityParameter[fixedParameters + details.Length];
@@ -64,10 +83,8 @@ public sealed record HealingResult(
         parameters[index++] = new QualityParameter("reason", reason);
         details.CopyTo(parameters, index);
 
-        var issue = new QualityIssue(QualityCodes.HealingFailed,
-            QualitySeverity.Error, QualityStage.Healing,
-            target, parameters);
-        return new HealingResult(status, phase, [source], [issue]);
+        return new QualityIssue(QualityCodes.HealingFailed,
+            QualitySeverity.Error, QualityStage.Healing, target, parameters);
     }
 
     public string ToLogString()

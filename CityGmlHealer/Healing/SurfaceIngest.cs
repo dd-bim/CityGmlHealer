@@ -28,51 +28,63 @@ public static class SurfaceIngest
     public static bool TryIngestAll(
         in Precision precision,
         SolidMesh mesh,
-        BuildingPart buildingPart,
+        Building building,
         SurfaceRingData?[] perSurfaceRings)
-        => TryIngestAll(in precision, mesh, buildingPart, perSurfaceRings, out _, out _);
+        => TryIngestAll(in precision, mesh, building, perSurfaceRings, out _, out _);
 
+    /// <summary>
+    /// <paramref name="perSurfaceRings"/> ist über einen GLOBALEN, Building-weiten Flächenindex
+    /// adressiert (<see cref="Building.BuildingPartSurfaceOffsets"/>), ebenso wie
+    /// <paramref name="failedSurfaceIndex"/> im Fehlerfall -- die Rückübersetzung auf
+    /// (Teil, lokaler Index) für die Diagnose passiert zentral in <see cref="Healer"/>.
+    /// </summary>
     internal static bool TryIngestAll(
         in Precision precision,
         SolidMesh mesh,
-        BuildingPart buildingPart,
+        Building building,
         SurfaceRingData?[] perSurfaceRings,
         out int failedSurfaceIndex,
         out SurfaceIngestFailure failure)
     {
         failedSurfaceIndex = -1;
         failure = default;
-        var surfaces = buildingPart.Surfaces;
-        for (int si = 0; si < surfaces.Length; si++)
+        var surfaceOffsets = building.BuildingPartSurfaceOffsets();
+        for (int partIndex = 0; partIndex < building.BuildingParts.Length; partIndex++)
         {
-            if (perSurfaceRings[si] is not { } data)
-                continue;
-
-            var block = new SurfaceBlock
+            var surfaces = building.BuildingParts[partIndex].Surfaces;
+            int globalSurfaceBase = surfaceOffsets[partIndex];
+            for (int localSurfaceIndex = 0; localSurfaceIndex < surfaces.Length; localSurfaceIndex++)
             {
-                Index = mesh.Blocks.Count,
-                SourceSurfaceIndex = si,
-                SurfaceType = surfaces[si].SurfaceType,
-                Start = mesh.TriangleCount,
-                Plane = data.Plane,
-            };
-            AddFitGroup(block, data);
-            mesh.Blocks.Add(block);
-            int generatedVertexCount = mesh.GeneratedVertexCount;
-
-            if (!TryIngestOne(in precision, mesh, block, data, out failure))
-            {
-                if (failure.Reason is "too-few-unique-vertices" or "all-points-collinear"
-                    or "empty-winding-surface")
-                {
-                    RollbackEmptyBlock(mesh, block, generatedVertexCount);
+                int si = globalSurfaceBase + localSurfaceIndex;
+                if (perSurfaceRings[si] is not { } data)
                     continue;
+
+                var block = new SurfaceBlock
+                {
+                    Index = mesh.Blocks.Count,
+                    SourceSurfaceIndex = si,
+                    SurfaceType = surfaces[localSurfaceIndex].SurfaceType,
+                    Start = mesh.TriangleCount,
+                    Plane = data.Plane,
+                };
+                AddFitGroup(block, data);
+                mesh.Blocks.Add(block);
+                int generatedVertexCount = mesh.GeneratedVertexCount;
+
+                if (!TryIngestOne(in precision, mesh, block, data, out failure))
+                {
+                    if (failure.Reason is "too-few-unique-vertices" or "all-points-collinear"
+                        or "empty-winding-surface")
+                    {
+                        RollbackEmptyBlock(mesh, block, generatedVertexCount);
+                        continue;
+                    }
+                    failedSurfaceIndex = si;
+                    return false;
                 }
-                failedSurfaceIndex = si;
-                return false;
+                block.Count = mesh.TriangleCount - block.Start;
+                SplitDisconnectedPatches(mesh, block);
             }
-            block.Count = mesh.TriangleCount - block.Start;
-            SplitDisconnectedPatches(mesh, block);
         }
 
         return true;

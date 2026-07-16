@@ -17,8 +17,9 @@ public sealed class HealingResultTests
     public void EmptyValidInputReportsStructuredInitialGeometryFailure()
     {
         var part = EmptyPart();
+        var building = Building.FromSingleBuildingPart(part);
 
-        HealingResult result = Healer.Heal(in Precision, part);
+        HealingResult result = Healer.Heal(in Precision, building);
 
         Assert.IsFalse(result.Succeeded);
         Assert.AreEqual(HealingStatus.Failed, result.Status);
@@ -30,7 +31,7 @@ public sealed class HealingResultTests
         Assert.AreEqual("InitialGeometry", Parameter(result.Issues[0], "phase"));
         Assert.AreEqual("initial-geometry-failed", Parameter(result.Issues[0], "reason"));
         StringAssert.Contains(result.ToLogString(),
-            "GE_BP_HEALING_FAILED [Error, Healing, BuildingPart:part-1");
+            "GE_BP_HEALING_FAILED [Error, Healing, Building:building-1");
         StringAssert.Contains(result.ToLogString(), "phase=InitialGeometry");
     }
 
@@ -38,8 +39,9 @@ public sealed class HealingResultTests
     public void InvalidLayoutIsDistinguishedFromPipelineFailure()
     {
         var part = EmptyPart() with { SurfacePosListIndices = [] };
+        var building = Building.FromSingleBuildingPart(part);
 
-        HealingResult result = Healer.Heal(in Precision, part);
+        HealingResult result = Healer.Heal(in Precision, building);
 
         Assert.AreEqual(HealingStatus.InvalidInput, result.Status);
         Assert.IsNull(result.FailedPhase);

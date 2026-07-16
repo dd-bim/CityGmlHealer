@@ -41,6 +41,12 @@ internal sealed class RunMetrics
     public long InputBuildingParts;
     public long InputSurfaces;
     public long InputPoints;
+    // Primaere Erfolgs-/Fehlermetrik seit der Building-weiten Heilung: ein Building heilt als Ganzes
+    // oder scheitert als Ganzes (siehe Healer.Heal). HealedInputBuildingParts/FailedInputBuildingParts
+    // bleiben als abgeleitete, informative Summen der jeweils betroffenen Eingabe-BuildingParts
+    // erhalten, sind aber nicht mehr die Erfolgsmetrik selbst.
+    public long HealedBuildings;
+    public long FailedBuildings;
     public long HealedInputBuildingParts;
     public long FailedInputBuildingParts;
     public long OutputSolids;
@@ -77,12 +83,6 @@ internal sealed class RunMetrics
         _healingFailures[key] = count + 1;
     }
 
-    public void RecordInputFailure(string reason)
-    {
-        var key = ("InputValidation", reason);
-        _healingFailures.TryGetValue(key, out long count);
-        _healingFailures[key] = count + 1;
-    }
 
     public void Write(string path, BenchmarkSettings settings, string databasePath)
     {
@@ -112,7 +112,8 @@ internal sealed class RunMetrics
                 typeof(RunMetrics).Assembly.ManifestModule.ModuleVersionId.ToString("D")),
             new WorkloadMeasurement(
                 GmlFiles, InputGmlBytes, FailedGmlFiles,
-                Buildings, InputBuildingParts, InputSurfaces, InputPoints,
+                Buildings, HealedBuildings, FailedBuildings,
+                InputBuildingParts, InputSurfaces, InputPoints,
                 HealedInputBuildingParts, FailedInputBuildingParts, OutputSolids,
                 SourceObjFiles, HealedObjFiles,
                 File.Exists(databasePath) ? new FileInfo(databasePath).Length : 0),
@@ -200,7 +201,8 @@ internal sealed record EnvironmentMeasurement(
 
 internal sealed record WorkloadMeasurement(
     long GmlFiles, long InputGmlBytes, long FailedGmlFiles,
-    long Buildings, long InputBuildingParts, long InputSurfaces, long InputPoints,
+    long Buildings, long HealedBuildings, long FailedBuildings,
+    long InputBuildingParts, long InputSurfaces, long InputPoints,
     long HealedInputBuildingParts, long FailedInputBuildingParts, long OutputSolids,
     long SourceObjFiles, long HealedObjFiles, long DatabaseBytes);
 

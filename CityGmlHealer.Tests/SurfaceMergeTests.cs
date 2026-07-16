@@ -20,7 +20,7 @@ public sealed class SurfaceMergeTests
                 TestData.ClosedBoxWithSplitAttributedSouthWallGeometry(), "box-part"), "1000")));
         BuildingPart original = ReadPart(path);
 
-        HealingResult result = Healer.Heal(in Precision, original);
+        HealingResult result = Healer.Heal(in Precision, Building.FromSingleBuildingPart(original));
 
         Assert.IsTrue(result.Succeeded, result.ToLogString());
         Assert.HasCount(1, result.BuildingParts);

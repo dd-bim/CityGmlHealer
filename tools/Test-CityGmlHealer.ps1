@@ -3,8 +3,14 @@ param(
     [string]$TestDataPath,
     [int]$ExpectedBuildings = 14,
     [int]$ExpectedInputBuildingParts = 19,
-    [int]$ExpectedHealed = 18,
-    [int]$ExpectedFailed = 1,
+    # Primaere Erfolgs-/Fehlermetrik seit der Building-weiten Heilung (Healer.Heal heilt ein ganzes
+    # Building auf einmal, siehe CLAUDE.md): ein Building heilt oder scheitert als Ganzes.
+    [int]$ExpectedHealedBuildings = 13,
+    [int]$ExpectedFailedBuildings = 1,
+    # Sekundaer/informativ: wie viele der urspruenglichen BuildingParts zu geheilten bzw.
+    # fehlgeschlagenen Buildings gehoerten (abgeleitete Summen, keine eigene Erfolgsmetrik mehr).
+    [int]$ExpectedHealedParts = 18,
+    [int]$ExpectedFailedParts = 1,
     [int]$ExpectedOutputSolids = 22,
     [string]$ExpectedFailureProfile = 'SolidValidation|solid-components-overlap=1',
     [int]$Decimals = 3,
@@ -51,10 +57,18 @@ try {
     if ($metrics.Workload.InputBuildingParts -ne $ExpectedInputBuildingParts) {
         throw "Expected $ExpectedInputBuildingParts BuildingParts, got $($metrics.Workload.InputBuildingParts)."
     }
-    if ($metrics.Workload.HealedInputBuildingParts -ne $ExpectedHealed -or
-        $metrics.Workload.FailedInputBuildingParts -ne $ExpectedFailed -or
+    if ($metrics.Workload.HealedBuildings -ne $ExpectedHealedBuildings -or
+        $metrics.Workload.FailedBuildings -ne $ExpectedFailedBuildings -or
         $metrics.Workload.OutputSolids -ne $ExpectedOutputSolids) {
-        throw 'Healing result differs from the TestKlein baseline.'
+        throw 'Healing result (Buildings) differs from the TestKlein baseline.'
+    }
+    if (($metrics.Workload.HealedBuildings + $metrics.Workload.FailedBuildings) -ne
+        $metrics.Workload.Buildings) {
+        throw 'Not every Building reached a terminal healed/failed state.'
+    }
+    if ($metrics.Workload.HealedInputBuildingParts -ne $ExpectedHealedParts -or
+        $metrics.Workload.FailedInputBuildingParts -ne $ExpectedFailedParts) {
+        throw 'Healing result (BuildingParts, informational) differs from the TestKlein baseline.'
     }
     if (($metrics.Workload.HealedInputBuildingParts + $metrics.Workload.FailedInputBuildingParts) -ne
         $metrics.Workload.InputBuildingParts) {
@@ -85,9 +99,11 @@ try {
 
     [pscustomobject]@{
         Buildings = $metrics.Workload.Buildings
+        HealedBuildings = $metrics.Workload.HealedBuildings
+        FailedBuildings = $metrics.Workload.FailedBuildings
         InputBuildingParts = $metrics.Workload.InputBuildingParts
-        Healed = $metrics.Workload.HealedInputBuildingParts
-        Failed = $metrics.Workload.FailedInputBuildingParts
+        HealedParts = $metrics.Workload.HealedInputBuildingParts
+        FailedParts = $metrics.Workload.FailedInputBuildingParts
         OutputSolids = $metrics.Workload.OutputSolids
         FailureProfile = $actualFailureJson
         ElapsedMilliseconds = [math]::Round($metrics.Runtime.ElapsedMilliseconds, 2)

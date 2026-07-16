@@ -33,17 +33,28 @@ internal class Program
                     continue;
 
                 Console.WriteLine($"Building: {building.GmlId}");
-                foreach (var part in building.BuildingParts)
+
+                // Reproduziert das ECHTE Produktionsverhalten (Building-weite Heilung, EIN
+                // Healer.Heal-Aufruf fuer ALLE BuildingParts zusammen) -- ein einzelner Aufruf pro
+                // Building, nicht mehr pro Teil.
                 {
-                    var result = Healer.Heal(in precision, part);
-                    Console.WriteLine($"  FullHeal: Succeeded={result.Succeeded} phase={result.FailedPhase}");
+                    var result = Healer.Heal(in precision, building);
+                    Console.WriteLine($"  FullHeal (Building-weit): Succeeded={result.Succeeded} phase={result.FailedPhase}");
                     foreach (var iss in result.Issues)
                         Console.WriteLine($"    Issue: {iss.Code} {string.Join(",", iss.Parameters.Select(p => $"{p.Name}={p.Value}"))}");
+                }
+
+                // Die folgenden Diagnosewerkzeuge arbeiten weiterhin pro EINZELNEM Teil (als eigenes
+                // Ein-Teil-Building gewrappt) -- nuetzlich fuer tiefe Analyse EINER Flaeche/EINES
+                // Blocks, aber KEINE vollstaendige Reproduktion der Building-weiten Heilung oben.
+                foreach (var part in building.BuildingParts)
+                {
+                    var singlePartBuilding = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
                     if (Environment.GetEnvironmentVariable("SURFACE_INFO") is { } surfSpec)
                     {
                         var mesh = new SolidMesh(part.Points, part.Anchor);
-                        if (InitialGeometry.TryPrepare(in precision, part, mesh, out var r0)
-                            && SurfaceIngest.TryIngestAll(in precision, mesh, part, r0))
+                        if (InitialGeometry.TryPrepare(in precision, singlePartBuilding, mesh, out var r0)
+                            && SurfaceIngest.TryIngestAll(in precision, mesh, singlePartBuilding, r0))
                         {
                             foreach (var idxStr in surfSpec.Split(','))
                             {
@@ -76,15 +87,16 @@ internal class Program
 
     static void RunWithStackTrace(in Precision precision, CityGmlElements.Elements.BuildingPart part)
     {
+        var building = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
         try
         {
-            if (!InitialGeometry.TryPrepare(in precision, part, mesh, out var rings))
+            if (!InitialGeometry.TryPrepare(in precision, building, mesh, out var rings))
             {
                 Console.WriteLine("  [ST] InitialGeometry failed");
                 return;
             }
-            if (!SurfaceIngest.TryIngestAll(in precision, mesh, part, rings))
+            if (!SurfaceIngest.TryIngestAll(in precision, mesh, building, rings))
             {
                 Console.WriteLine("  [ST] SurfaceIngest failed");
                 return;
@@ -142,9 +154,10 @@ internal class Program
         int targetBlock = int.Parse(parts[0]);
         int targetStart = int.Parse(parts[1]);
 
+        var building = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
-        if (!InitialGeometry.TryPrepare(in precision, part, mesh, out var rings)) { Console.WriteLine("  [RD] InitialGeometry failed"); return; }
-        if (!SurfaceIngest.TryIngestAll(in precision, mesh, part, rings)) { Console.WriteLine("  [RD] SurfaceIngest failed"); return; }
+        if (!InitialGeometry.TryPrepare(in precision, building, mesh, out var rings)) { Console.WriteLine("  [RD] InitialGeometry failed"); return; }
+        if (!SurfaceIngest.TryIngestAll(in precision, mesh, building, rings)) { Console.WriteLine("  [RD] SurfaceIngest failed"); return; }
         List<int> openHalfEdges = [];
         for (int guard = 0; guard < 16; guard++)
         {
@@ -217,9 +230,10 @@ internal class Program
         int targetBlock = int.Parse(parts[0]);
         int targetTriangle = int.Parse(parts[1]);
 
+        var building = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
-        if (!InitialGeometry.TryPrepare(in precision, part, mesh, out var rings)) { Console.WriteLine("  [TD] InitialGeometry failed"); return; }
-        if (!SurfaceIngest.TryIngestAll(in precision, mesh, part, rings)) { Console.WriteLine("  [TD] SurfaceIngest failed"); return; }
+        if (!InitialGeometry.TryPrepare(in precision, building, mesh, out var rings)) { Console.WriteLine("  [TD] InitialGeometry failed"); return; }
+        if (!SurfaceIngest.TryIngestAll(in precision, mesh, building, rings)) { Console.WriteLine("  [TD] SurfaceIngest failed"); return; }
         List<int> openHalfEdges = [];
         for (int guard = 0; guard < 16; guard++)
         {
@@ -253,14 +267,15 @@ internal class Program
 
     static void Investigate(in Precision precision, CityGmlElements.Elements.BuildingPart part)
     {
+        var building = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
 
-        if (!InitialGeometry.TryPrepare(in precision, part, mesh, out var rings))
+        if (!InitialGeometry.TryPrepare(in precision, building, mesh, out var rings))
         {
             Console.WriteLine("  InitialGeometry failed");
             return;
         }
-        if (!SurfaceIngest.TryIngestAll(in precision, mesh, part, rings))
+        if (!SurfaceIngest.TryIngestAll(in precision, mesh, building, rings))
         {
             Console.WriteLine("  SurfaceIngest failed");
             return;

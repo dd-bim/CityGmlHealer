@@ -37,27 +37,29 @@ public static class SurfaceExport
         string Reason, int Block = -1, int Triangle = -1, int Ring = -1);
 
     /// <summary>
-    /// Liefert bei Erfolg ein Element je Zusammenhangskomponente (Solid) in <paramref name="mesh"/>.
+    /// Liefert bei Erfolg ein Element je Zusammenhangskomponente (Solid) in <paramref name="mesh"/>
+    /// -- über ALLE BuildingParts von <paramref name="building"/> hinweg (Building-weite Heilung).
     /// Mehr als ein Ergebnis-Teil bekommt einen abgeleiteten <c>PartGmlId</c>-Suffix ("_solid1",
     /// "_solid2", ...), damit die Teile in der Datenbank eindeutig bleiben.
     /// </summary>
     public static bool TryCreateHealedBuildingParts(
         in Precision precision,
-        BuildingPart original,
+        Building building,
         SolidMesh mesh,
         out BuildingPart[] healedBuildingParts)
         => TryCreateHealedBuildingParts(
-            in precision, original, mesh, out healedBuildingParts, out _);
+            in precision, building, mesh, out healedBuildingParts, out _);
 
     internal static bool TryCreateHealedBuildingParts(
         in Precision precision,
-        BuildingPart original,
+        Building building,
         SolidMesh mesh,
         out BuildingPart[] healedBuildingParts,
         out SurfaceExportFailure failure)
     {
-        healedBuildingParts = [original];
+        healedBuildingParts = building.BuildingParts;
         failure = default;
+        var surfaceOffsets = building.BuildingPartSurfaceOffsets();
 
         var byComponent = new SortedDictionary<int, List<SurfaceBlock>>();
         foreach (var block in mesh.Blocks)
@@ -82,12 +84,21 @@ public static class SurfaceExport
         foreach (var blocks in byComponent.Values)
         {
             solidNumber++;
-            string? partGmlId = byComponent.Count > 1
-                ? (string.IsNullOrEmpty(original.PartGmlId) ? $"solid{solidNumber}" : $"{original.PartGmlId}_solid{solidNumber}")
-                : original.PartGmlId;
+            int primaryPartIndex = ResolvePrimaryPartIndex(surfaceOffsets, blocks);
+            var primaryPart = building.BuildingParts[primaryPartIndex];
+            // Eine Solid-Komponente kann durch Stitching aus mehreren URSPRÜNGLICH getrennten
+            // BuildingParts entstanden sein (das ist ein gewuenschtes Ergebnis der Building-weiten
+            // Heilung, kein Fehler) -- dann gibt es keine einzelne sinnvolle Ursprungs-PartGmlId mehr,
+            // und der Name faellt auf ein rein synthetisches "solidN" unter der Building-Id zurueck.
+            bool spansMultipleParts = BlocksSpanMultipleParts(surfaceOffsets, blocks, primaryPartIndex);
+            string? partGmlId = spansMultipleParts
+                ? $"solid{solidNumber}"
+                : byComponent.Count > 1
+                    ? (string.IsNullOrEmpty(primaryPart.PartGmlId) ? $"solid{solidNumber}" : $"{primaryPart.PartGmlId}_solid{solidNumber}")
+                    : primaryPart.PartGmlId;
 
             if (!TryBuildOnePart(
-                in precision, mesh, original, blocks, partGmlId, out var part, out failure))
+                in precision, mesh, building, surfaceOffsets, primaryPart, blocks, partGmlId, out var part, out failure))
                 return false;
             results.Add(part);
         }
@@ -96,16 +107,56 @@ public static class SurfaceExport
         return true;
     }
 
+    /// <summary>Kleinster Teil-Index unter allen Blöcken einer Solid-Komponente, deren
+    /// <see cref="SurfaceBlock.SourceSurfaceIndex"/> auf eine echte Ursprungs-Surface verweist
+    /// (synthetische Lochflächen mit -1 werden ignoriert). Dient als "Basis"-BuildingPart, von dem
+    /// Attribute/Quality/BuildingGmlId für den `with`-Ausdruck übernommen werden.</summary>
+    private static int ResolvePrimaryPartIndex(int[] surfaceOffsets, List<SurfaceBlock> blocks)
+    {
+        int best = int.MaxValue;
+        foreach (var block in blocks)
+        {
+            if (block.SourceSurfaceIndex < 0) continue;
+            if (Building.TryResolveSurface(surfaceOffsets, block.SourceSurfaceIndex, out int partIndex, out _))
+                best = Math.Min(best, partIndex);
+        }
+        return best == int.MaxValue ? 0 : best;
+    }
+
+    private static bool BlocksSpanMultipleParts(int[] surfaceOffsets, List<SurfaceBlock> blocks, int primaryPartIndex)
+    {
+        foreach (var block in blocks)
+        {
+            if (block.SourceSurfaceIndex < 0) continue;
+            if (Building.TryResolveSurface(surfaceOffsets, block.SourceSurfaceIndex, out int partIndex, out _)
+                && partIndex != primaryPartIndex)
+                return true;
+        }
+        return false;
+    }
+
+    private static Surface? ResolveSourceSurface(Building building, int[] surfaceOffsets, int globalSurfaceIndex)
+    {
+        if (globalSurfaceIndex < 0)
+            return null;
+        if (!Building.TryResolveSurface(surfaceOffsets, globalSurfaceIndex, out int partIndex, out int localIndex))
+            return null;
+        var surfaces = building.BuildingParts[partIndex].Surfaces;
+        return (uint)localIndex < (uint)surfaces.Length ? surfaces[localIndex] : null;
+    }
+
     private static bool TryBuildOnePart(
         in Precision precision,
         SolidMesh mesh,
-        BuildingPart original,
+        Building building,
+        int[] surfaceOffsets,
+        BuildingPart primaryPart,
         List<SurfaceBlock> blocks,
         string? partGmlId,
         out BuildingPart part,
         out SurfaceExportFailure failure)
     {
-        part = original;
+        part = primaryPart;
         failure = default;
 
         var surfaces = new List<Surface>(blocks.Count);
@@ -116,7 +167,8 @@ public static class SurfaceExport
         // Zaehlt bereits exportierte Komponenten je Ursprungs-Surface (Invariante 4: erste Komponente
         // behaelt Id/Attribute, weitere bekommen eine abgeleitete "__component_n"-Id). Zaehlt sowohl
         // ueber mehrere Bloecke derselben Ursprungs-Surface als auch ueber mehrere unabhaengige
-        // Aussenringe INNERHALB eines Blocks.
+        // Aussenringe INNERHALB eines Blocks. Der Schluessel ist der GLOBALE SourceSurfaceIndex, bleibt
+        // also auch ueber mehrere BuildingParts hinweg eindeutig.
         var componentCounters = new Dictionary<int, int>();
 
         foreach (var block in blocks)
@@ -127,9 +179,7 @@ public static class SurfaceExport
                 return false; // nach Stitching + HoleClosing sollte jeder verbliebene Block mind. einen Randring haben
             }
 
-            var sourceSurface = block.SourceSurfaceIndex >= 0 && block.SourceSurfaceIndex < original.Surfaces.Length
-                ? original.Surfaces[block.SourceSurfaceIndex]
-                : null;
+            var sourceSurface = ResolveSourceSurface(building, surfaceOffsets, block.SourceSurfaceIndex);
 
             bool added = block.ExportAsTriangles
                 ? TryAddTriangulatedSurface(in precision, mesh, block, sourceSurface, componentCounters,
@@ -150,10 +200,10 @@ public static class SurfaceExport
 
         var repair = new RepairAction(QualityCodes.SurfacesChanged, RepairOutcome.Applied,
             QualityStage.Healing, new GeometryTarget(GeometryTargetKind.BuildingPart, partGmlId), [], []);
-        part = original with
+        part = primaryPart with
         {
             PartGmlId = partGmlId,
-            Quality = new QualityResult(ValidationStatus.Valid, original.Quality.Issues, [.. original.Quality.Repairs, repair]),
+            Quality = new QualityResult(ValidationStatus.Valid, primaryPart.Quality.Issues, [.. primaryPart.Quality.Repairs, repair]),
             Anchor = mesh.Anchor,
             Min = min,
             Max = max,

@@ -10,20 +10,26 @@ namespace CityGmlHealer;
 /// <summary>
 /// Zentraler Healer-Einstiegspunkt. Kernidee (siehe Memory
 /// <c>plan_solid_wide_triangle_structure</c> RESET-Abschnitt für die Vorgeschichte): EIN globales
-/// Dreiecksnetz (<see cref="SolidMesh"/>) für das ganze <see cref="BuildingPart"/>, statt N getrennter
-/// Pro-Flaeche-Strukturen. Pipeline-Reihenfolge (bewaehrt, nur die Traegerstruktur ist neu):
+/// Dreiecksnetz (<see cref="SolidMesh"/>) für das GANZE <see cref="Building"/> (alle seine
+/// BuildingParts zusammen -- Building-weite Heilung, siehe Typ-Doku von <see cref="Building"/>),
+/// statt N getrennter Pro-Flaeche-Strukturen ODER N getrennter Meshes je BuildingPart. Pipeline-
+/// Reihenfolge (bewaehrt, nur die Traegerstruktur ist neu):
 /// <list type="number">
-/// <item>Globale 3D-Deduplizierung + Ebenen-Fitting (<see cref="InitialGeometry"/>). Die Originalkoordinaten
+/// <item>Globale 3D-Deduplizierung + Ebenen-Fitting (<see cref="InitialGeometry"/>) über
+///   <see cref="Building.Points"/> (alle Teile teilen bereits denselben Anchor). Die Originalkoordinaten
 ///   bleiben unveraendert; alle Folgeschritte verwenden virtuelle Vertex-IDs.</item>
-/// <item><see cref="SurfaceIngest"/>: JEDE Flaeche unabhaengig in <see cref="SolidMesh"/> einfuegen
-///   (inkl. Constrain), jeder Ring bleibt einzeln referenzierbar
-///   (<see cref="SurfaceBlock.BoundaryRingStarts"/>).</item>
+/// <item><see cref="SurfaceIngest"/>: JEDE Flaeche JEDES Teils unabhaengig in <see cref="SolidMesh"/>
+///   einfuegen (inkl. Constrain), jeder Ring bleibt einzeln referenzierbar
+///   (<see cref="SurfaceBlock.BoundaryRingStarts"/>). <see cref="SurfaceBlock.SourceSurfaceIndex"/> ist
+///   ein GLOBALER, Building-weiter Flächenindex (<see cref="Building.BuildingPartSurfaceOffsets"/>).</item>
 /// <item><see cref="Stitching"/>: EIN globaler Durchlauf, ERST wenn alle Flaechen im Netz sind. BFS je
-///   Zusammenhangskomponente (<see cref="SurfaceBlock.ComponentId"/> -- ein BuildingPart kann in
-///   mehrere, sich hoechstens an einzelnen Kanten beruehrende Solids zerfallen, Nutzer-Erkenntnis),
-///   verwurzelt an einer Ground- oder eindeutig nach oben zeigenden Roof-Flaeche (nie gespiegelt) --
-///   Stitching und Orientierungspropagation sind hier EIN Schritt, kein zweiter Cross-Check-Durchlauf.
-///   Liefert zusätzlich alle noch offenen Randkanten für die nächste Phase.</item>
+///   Zusammenhangskomponente (<see cref="SurfaceBlock.ComponentId"/> -- ein Building kann in mehrere,
+///   sich hoechstens an einzelnen Kanten beruehrende Solids zerfallen, Nutzer-Erkenntnis; das gilt jetzt
+///   auch ÜBER ursprünglich getrennte BuildingParts hinweg -- zwei echt benachbarte Teile werden dabei
+///   sogar zu EINEM zusammenhängenden Solid verschmolzen), verwurzelt an einer Ground- oder eindeutig
+///   nach oben zeigenden Roof-Flaeche (nie gespiegelt) -- Stitching und Orientierungspropagation sind
+///   hier EIN Schritt, kein zweiter Cross-Check-Durchlauf. Liefert zusätzlich alle noch offenen
+///   Randkanten für die nächste Phase.</item>
 /// <item><see cref="HoleClosing"/> vereinheitlicht zuerst kollineare Randsegmentierungen
 ///   (A-C gegenüber A-B-C) durch lokale Splits und erneutes Stitching. Erst danach gilt jeder
 ///   verbleibende geschlossene Randzyklus als echtes Loch. Lochschluss bleibt VOR Merge, damit Merge
@@ -35,8 +41,9 @@ namespace CityGmlHealer;
 ///   innere Strukturen und reine Seam-Vertices entfallen; 3D-Punkte werden dabei NICHT bewegt. Eine
 ///   Lochflaeche (SurfaceType.None) darf dabei mit JEDEM Nachbarn verschmelzen (nicht nur
 ///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ. Bei zwei urspruenglichen
-///   Surfaces gleichen Typs ueberlebt deterministisch die mit dem kleineren Quellindex; ihre ID und
-///   Attribute bleiben erhalten, die Metadaten der entfallenden Surface werden vorerst ignoriert.</item>
+///   Surfaces gleichen Typs ueberlebt deterministisch die mit dem kleineren (jetzt: globalen) Quellindex;
+///   ihre ID und Attribute bleiben erhalten, die Metadaten der entfallenden Surface werden vorerst
+///   ignoriert.</item>
 /// <item><see cref="CollinearCleanup"/> als eigene solid-weite Vereinfachungsphase: Jede physische
 ///   Solidkante wird auf entfernbaren Zwischenvertices untersucht. Bei einem Treffer werden alle
 ///   angrenzenden Surfaces gemeinsam und transaktional ohne diesen Vertex neu trianguliert. Dieser
@@ -54,36 +61,44 @@ namespace CityGmlHealer;
 public static class Healer
 {
     /// <summary>
-    /// Liefert bei Erfolg EIN ODER MEHRERE geheilte <see cref="BuildingPart"/>s -- ein Eingabe-
-    /// BuildingPart kann in mehrere, sich höchstens an einzelnen Kanten berührende Solids zerfallen
-    /// (z. B. Haupthaus + Anbau), siehe <see cref="Healing.Stitching"/>-Typ-Doku und
-    /// <see cref="Mesh.SurfaceBlock.ComponentId"/>. Bei Misserfolg immer genau ein Element (das
-    /// unveränderte Original), damit Aufrufer einheitlich auf das QualityResult zugreifen können.
+    /// Liefert bei Erfolg EIN ODER MEHRERE geheilte <see cref="BuildingPart"/>s -- ein Building kann in
+    /// mehrere, sich höchstens an einzelnen Kanten berührende Solids zerfallen (z. B. Haupthaus + Anbau,
+    /// egal ob diese ursprünglich ein oder mehrere BuildingParts waren), siehe
+    /// <see cref="Healing.Stitching"/>-Typ-Doku und <see cref="Mesh.SurfaceBlock.ComponentId"/>. Bei
+    /// Misserfolg immer ALLE ursprünglichen BuildingParts des Buildings (unverändert), da eine
+    /// Building-weite Heilung nur ganz gelingt oder ganz scheitert -- passend zur bereits zuvor
+    /// geltenden Alles-oder-nichts-Ausgabesemantik in <c>citygml2sqlite/Program.cs</c>.
     /// </summary>
     public static HealingResult Heal(
-        in Precision precision, BuildingPart buildingPart, HealingMetrics? metrics = null)
+        in Precision precision, Building building, HealingMetrics? metrics = null)
     {
-        if (!buildingPart.IsValid)
-            return HealingResult.Failure(buildingPart, HealingStatus.InvalidInput, null,
-                "input-quality-invalid",
-                new QualityParameter("status", buildingPart.Quality.Status.ToString()));
-        if (!buildingPart.HasValidLayout())
-            return HealingResult.Failure(buildingPart, HealingStatus.InvalidInput, null,
-                "input-layout-invalid");
+        foreach (var buildingPart in building.BuildingParts)
+        {
+            if (!buildingPart.IsValid)
+                return HealingResult.FailureForBuilding(building, HealingStatus.InvalidInput, null,
+                    "input-quality-invalid",
+                    new QualityParameter("part", buildingPart.PartGmlId ?? buildingPart.BuildingGmlId),
+                    new QualityParameter("status", buildingPart.Quality.Status.ToString()));
+            if (!buildingPart.HasValidLayout())
+                return HealingResult.FailureForBuilding(building, HealingStatus.InvalidInput, null,
+                    "input-layout-invalid",
+                    new QualityParameter("part", buildingPart.PartGmlId ?? buildingPart.BuildingGmlId));
+        }
 
+        var surfaceOffsets = building.BuildingPartSurfaceOffsets();
         HealingPhase? currentPhase = null;
         try
         {
-            var mesh = new SolidMesh(buildingPart.Points, buildingPart.Anchor);
+            var mesh = new SolidMesh(building.Points, building.Anchor);
 
             bool prepared;
             SurfaceRingData?[] perSurfaceRings;
             currentPhase = HealingPhase.InitialGeometry;
             using (metrics?.Measure(HealingPhase.InitialGeometry) ?? default)
                 prepared = InitialGeometry.TryPrepare(
-                    in precision, buildingPart, mesh, out perSurfaceRings);
+                    in precision, building, mesh, out perSurfaceRings);
             if (!prepared)
-                return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, "initial-geometry-failed");
 
             bool ingested;
@@ -92,11 +107,19 @@ public static class Healer
             currentPhase = HealingPhase.SurfaceIngest;
             using (metrics?.Measure(HealingPhase.SurfaceIngest) ?? default)
                 ingested = SurfaceIngest.TryIngestAll(
-                    in precision, mesh, buildingPart, perSurfaceRings,
+                    in precision, mesh, building, perSurfaceRings,
                     out failedSurfaceIndex, out ingestFailure);
             if (!ingested)
             {
-                var failedSurface = buildingPart.Surfaces[failedSurfaceIndex];
+                Building.TryResolveSurface(surfaceOffsets, failedSurfaceIndex,
+                    out int failedPartIndex, out int failedLocalSurfaceIndex);
+                var failedSurfaceGmlId = "unknown";
+                if ((uint)failedPartIndex < (uint)building.BuildingParts.Length)
+                {
+                    var failedSurfaces = building.BuildingParts[failedPartIndex].Surfaces;
+                    if ((uint)failedLocalSurfaceIndex < (uint)failedSurfaces.Length)
+                        failedSurfaceGmlId = failedSurfaces[failedLocalSurfaceIndex].GmlId;
+                }
                 var details = new List<QualityParameter>(3);
                 if (ingestFailure.ElementIndex >= 0)
                     details.Add(new QualityParameter("elementIndex",
@@ -108,10 +131,10 @@ public static class Healer
                 if (ingestFailure.VertexB >= 0)
                     details.Add(new QualityParameter("vertexB", ingestFailure.VertexB.ToString(
                         System.Globalization.CultureInfo.InvariantCulture)));
-                return HealingResult.FailureAt(buildingPart, HealingStatus.Failed,
+                return HealingResult.FailureForBuildingAt(building, HealingStatus.Failed,
                     HealingPhase.SurfaceIngest, ingestFailure.Reason,
-                    new GeometryTarget(GeometryTargetKind.Surface, failedSurface.GmlId,
-                        SurfaceIndex: failedSurfaceIndex), [.. details]);
+                    new GeometryTarget(GeometryTargetKind.Surface, failedSurfaceGmlId,
+                        SurfaceIndex: failedLocalSurfaceIndex), [.. details]);
             }
 
             List<int> openHalfEdges = [];
@@ -122,7 +145,7 @@ public static class Healer
                 for (int guard = 0; guard < 16; guard++)
                 {
                     if (!Stitching.TryStitchAll(mesh, out openHalfEdges, out var stitchingFailure))
-                        return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, stitchingFailure.Reason,
                             new QualityParameter("block", stitchingFailure.Block.ToString(
                                 System.Globalization.CultureInfo.InvariantCulture)),
@@ -131,7 +154,7 @@ public static class Healer
                     if (!HoleClosing.TryAlignOpenBoundaries(
                         in precision, mesh, openHalfEdges, out bool changed,
                         out var alignmentFailure))
-                        return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, alignmentFailure.Reason,
                             new QualityParameter("iteration", Invariant(guard)),
                             new QualityParameter("block", Invariant(alignmentFailure.Block)),
@@ -145,14 +168,14 @@ public static class Healer
                 }
             }
             if (!boundariesAligned)
-                return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, "boundary-alignment-iteration-limit",
                     new QualityParameter("limit", "16"));
 
             currentPhase = HealingPhase.HoleClosing;
             using (metrics?.Measure(HealingPhase.HoleClosing) ?? default)
                 if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges))
-                    return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                    return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "hole-closing-failed",
                         new QualityParameter("openHalfEdges", openHalfEdges.Count.ToString(
                             System.Globalization.CultureInfo.InvariantCulture)));
@@ -165,14 +188,14 @@ public static class Healer
                 using (metrics?.Measure(HealingPhase.Restitching) ?? default)
                 {
                     if (!Stitching.TryStitchAll(mesh, out var remainingOpen, out var stitchingFailure))
-                        return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, stitchingFailure.Reason,
                             new QualityParameter("block", stitchingFailure.Block.ToString(
                                 System.Globalization.CultureInfo.InvariantCulture)),
                             new QualityParameter("edge", stitchingFailure.Edge.ToString(
                                 System.Globalization.CultureInfo.InvariantCulture)));
                     if (remainingOpen.Count != 0)
-                        return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, "open-boundaries-remain",
                             new QualityParameter("openHalfEdges", remainingOpen.Count.ToString(
                                 System.Globalization.CultureInfo.InvariantCulture)));
@@ -188,20 +211,19 @@ public static class Healer
             currentPhase = HealingPhase.CollinearCleanup;
             using (metrics?.Measure(HealingPhase.CollinearCleanup) ?? default)
                 if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh))
-                    return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                    return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "collinear-cleanup-failed");
 
             currentPhase = HealingPhase.CoordinateRepair;
             using (metrics?.Measure(HealingPhase.CoordinateRepair) ?? default)
                 if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh))
-                    return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                    return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "coordinate-repair-failed");
 
 #if DEBUG
             // Netz-Snapshot VOR dem Export -- nuetzlich, weil Export (Ring-Rekonstruktion) bei einem
             // Fehler kein BuildingPart liefert; der rohe Dreiecksexport funktioniert unabhaengig davon.
-            string debugName = $"{buildingPart.BuildingGmlId}{(string.IsNullOrEmpty(buildingPart.PartGmlId) ? "" : $"_{buildingPart.PartGmlId}")}";
-            mesh.WriteObj(debugName, System.IO.Path.GetDirectoryName(Environment.ProcessPath), "mesh");
+            mesh.WriteObj(building.GmlId, System.IO.Path.GetDirectoryName(Environment.ProcessPath), "mesh");
 #endif
 
             currentPhase = HealingPhase.SurfaceExport;
@@ -210,19 +232,19 @@ public static class Healer
             Export.SurfaceExport.SurfaceExportFailure exportFailure;
             using (metrics?.Measure(HealingPhase.SurfaceExport) ?? default)
                 exported = Export.SurfaceExport.TryCreateHealedBuildingParts(
-                    in precision, buildingPart, mesh, out healedBuildingParts,
+                    in precision, building, mesh, out healedBuildingParts,
                     out exportFailure);
             if (!exported)
-                return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, exportFailure.Reason,
                     new QualityParameter("block", Invariant(exportFailure.Block)),
                     new QualityParameter("triangle", Invariant(exportFailure.Triangle)),
                     new QualityParameter("ring", Invariant(exportFailure.Ring)));
             if (healedBuildingParts.Length == 0)
-                return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, "surface-export-empty");
             if (healedBuildingParts.Any(static part => !part.IsValid || !part.HasValidLayout()))
-                return HealingResult.Failure(buildingPart, HealingStatus.Failed,
+                return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, "surface-export-invalid");
 #if DEBUG
             if (exported)
@@ -234,7 +256,7 @@ public static class Healer
 
             currentPhase = HealingPhase.SolidValidation;
             if (!Export.SolidValidation.TryValidate(in precision, healedBuildingParts, out var validationFailure))
-                return HealingResult.Failure(buildingPart, HealingStatus.Failed, currentPhase,
+                return HealingResult.FailureForBuilding(building, HealingStatus.Failed, currentPhase,
                     validationFailure.Reason,
                     new QualityParameter("part", Invariant(validationFailure.PartIndex)),
                     new QualityParameter("surface", Invariant(validationFailure.SurfaceIndex)),
@@ -244,7 +266,7 @@ public static class Healer
         }
         catch (Exception ex)
         {
-            return HealingResult.Failure(buildingPart, HealingStatus.Failed, currentPhase,
+            return HealingResult.FailureForBuilding(building, HealingStatus.Failed, currentPhase,
                 "unexpected-exception",
                 new QualityParameter("exceptionType", ex.GetType().FullName ?? ex.GetType().Name),
                 new QualityParameter("message", ex.Message));
@@ -256,10 +278,10 @@ public static class Healer
 
     /// <summary>Kompatibler bool-Adapter. Neue Aufrufer sollten <see cref="Heal"/> verwenden, damit
     /// die strukturierte Fehlerphase und die QualityIssues nicht verloren gehen.</summary>
-    public static bool TryHeal(in Precision precision, BuildingPart buildingPart,
+    public static bool TryHeal(in Precision precision, Building building,
         out BuildingPart[] healedBuildingParts, HealingMetrics? metrics = null)
     {
-        var result = Heal(in precision, buildingPart, metrics);
+        var result = Heal(in precision, building, metrics);
         healedBuildingParts = result.BuildingParts;
         return result.Succeeded;
     }

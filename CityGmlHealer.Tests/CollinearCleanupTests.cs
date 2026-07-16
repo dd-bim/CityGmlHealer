@@ -23,10 +23,11 @@ public sealed class CollinearCleanupTests
             TestData.Building("collinear-box", TestData.BuildingPart(
                 TestData.ClosedBoxWithCollinearEdgeGeometry(), "box-part"), "1000")));
         BuildingPart part = ReadPart(path);
+        var building = Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
 
-        Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, part, mesh, out var rings));
-        Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, part, rings));
+        Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, building, mesh, out var rings));
+        Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, building, rings));
         Assert.IsTrue(Stitching.TryStitchAll(mesh, out var openEdges));
         Assert.HasCount(0, openEdges);
 

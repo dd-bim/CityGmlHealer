@@ -19,9 +19,10 @@ public sealed class CoordinateRepairTests
             TestData.Building("coordinate-box", TestData.BuildingPart(
                 TestData.ClosedBoxWithCollinearEdgeGeometry(), "box-part"), "1000")));
         BuildingPart part = ReadPart(path);
+        var building = Building.FromSingleBuildingPart(part);
 
-        Assert.IsTrue(Healer.TryHeal(in Precision, part, out var firstRun));
-        Assert.IsTrue(Healer.TryHeal(in Precision, part, out var secondRun));
+        Assert.IsTrue(Healer.TryHeal(in Precision, building, out var firstRun));
+        Assert.IsTrue(Healer.TryHeal(in Precision, building, out var secondRun));
         Assert.HasCount(1, firstRun);
         Assert.HasCount(1, secondRun);
         Assert.IsTrue(firstRun[0].HasValidLayout());

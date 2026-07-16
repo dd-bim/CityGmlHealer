@@ -61,6 +61,8 @@ internal class Program
             }
             int sucess = 0;
             int failed = 0;
+            int successBuildings = 0;
+            int failedBuildings = 0;
             int filesFailed = 0;
 
             var precision = new Precision(decimals, pointThreshold, planeThreshold);
@@ -114,11 +116,14 @@ internal class Program
                         {
                             bool fileSucceeded = ProcessFile(in precision, connection, gmlFile,
                                 gmlFolderPath, buildingFunctions, metrics, writeObj,
-                                out int fileSucceededParts, out int fileFailedParts);
+                                out int fileSucceededParts, out int fileFailedParts,
+                                out int fileSucceededBuildings, out int fileFailedBuildings);
                             if (fileSucceeded)
                             {
                                 sucess += fileSucceededParts;
                                 failed += fileFailedParts;
+                                successBuildings += fileSucceededBuildings;
+                                failedBuildings += fileFailedBuildings;
                             }
                             else
                             {
@@ -146,6 +151,12 @@ internal class Program
                 Console.WriteLine();
                 Console.WriteLine("Processing completed successfully.");
                 Console.WriteLine($"Database created at: {dbPath}");
+                Console.WriteLine($"  Total Buildings healed successfully: {successBuildings}");
+                Console.WriteLine($"  Total Buildings failed to heal: {failedBuildings}");
+                if (successBuildings + failedBuildings > 0)
+                {
+                    Console.WriteLine($"  Relative Buildings failed: {failedBuildings * 100.0 / (successBuildings + failedBuildings):F2}%");
+                }
                 Console.WriteLine($"  Total BuildingParts healed successfully: {sucess}");
                 Console.WriteLine($"  Total BuildingParts failed to heal: {failed}");
                 if (sucess + failed > 0)
@@ -210,10 +221,13 @@ internal class Program
     internal static bool ProcessFile(in Precision precision,
         Microsoft.Data.Sqlite.SqliteConnection connection, string gmlFile, string outputFolder,
         string[] buildingFunctions, RunMetrics? metrics, bool writeObj,
-        out int succeededParts, out int failedParts)
+        out int succeededParts, out int failedParts,
+        out int succeededBuildings, out int failedBuildings)
     {
         succeededParts = 0;
         failedParts = 0;
+        succeededBuildings = 0;
+        failedBuildings = 0;
 
         bool opened;
         ReadCityGml.BuildingReader reader;
@@ -231,6 +245,8 @@ internal class Program
         {
             int localSucceeded = 0;
             int localFailed = 0;
+            int localSucceededBuildings = 0;
+            int localFailedBuildings = 0;
             bool readSucceeded;
             CityGmlFile finalFile;
 
@@ -261,7 +277,8 @@ internal class Program
                     metrics?.RecordBuilding(building);
                     ProcessBuilding(in precision, writeContext, fileSqlId, building,
                         outputFolder, objSuffix, ref sourceObjIndex, metrics, writeObj,
-                        ref localSucceeded, ref localFailed);
+                        ref localSucceeded, ref localFailed,
+                        ref localSucceededBuildings, ref localFailedBuildings);
                 }
 
                 readSucceeded = reader.Succeeded;
@@ -284,6 +301,8 @@ internal class Program
 
             succeededParts = localSucceeded;
             failedParts = localFailed;
+            succeededBuildings = localSucceededBuildings;
+            failedBuildings = localFailedBuildings;
             return true;
         }
     }
@@ -302,18 +321,22 @@ internal class Program
             transaction.Commit();
     }
 
+    /// <summary>
+    /// Heilt seit der Building-weiten Umstellung das GESAMTE Building in EINEM
+    /// <see cref="CityGmlHealer.Healer.Heal"/>-Aufruf statt jedes seiner BuildingParts einzeln --
+    /// gelingt oder scheitert also immer als Ganzes (das war schon vorher die effektive
+    /// Ausgabesemantik: ein Building durfte in SQLite nur valide sein, wenn ALLE seine Teile valide
+    /// Solids ergaben). Der Quell-OBJ-Export bleibt unabhängig davon weiterhin pro EINGABE-Teil.
+    /// </summary>
     private static void ProcessBuilding(in Precision precision,
         WriteSqlite.SqliteWriteContext writeContext, int fileSqlId, Building building,
         string outputFolder, string objSuffix, ref int sourceObjIndex, RunMetrics? metrics,
-        bool writeObj, ref int succeededParts, ref int failedParts)
+        bool writeObj, ref int succeededParts, ref int failedParts,
+        ref int succeededBuildings, ref int failedBuildings)
     {
 #if DEBUG
         Console.WriteLine($"  Building: {building.GmlId}");
 #endif
-        var validSolids = new List<BuildingPart>();
-        var invalidParts = new List<BuildingPart>();
-        var failureMessages = new List<string>();
-
         foreach (var buildingPart in building.BuildingParts)
         {
             string partLabel = buildingPart.PartGmlId ?? "unknown";
@@ -328,123 +351,102 @@ internal class Program
 #if DEBUG
             Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}{(writeObj ? "" : " (--obj nicht gesetzt, uebersprungen)")}");
 #endif
+        }
 
-            if (!buildingPart.IsValid || !buildingPart.HasValidLayout())
-            {
+        HealingResult healingResult;
+        using (metrics?.Measure(BatchPhase.Healing) ?? default)
+            healingResult = CityGmlHealer.Healer.Heal(in precision, building, metrics?.Healing);
+
+        if (!healingResult.Succeeded)
+        {
 #if DEBUG
-                Console.WriteLine($"    Invalid before healing: {partLabel} ({buildingPart.Quality.ToLogString()})");
+            Console.WriteLine($"    Healing Building: {building.GmlId}... ✗ {healingResult.ToLogString()}");
 #endif
-                failedParts++;
-                if (metrics is not null)
-                {
-                    metrics.FailedInputBuildingParts++;
-                    metrics.RecordInputFailure(buildingPart.HasValidLayout()
-                        ? "input-quality-invalid"
-                        : "input-layout-invalid");
-                }
-                string detail = buildingPart.HasValidLayout()
-                    ? buildingPart.Quality.ToLogString()
-                    : "inconsistent geometry layout";
-                failureMessages.Add($"BuildingPart {partLabel}: invalid before healing ({detail}).");
-                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Invalid, []));
-                continue;
-            }
-
-            HealingResult healingResult;
-            using (metrics?.Measure(BatchPhase.Healing) ?? default)
-                healingResult = CityGmlHealer.Healer.Heal(
-                    in precision, buildingPart, metrics?.Healing);
-
-            if (!healingResult.Succeeded)
-            {
-#if DEBUG
-                Console.WriteLine($"    Healing BuildingPart: {partLabel}... ✗ {healingResult.ToLogString()}");
-#endif
-                failedParts++;
-                if (metrics is not null)
-                {
-                    metrics.FailedInputBuildingParts++;
-                    metrics.RecordHealingFailure(healingResult);
-                }
-                failureMessages.Add($"BuildingPart {partLabel}: {healingResult.ToLogString()}.");
-                invalidParts.Add(MarkInvalidTree(buildingPart, ValidationStatus.Failed,
-                    healingResult.Issues));
-                continue;
-            }
-
-            BuildingPart[] healedParts = healingResult.BuildingParts;
-            succeededParts++;
+            failedParts += building.BuildingParts.Length;
+            failedBuildings++;
             if (metrics is not null)
             {
-                metrics.HealedInputBuildingParts++;
-                metrics.OutputSolids += healedParts.Length;
+                metrics.FailedInputBuildingParts += building.BuildingParts.Length;
+                metrics.FailedBuildings++;
+                metrics.RecordHealingFailure(healingResult);
             }
-            validSolids.AddRange(healedParts);
-#if DEBUG
-            Console.WriteLine(healedParts.Length > 1
-                ? $"    Healing BuildingPart: {partLabel}... ✓ Success ({healedParts.Length} Solids)"
-                : $"    Healing BuildingPart: {partLabel}... ✓ Success");
-            if (writeObj)
-            {
-                using (metrics?.Measure(BatchPhase.HealedObjExport) ?? default)
-                {
-                    for (int solid = 0; solid < healedParts.Length; solid++)
-                        healedParts[solid].WriteObj(outputFolder,
-                            $"healed_{objSuffix}_{partObjIndex}_solid{solid + 1}",
-                            ensureDirectoryExists: false);
-                }
-                if (metrics is not null) metrics.HealedObjFiles += healedParts.Length;
-            }
-#endif
-        }
+            var invalidStatus = healingResult.Status == HealingStatus.InvalidInput
+                ? ValidationStatus.Invalid
+                : ValidationStatus.Failed;
+            var invalidParts = building.BuildingParts
+                .Select(part => MarkInvalidTree(part, invalidStatus, healingResult.Issues))
+                .ToArray();
+            var invalidBuilding = MarkBuildingInvalid(building,
+                [$"Building {building.GmlId}: {healingResult.ToLogString()}."]);
 
-        bool buildingValid = building.IsValid
-            && building.BuildingParts.Length > 0
-            && invalidParts.Count == 0
-            && validSolids.Count > 0;
-        var databaseBuilding = buildingValid
-            ? building
-            : MarkBuildingInvalid(building, failureMessages);
-        bool buildingWritten;
-        int buildingSqlId;
-        using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
-            buildingWritten = WriteSqlite.WriteToSqlite(
-                writeContext, fileSqlId, databaseBuilding, out buildingSqlId);
-        if (!buildingWritten)
-            throw new InvalidOperationException($"Failed to write Building {building.GmlId}.");
-
-        if (buildingValid)
-        {
-            foreach (var part in validSolids)
-            {
-                bool partWritten;
-                using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
-                    partWritten = WriteSqlite.WriteToSqlite(
-                        in precision, writeContext, buildingSqlId, part);
-                if (!partWritten)
-                    throw new InvalidOperationException(
-                        $"Failed to write valid BuildingPart {part.PartGmlId ?? "unknown"}.");
-            }
-        }
-        else
-        {
-            // Gueltige Geschwister entfallen bewusst. In der Fehlerdatenbank bleiben nur die
-            // vollstaendigen, rekursiv invalid markierten Analysepfade fehlgeschlagener Parts.
+            bool invalidBuildingWritten;
+            int invalidBuildingSqlId;
+            using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                invalidBuildingWritten = WriteSqlite.WriteToSqlite(
+                    writeContext, fileSqlId, invalidBuilding, out invalidBuildingSqlId);
+            if (!invalidBuildingWritten)
+                throw new InvalidOperationException($"Failed to write Building {building.GmlId}.");
             foreach (var part in invalidParts)
             {
                 bool partWritten;
                 using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
                     partWritten = WriteSqlite.WriteInvalidToSqlite(
-                        in precision, writeContext, buildingSqlId, part);
+                        in precision, writeContext, invalidBuildingSqlId, part);
                 if (!partWritten)
                     throw new InvalidOperationException(
                         $"Failed to write invalid BuildingPart {part.PartGmlId ?? "unknown"}.");
             }
+#if DEBUG
+            Console.WriteLine($"    Database: INVALID building, {invalidParts.Length} failing part path(s) written");
+#endif
+            return;
+        }
+
+        var healedParts = healingResult.BuildingParts;
+        succeededParts += building.BuildingParts.Length;
+        succeededBuildings++;
+        if (metrics is not null)
+        {
+            metrics.HealedInputBuildingParts += building.BuildingParts.Length;
+            metrics.HealedBuildings++;
+            metrics.OutputSolids += healedParts.Length;
         }
 #if DEBUG
-        Console.WriteLine(buildingValid
-            ? $"    Database: valid building, {validSolids.Count} valid solid(s) written"
-            : $"    Database: INVALID building, {invalidParts.Count} failing part path(s) written, {validSolids.Count} valid solid(s) omitted");
+        Console.WriteLine(healedParts.Length != building.BuildingParts.Length
+            ? $"    Healing Building: {building.GmlId}... ✓ Success ({healedParts.Length} Solid(s))"
+            : $"    Healing Building: {building.GmlId}... ✓ Success");
+        if (writeObj)
+        {
+            using (metrics?.Measure(BatchPhase.HealedObjExport) ?? default)
+            {
+                for (int solid = 0; solid < healedParts.Length; solid++)
+                    healedParts[solid].WriteObj(outputFolder,
+                        $"healed_{objSuffix}_{solid + 1}", ensureDirectoryExists: false);
+            }
+            if (metrics is not null) metrics.HealedObjFiles += healedParts.Length;
+        }
+#endif
+
+        bool buildingWritten;
+        int buildingSqlId;
+        using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+            buildingWritten = WriteSqlite.WriteToSqlite(
+                writeContext, fileSqlId, building, out buildingSqlId);
+        if (!buildingWritten)
+            throw new InvalidOperationException($"Failed to write Building {building.GmlId}.");
+
+        foreach (var part in healedParts)
+        {
+            bool partWritten;
+            using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
+                partWritten = WriteSqlite.WriteToSqlite(
+                    in precision, writeContext, buildingSqlId, part);
+            if (!partWritten)
+                throw new InvalidOperationException(
+                    $"Failed to write valid BuildingPart {part.PartGmlId ?? "unknown"}.");
+        }
+#if DEBUG
+        Console.WriteLine($"    Database: valid building, {healedParts.Length} valid solid(s) written");
 #endif
     }
 

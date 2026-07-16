@@ -43,10 +43,11 @@ public sealed class SurfaceExportTests
         string path = temporary.Write("multi-export.gml", TestData.CityModel(
             TestData.Building("multi-export", TestData.BuildingPart(geometry, "part"), "1000")));
         BuildingPart original = ReadPart(path);
+        var building = Building.FromSingleBuildingPart(original);
         var mesh = new SolidMesh(original.Points, original.Anchor);
 
-        Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, original, mesh, out var rings));
-        Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, original, rings));
+        Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, building, mesh, out var rings));
+        Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, building, rings));
         Assert.HasCount(2, mesh.Blocks);
         Assert.IsTrue(mesh.Blocks.All(static block => block.ExteriorBoundaryRingStarts.Count == 1));
         foreach (var block in mesh.Blocks)
@@ -54,7 +55,7 @@ public sealed class SurfaceExportTests
         Assert.IsTrue(CoordinateRepair.TryRecalculateMultiPlanePoints(in Precision, mesh));
 
         Assert.IsTrue(SurfaceExport.TryCreateHealedBuildingParts(
-            in Precision, original, mesh, out var exported));
+            in Precision, building, mesh, out var exported));
         Assert.HasCount(1, exported);
         Assert.HasCount(2, exported[0].Surfaces);
         var first = exported[0].Surfaces[0];

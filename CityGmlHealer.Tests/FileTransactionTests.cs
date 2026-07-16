@@ -31,7 +31,8 @@ public sealed class FileTransactionTests
         {
             var precision = new Precision(3, 0.05, 0.02);
             bool succeeded = citygml2sqlite.Program.ProcessFile(in precision, connection,
-                gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed);
+                gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed,
+                out _, out _);
 
             Assert.IsFalse(succeeded);
             Assert.AreEqual(0, healed);
@@ -184,7 +185,8 @@ public sealed class FileTransactionTests
         {
             var precision = new Precision(3, 0.05, 0.02);
             Assert.IsTrue(citygml2sqlite.Program.ProcessFile(in precision, connection,
-                gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed));
+                gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed,
+                out _, out _));
             Assert.AreEqual(0, healed);
             Assert.AreEqual(1, failed);
 
@@ -200,7 +202,7 @@ public sealed class FileTransactionTests
             StringAssert.Contains(partLog, "phase=SurfaceIngest");
             StringAssert.Contains(partLog, "reason=grid-unavailable");
             string buildingLog = Text(connection, "select Log from Buildings limit 1");
-            StringAssert.Contains(buildingLog, "BuildingPart oversized-part:");
+            StringAssert.Contains(buildingLog, "Building oversized:");
             StringAssert.Contains(buildingLog, "phase=SurfaceIngest");
         }
     }
