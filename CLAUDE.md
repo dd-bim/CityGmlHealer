@@ -154,6 +154,17 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 - Das Quality-Modell in `CityGmlElements/Quality` ist versionsneutral und an die CityGML Quality ADE angelehnt, aber die vollständige Übernahme der ADE-Fehler- und Reparaturtaxonomie ist noch offen.
 - Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler, nutzen ihr Potenzial für detaillierte geometrische Diagnose aber noch nicht vollständig.
 
+## Empirisch nicht beobachtete Fehlerfälle
+
+- `Restitching | open-boundaries-remain` (`Healer.cs:176`, ausgelöst wenn nach `HoleClosing` und
+  erneutem `Stitching.TryStitchAll` weiterhin offene Randkanten übrig bleiben — der Fall einer nur
+  teilweise mit dem Solid verbundenen Fläche): trat weder in `TestKlein` (0/19) noch in `DDn`
+  (0 von 2.113 Fehlern über 95.337 reale BuildingParts, Stand 16. Juli 2026) auf. Bleibt bewusst ein
+  Hard-Failure des gesamten BuildingParts; ohne realen Beleg wird dafür keine Verwerf-/Toleranz-Logik
+  gebaut. Bei künftigen Datensätzen mit anderem Fehlerprofil erneut über `--metrics` prüfen
+  (`HealingFailures`-Eintrag mit `Phase=Restitching`, `Reason=open-boundaries-remain`), bevor diese
+  Einschätzung revidiert wird.
+
 ## Nicht verhandelbare Geometrie-Invarianten (Pipeline)
 
 1. `BuildingPart.Points` bleibt die unveränderte Originalkoordinatenquelle. Originalpunkte werden nicht gemittelt, projiziert, gerundet oder durch einen Repräsentanten ersetzt.
@@ -183,7 +194,7 @@ git diff --check
 
 ## Bewusst offene Folgearbeiten
 
-1. Den neuen Korrektheitsstand auf `DDn` als Release-Performance- und Fehlerprofil messen. Eine Performanceoptimierung darf die 19/19-TestKlein-Baseline nicht verändern.
+1. Fehlerprofil auf `DDn` inzwischen gemessen (16. Juli 2026): 93.224 von 95.337 BuildingParts geheilt (2,22 % Fehlerquote, deutlich besser als die alte 15.-Juli-Baseline mit 20,9 %). Dominante Fehlerursachen: `CollinearCleanup|collinear-cleanup-failed` (1.692), `HoleClosing|hole-closing-failed` (174), `StitchingAndBoundaryAlignment|ambiguous-edge-owners` (114). Die Release-**Performance**-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` steht noch aus; eine Performanceoptimierung darf die 19/19-TestKlein-Baseline nicht verändern.
 2. Die hohe Anzahl von 26 Ausgabe-Solids in TestKlein ist topologisch zulässig und verifiziert, kann aber bei Bedarf fachlich gegen die erwarteten Gebäude-/Nebengebäude-Komponenten geprüft werden. Solids dürfen nicht allein zur Reduktion der Anzahl zwangsweise verbunden werden.
 3. Eigene gezielte Tests für tatsächlich ausgeführtes planares HoleClosing und den Ear-Clipping-Fallback ergänzen. Im aktuellen TestKlein-Lauf waren beide Zähler null.
 4. Surface-Attribute, die geometrieabhängig sind, bei Merge, Split und Export fachlich behandeln. Derzeit gilt weiterhin die bewusst vereinbarte deterministische Survivor-Regel.

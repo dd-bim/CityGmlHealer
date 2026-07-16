@@ -1,1 +1,130 @@
-citygml2sqlite "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
+# CityGmlHealer
+
+CityGmlHealer liest CityGML-Dateien (LOD2-Gebäudemodelle, getestete Versionen 1.0, 2.0 und 3.0),
+„heilt" fehlerhafte `BuildingPart`-Geometrien (Lücken, doppelte Punkte, degenerierte Polygone,
+nicht-planare Flächen) zu **validen, geschlossenen Solids** und schreibt das Ergebnis in eine
+SQLite-Datenbank (`BuildingParts.db` im Eingabeordner).
+
+## Designziele
+
+Das Projekt verfolgt ein einziges, nicht verhandelbares Ziel: Aus fehlerhaften, in der Praxis fast
+immer leicht inkonsistenten CityGML-Eingabedaten wird ein **geometrisch valides Solid**. „Valide"
+ist dabei kein Marketingbegriff, sondern über feste, geprüfte Bedingungen definiert:
+
+1. **Water-tight (geschlossene Hülle).** Jede innere Kante des exportierten Solids hat exakt zwei
+   anliegende Flächen. Offene Randkanten sind ein Loch und machen das Solid ungültig.
+2. **Konsistente Orientierung.** Alle Flächennormalen zeigen konsistent nach außen.
+3. **Planarität.** Jede als Polygon exportierte Fläche ist eben, innerhalb einer aus der
+   gewählten Präzision abgeleiteten Rundungstoleranz. Nur echte Dreiecksflächen dürfen je Dreieck
+   eine eigene Ebene haben.
+4. **Zusammenhängende Flächen.** Eine Ausgabefläche besteht immer aus genau einer zusammenhängenden
+   Komponente. Zerfällt eine ursprüngliche Fläche beim Heilen in mehrere getrennte Stücke, werden
+   daraus mehrere eigenständige Ausgabeflächen — nie eine Fläche mit mehreren getrennten Teilen.
+5. **Keine Überlappung.** Zerfällt ein Gebäudeteil in mehrere getrennte Solids (z. B. Haupthaus und
+   Anbau), dürfen sich deren Volumen nicht überschneiden. Gemeinsame Grenzflächen sind erlaubt.
+
+Weitere Leitplanken, die die Architektur prägen:
+
+- **Originaldaten bleiben unangetastet.** Eingelesene Koordinaten werden nie gemittelt, projiziert
+  oder stillschweigend durch einen Repräsentanten ersetzt. Jede Korrektur ist eine nachvollziehbare,
+  zusätzliche Reparaturentscheidung mit eigenem Datensatz, nicht ein Überschreiben der Quelle.
+- **Fehler sind Daten, keine Ausnahmen.** Jede Heilungsphase liefert einen strukturierten Grund
+  (Phase, Ursache, betroffenes Geometrieziel, Parameter) statt einer Exception. Diese Gründe landen
+  durchsuchbar in der SQLite-Ausgabe.
+- **Ein fehlerhaftes Gebäudeteil reißt nicht die ganze Datei mit.** Heilung läuft pro
+  `BuildingPart`; eine einzelne kaputte Geometrie oder Datei bricht nie den gesamten Batch-Lauf ab.
+- **Kein Solid wird erzwungen.** Getrennte Gebäudeteile bleiben getrennte Solids, auch wenn das die
+  Anzahl der Ausgabe-Solids erhöht. Optik oder Zählkomfort sind kein Grund, unabhängige Komponenten
+  künstlich zu verbinden.
+- **Performance ist der Datenmenge angemessen, aber niemals auf Kosten der Korrektheit.** Der Code
+  ist bewusst allokationsarm und SIMD-nah geschrieben (reale Läufe verarbeiten je nach Datensatz
+  zehntausende Gebäudeteile), Optimierungen werden aber immer zuerst gegen einen fachlichen
+  Korrektheitsbenchmark abgesichert und erst danach an einem Performance-Benchmark bewertet.
+
+## Architektur
+
+Vier Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
+
+| Projekt | Aufgabe |
+|---|---|
+| `CityGmlGeometry` | Geometrische Grundbausteine (Ebenen, Vektor-Hilfsfunktionen, Präzisionsmodell) — keine Abhängigkeiten. |
+| `CityGmlElements` | CityGML-Domänenmodell (`CityGmlFile → Building → BuildingPart → Surface → SurfaceGeometry → PosList`), XML-Import, Qualitätsmodell, SQLite-Export. |
+| `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz je Gebäudeteil, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, Merge, Vereinfachung, Koordinatenreparatur und Export. |
+| `citygml2sqlite` | Das ausführbare CLI-Programm (siehe unten). |
+
+Details zur internen Pipeline, den geometrischen Invarianten und dem SQLite-Schema stehen in
+`CLAUDE.md`.
+
+## citygml2sqlite verwenden
+
+### Bauen
+
+```powershell
+dotnet build CityGmlHealer.slnx
+```
+
+Zielframework ist `net10.0` (`CityGmlGeometry`) bzw. `net10.0-windows` (übrige Projekte, wegen
+`SQLitePCLRaw.bundle_winsqlite3`). Es wird ausschließlich x64 unterstützt.
+
+### Ausführen
+
+```powershell
+dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
+```
+
+oder direkt die gebaute `citygml2sqlite.exe`:
+
+```powershell
+citygml2sqlite.exe "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
+```
+
+Das Ergebnis landet als `BuildingParts.db` im angegebenen Eingabeordner. Eine vorhandene
+Ergebnisdatenbank aus einem früheren Lauf wird dabei immer verworfen; die Datenbank entsteht erst
+nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer temporären Datei.
+
+### Argumente
+
+| Argument | Pflicht | Beschreibung |
+|---|---|---|
+| `<gml-folder-path>` | ja | Ordner mit `*.gml`-Dateien. Wird nicht rekursiv durchsucht. |
+| `--decimals=<n>` | nein | Nachkommastellen des Rundungsrasters für Endkoordinaten (Default: `3`). |
+| `--point-threshold=<n>` | nein | Toleranz für die globale Punkt-Deduplizierung (Default: `0.001`). |
+| `--plane-threshold=<n>` | nein | Toleranz beim Ebenen-Fit (Default: `0.001`). |
+| `--functions=<f1,f2,...>` | nein | Kommagetrennte CityGML-Gebäudefunktions-Codes als Filter (z. B. `1000,1100`). Fehlt das Argument, werden alle Gebäude ohne Kategorieprüfung eingelesen und repariert. |
+| `--metrics[=<json-path>]` | nein | Schreibt Timing-, Allokations- und Workload-Metriken sowie eine Fehlerursachen-Aufschlüsselung als JSON. Ohne Pfad landet die Datei als `CityGmlHealer.metrics.json` im Eingabeordner. |
+| `--verify` | nein | Prüft nach dem Lauf die Integrität der erzeugten SQLite-Datenbank (Fremdschlüssel, Validitätsketten) und gibt das Ergebnis auf der Konsole aus. |
+| `--obj` | nein | Schreibt zusätzlich Wavefront-OBJ-Dateien (Quell- und geheilte Geometrie) neben die GML-Eingabe. **Standardmäßig aus**, da bei großen Batches spürbar langsamer — nur für die visuelle Kontrolle einzelner Läufe gedacht. |
+
+### Beispiel mit allen Optionen
+
+```powershell
+citygml2sqlite.exe "C:\gml-data" `
+  --decimals=3 --point-threshold=0.05 --plane-threshold=0.02 `
+  --functions=1000,1100,9998 `
+  --metrics --verify --obj
+```
+
+### Ausgabe
+
+`BuildingParts.db` enthält die vollständige Gebäudehierarchie
+(`CityGmlFiles → Buildings → BuildingParts → Surfaces → SurfaceGeometries → PosLists`) sowie
+strukturierte Qualitätsinformationen (`QualityIssues`, `RepairActions`) je Element. Ein `Building`
+ist in der Datenbank nur dann als valide markiert, wenn **alle** seine `BuildingParts` vollständig
+aus validen Solids bestehen; bei einem Fehler wird der betroffene Pfad bis zur Fehlerquelle als
+invalide markiert, valide Nebenpfade des invaliden Gebäudes können dabei entfallen.
+
+## Tests und Verifikation
+
+```powershell
+dotnet build CityGmlHealer.slnx -c Debug -p:Platform=x64
+dotnet test CityGmlHealer.Tests\CityGmlHealer.Tests.csproj -c Debug -p:Platform=x64
+dotnet build CityGmlHealer.slnx -c Release -p:Platform=x64
+dotnet test CityGmlHealer.Tests\CityGmlHealer.Tests.csproj -c Release -p:Platform=x64
+```
+
+Das Testprojekt `CityGmlHealer.Tests` enthält MSTest-Regressionsprüfungen für Import, Heilung und
+SQLite-Export. Zusätzlich existiert `tools/Test-CityGmlHealer.ps1` als reproduzierbarer
+Korrektheitsbenchmark gegen einen festen Testdatensatz (`TestKlein`) mit erwarteter Erfolgsquote.
+
+Weiterführende Details zur Pipeline-Reihenfolge, den internen Nicht-Verhandelbar-Invarianten und dem
+vollständigen SQL-Schema stehen in `CLAUDE.md`.
