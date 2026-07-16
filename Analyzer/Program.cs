@@ -12,7 +12,8 @@ internal class Program
 {
     static void Main(string[] args)
     {
-        string gmlPath = @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml";
+        string gmlPath = Environment.GetEnvironmentVariable("GML_PATH")
+            ?? @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml";
         var precision = new Precision(3, 0.05, 0.02);
 
         string[] targetIds = args.Length > 0 ? args : ["DESNALK0q5003Mfg", "DESNALK0q5003MBo"];
