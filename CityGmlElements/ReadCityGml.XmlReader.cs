@@ -12,9 +12,8 @@ public static partial class ReadCityGml
     private sealed class GeometryAccumulator
     {
         public readonly List<Vector256<double>> Points = new(64);
-        public readonly List<int> SurfacePolygonOffsets = new(16) { 0 };
-        public readonly List<int> PolygonRingOffsets = new(16) { 0 };
-        public readonly List<int> RingPointOffsets = new(16) { 0 };
+        public readonly List<int> SurfacePosListOffsets = new(16) { 0 };
+        public readonly List<int> PosListPointOffsets = new(16) { 0 };
         public readonly List<Surface> Surfaces = new(16);
         public Vector256<double> Min = Vector256.Create(double.MaxValue);
         public Vector256<double> Max = Vector256.Create(double.MinValue);
@@ -167,7 +166,8 @@ public static partial class ReadCityGml
         string surfaceId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
             $"surface_{surfaceIndex}", GeometryTargetKind.Surface, issues, repairs);
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal);
-        var polygons = new List<Polygon>(1);
+        SurfaceGeometry? surfaceGeometry = null;
+        int extraGeometryCount = 0;
         int depth = reader.Depth;
         if (!reader.IsEmptyElement)
         {
@@ -179,36 +179,59 @@ public static partial class ReadCityGml
                     && reader.LocalName.EndsWith("Attribute", StringComparison.Ordinal))
                     ReadAttribute(reader, attributes);
                 else if (reader.LocalName == "Polygon")
-                    polygons.Add(ReadPolygon(in precision, reader, geometry, surfaceId,
-                        surfaceIndex, polygons.Count));
+                {
+                    // Reale Daten enthalten immer genau ein Polygon je Surface (Solid-Validierungs-
+                    // Invariante 4 verlangt das ohnehin von der Ausgabe). Ein weiteres Vorkommen wird
+                    // NICHT gelesen (kein Punkt-/Ring-Seiteneffekt auf den Accumulator), sondern nur
+                    // als Qualitätsproblem vermerkt; das erste Polygon bleibt maßgeblich.
+                    if (surfaceGeometry is null)
+                        surfaceGeometry = ReadPolygon(in precision, reader, geometry, surfaceId, surfaceIndex);
+                    else
+                    {
+                        extraGeometryCount++;
+                        SkipElement(reader);
+                    }
+                }
+                else if (reader.LocalName == "TriangulatedSurface")
+                {
+                    if (surfaceGeometry is null)
+                        surfaceGeometry = ReadTriangulatedSurface(in precision, reader, geometry, surfaceId, surfaceIndex);
+                    else
+                    {
+                        extraGeometryCount++;
+                        SkipElement(reader);
+                    }
+                }
             }
         }
 
-        bool hasValid = false, hasInvalid = false;
-        foreach (var polygon in polygons)
+        if (extraGeometryCount > 0)
+            issues.Add(Issue(QualityCodes.SurfaceMultipleGeometriesIgnored, GeometryTargetKind.Surface,
+                surfaceId, surfaceIndex));
+
+        if (surfaceGeometry is null)
         {
-            hasValid |= polygon.Quality.IsValid;
-            hasInvalid |= !polygon.Quality.IsValid;
+            issues.Add(Issue(QualityCodes.SurfaceNoValidGeometry, GeometryTargetKind.Surface,
+                surfaceId, surfaceIndex));
+            surfaceGeometry = new SurfaceGeometry($"{surfaceId}__polygon_0", QualityResult.Valid,
+                GeometryType.Polygon, []);
         }
-        if (!hasValid)
-            issues.Add(Issue(QualityCodes.SurfaceNoValidPolygons, GeometryTargetKind.Surface,
+        else if (!surfaceGeometry.Quality.IsValid)
+            issues.Add(Issue(QualityCodes.SurfaceInvalidGeometry, GeometryTargetKind.Surface,
                 surfaceId, surfaceIndex));
-        else if (hasInvalid)
-            issues.Add(Issue(QualityCodes.SurfaceInvalidPolygon, GeometryTargetKind.Surface,
-                surfaceId, surfaceIndex));
-        geometry.SurfacePolygonOffsets.Add(geometry.PolygonRingOffsets.Count - 1);
-        return new Surface(type, surfaceId, attributes, CreateQuality(issues, repairs), [.. polygons]);
+
+        geometry.SurfacePosListOffsets.Add(geometry.PosListPointOffsets.Count - 1);
+        return new Surface(type, surfaceId, attributes, CreateQuality(issues, repairs), surfaceGeometry);
     }
 
-    private static Polygon ReadPolygon(in Precision precision, XmlReader reader,
-        GeometryAccumulator geometry, string surfaceId, int surfaceIndex, int localPolygonIndex)
+    private static SurfaceGeometry ReadPolygon(in Precision precision, XmlReader reader,
+        GeometryAccumulator geometry, string surfaceId, int surfaceIndex)
     {
-        int polygonIndex = geometry.PolygonRingOffsets.Count - 1;
         var issues = new List<QualityIssue>();
         var repairs = new List<RepairAction>();
-        var rings = new List<LinearRing>(1);
+        var posLists = new List<PosList>(1);
         string polygonId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
-            $"{surfaceId}__polygon_{localPolygonIndex}", GeometryTargetKind.Polygon, issues, repairs);
+            $"{surfaceId}__polygon_0", GeometryTargetKind.SurfaceGeometry, issues, repairs);
         bool exteriorSeen = false;
         int depth = reader.Depth;
         if (!reader.IsEmptyElement)
@@ -220,38 +243,93 @@ public static partial class ReadCityGml
                 if (reader.LocalName == "exterior")
                 {
                     exteriorSeen = true;
-                    rings.Add(ReadRing(in precision, reader, geometry, surfaceId,
-                        surfaceIndex, polygonIndex, 0, issues));
+                    posLists.Add(ReadPosList(in precision, reader, geometry, surfaceId,
+                        surfaceIndex, 0, 0, issues));
                 }
                 else if (reader.LocalName == "interior")
                 {
                     if (!exteriorSeen) AddMissingExterior();
-                    rings.Add(ReadRing(in precision, reader, geometry, surfaceId,
-                        surfaceIndex, polygonIndex, rings.Count, issues));
+                    posLists.Add(ReadPosList(in precision, reader, geometry, surfaceId,
+                        surfaceIndex, 0, posLists.Count, issues));
                 }
             }
         }
         if (!exteriorSeen) AddMissingExterior();
-        geometry.PolygonRingOffsets.Add(geometry.RingPointOffsets.Count - 1);
-        return new Polygon(polygonId, CreateQuality(issues, repairs), [.. rings]);
+        return new SurfaceGeometry(polygonId, CreateQuality(issues, repairs), GeometryType.Polygon, [.. posLists]);
 
         void AddMissingExterior()
         {
             if (exteriorSeen) return;
             exteriorSeen = true;
-            issues.Add(Issue(QualityCodes.PolygonMissingExterior, GeometryTargetKind.Polygon,
-                polygonId, surfaceIndex, polygonIndex));
-            rings.Add(InvalidRing(QualityCodes.PolygonMissingExterior, surfaceId,
-                surfaceIndex, polygonIndex, 0));
-            geometry.RingPointOffsets.Add(geometry.Points.Count);
+            issues.Add(Issue(QualityCodes.GeometryMissingExterior, GeometryTargetKind.SurfaceGeometry,
+                polygonId, surfaceIndex, 0));
+            posLists.Add(InvalidPosList(QualityCodes.GeometryMissingExterior, surfaceId,
+                surfaceIndex, 0, 0));
+            geometry.PosListPointOffsets.Add(geometry.Points.Count);
         }
     }
 
-    private static LinearRing ReadRing(in Precision precision, XmlReader reader,
-        GeometryAccumulator geometry, string surfaceId, int surfaceIndex, int polygonIndex,
-        int ringIndex, List<QualityIssue> polygonIssues)
+    /// <summary>
+    /// Best-effort-Import eines <c>gml:TriangulatedSurface</c> (in getesteten Realdaten bislang nicht
+    /// vorgekommen, siehe CLAUDE.md). Jedes <c>gml:Triangle</c> wird eine eigene PosList ohne Loch-
+    /// Hierarchie -- exakt das Gegenstück zum Export gelockerter Surfaces in <c>SurfaceExport</c>.
+    /// </summary>
+    private static SurfaceGeometry ReadTriangulatedSurface(in Precision precision, XmlReader reader,
+        GeometryAccumulator geometry, string surfaceId, int surfaceIndex)
     {
-        string? posList = null;
+        var issues = new List<QualityIssue>();
+        var repairs = new List<RepairAction>();
+        var posLists = new List<PosList>();
+        string geometryId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
+            $"{surfaceId}__triangulated", GeometryTargetKind.SurfaceGeometry, issues, repairs);
+        int depth = reader.Depth;
+        int triangleIndex = 0;
+        if (!reader.IsEmptyElement)
+        {
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == depth) break;
+                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Triangle") continue;
+                posLists.Add(ReadTrianglePosList(in precision, reader, geometry, surfaceId, surfaceIndex,
+                    triangleIndex, issues));
+                triangleIndex++;
+            }
+        }
+        if (posLists.Count == 0)
+            issues.Add(Issue(QualityCodes.GeometryMissingExterior, GeometryTargetKind.SurfaceGeometry,
+                geometryId, surfaceIndex, 0));
+        return new SurfaceGeometry(geometryId, CreateQuality(issues, repairs),
+            GeometryType.TriangulatedSurface, [.. posLists]);
+    }
+
+    private static PosList ReadTrianglePosList(in Precision precision, XmlReader reader,
+        GeometryAccumulator geometry, string surfaceId, int surfaceIndex, int triangleIndex,
+        List<QualityIssue> geometryIssues)
+    {
+        int depth = reader.Depth;
+        PosList? result = null;
+        if (!reader.IsEmptyElement)
+        {
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == depth) break;
+                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "exterior"
+                    || result is not null)
+                    continue;
+                result = ReadPosList(in precision, reader, geometry, surfaceId, surfaceIndex,
+                    triangleIndex, 0, geometryIssues);
+            }
+        }
+        if (result is not null) return result;
+        geometry.PosListPointOffsets.Add(geometry.Points.Count);
+        return InvalidPosList(QualityCodes.GeometryMissingExterior, surfaceId, surfaceIndex, triangleIndex, 0);
+    }
+
+    private static PosList ReadPosList(in Precision precision, XmlReader reader,
+        GeometryAccumulator geometry, string surfaceId, int surfaceIndex, int geometryIndex,
+        int posListIndex, List<QualityIssue> geometryIssues)
+    {
+        string? posListText = null;
         int depth = reader.Depth;
         if (!reader.IsEmptyElement)
         {
@@ -259,29 +337,29 @@ public static partial class ReadCityGml
             {
                 if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == depth) break;
                 if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "posList"
-                    || posList is not null)
+                    || posListText is not null)
                     continue;
-                posList = ReadElementText(reader);
+                posListText = ReadElementText(reader);
             }
         }
-        var target = new GeometryTarget(GeometryTargetKind.LinearRing, surfaceId,
-            surfaceIndex, polygonIndex, ringIndex);
+        var target = new GeometryTarget(GeometryTargetKind.PosList, surfaceId,
+            surfaceIndex, geometryIndex, posListIndex);
         string? errorCode = null;
-        if (string.IsNullOrWhiteSpace(posList)
-            || !LinearRing.TryParsePosList(in precision, posList, geometry.Points, out errorCode,
+        if (string.IsNullOrWhiteSpace(posListText)
+            || !PosList.TryParsePosList(in precision, posListText, geometry.Points, out errorCode,
                 out bool closureAdjusted, ref geometry.Min, ref geometry.Max))
         {
             string code = errorCode ?? QualityCodes.XmlInvalidPosList;
             var issue = new QualityIssue(code, QualitySeverity.Error, QualityStage.Import, target, []);
-            polygonIssues.Add(new QualityIssue(QualityCodes.PolygonInvalidRing,
+            geometryIssues.Add(new QualityIssue(QualityCodes.GeometryInvalidPosList,
                 QualitySeverity.Error, QualityStage.Import, target, [new("cause", code)]));
-            geometry.RingPointOffsets.Add(geometry.Points.Count);
-            return new LinearRing(new QualityResult(ValidationStatus.Invalid, [issue], []));
+            geometry.PosListPointOffsets.Add(geometry.Points.Count);
+            return new PosList(new QualityResult(ValidationStatus.Invalid, [issue], []));
         }
-        geometry.RingPointOffsets.Add(geometry.Points.Count);
-        if (!closureAdjusted) return new LinearRing(QualityResult.Valid);
-        return new LinearRing(new QualityResult(ValidationStatus.Valid, [],
-            [new RepairAction(QualityCodes.RingClosureAdjusted, RepairOutcome.Applied,
+        geometry.PosListPointOffsets.Add(geometry.Points.Count);
+        if (!closureAdjusted) return new PosList(QualityResult.Valid);
+        return new PosList(new QualityResult(ValidationStatus.Valid, [],
+            [new RepairAction(QualityCodes.PosListClosureAdjusted, RepairOutcome.Applied,
                 QualityStage.Import, target, [], [])]));
     }
 
@@ -318,8 +396,7 @@ public static partial class ReadCityGml
         }
         return new BuildingPart(buildingId, partId, attributes, CreateQuality(issues, repairs),
             anchor, geometry.Min, geometry.Max, geometry.Points.ToArray(),
-            geometry.SurfacePolygonOffsets.ToArray(), geometry.PolygonRingOffsets.ToArray(),
-            geometry.RingPointOffsets.ToArray(), surfaces);
+            geometry.SurfacePosListOffsets.ToArray(), geometry.PosListPointOffsets.ToArray(), surfaces);
     }
 
     private static void ReadAttribute(XmlReader reader, Dictionary<string, string> attributes)

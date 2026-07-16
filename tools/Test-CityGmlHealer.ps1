@@ -36,7 +36,7 @@ try {
         '--project', (Join-Path $repository 'citygml2sqlite'), '--', $temporary,
         "--decimals=$Decimals", "--point-threshold=$PointThreshold",
         "--plane-threshold=$PlaneThreshold", "--functions=$Functions",
-        "--metrics=$metricsPath", '--verify'
+        "--metrics=$metricsPath", '--verify', '--obj'
     )
     & dotnet @arguments
     if ($LASTEXITCODE -ne 0) { throw "Integration run failed with exit code $LASTEXITCODE." }

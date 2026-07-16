@@ -7,23 +7,19 @@ namespace CityGmlElements.Elements;
 public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Dictionary<string, string> Attributes, QualityResult Quality,
     Vector256<double> Anchor, Vector256<double> Min, Vector256<double> Max, Vector256<double>[] Points,
-    int[] SurfacePolygonIndices, int[] PolygonRingIndices, int[] RingPointIndices,
+    int[] SurfacePosListIndices, int[] PosListPointIndices,
     Surface[] Surfaces)
 {
     public bool IsValid => Quality.IsValid;
 
     public bool HasValidLayout()
     {
-        if (SurfacePolygonIndices.Length != Surfaces.Length + 1 || SurfacePolygonIndices[0] != 0)
+        if (SurfacePosListIndices.Length != Surfaces.Length + 1 || SurfacePosListIndices[0] != 0)
             return false;
-        int polygonCount = Surfaces.Sum(static surface => surface.Polygons.Length);
-        if (SurfacePolygonIndices[^1] != polygonCount || PolygonRingIndices.Length != polygonCount + 1
-            || PolygonRingIndices[0] != 0)
-            return false;
-        int ringCount = Surfaces.Sum(static surface => surface.Polygons.Sum(static polygon => polygon.LinearRings.Length));
-        return PolygonRingIndices[^1] == ringCount && RingPointIndices.Length == ringCount + 1
-            && RingPointIndices[0] == 0 && RingPointIndices[^1] == Points.Length
-            && IsMonotonic(SurfacePolygonIndices) && IsMonotonic(PolygonRingIndices) && IsMonotonic(RingPointIndices);
+        int posListCount = Surfaces.Sum(static surface => surface.Geometry.PosLists.Length);
+        return SurfacePosListIndices[^1] == posListCount && PosListPointIndices.Length == posListCount + 1
+            && PosListPointIndices[0] == 0 && PosListPointIndices[^1] == Points.Length
+            && IsMonotonic(SurfacePosListIndices) && IsMonotonic(PosListPointIndices);
     }
 
     private static bool IsMonotonic(int[] values)
@@ -68,32 +64,46 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
             return true;
         }
 
-        int globalPolygon = 0;
+        int globalPosList = 0;
         foreach (var surface in Surfaces)
         {
-            foreach (var polygon in surface.Polygons)
+            var geometry = surface.Geometry;
+            if (geometry.Quality.IsValid && geometry.PosLists.Length > 0 && geometry.PosLists[0].Quality.IsValid)
             {
-                if (polygon.Quality.IsValid && polygon.LinearRings.Length > 0 && polygon.LinearRings[0].Quality.IsValid)
+                if (geometry.GeometryType == GeometryType.TriangulatedSurface)
                 {
-                    int ring = PolygonRingIndices[globalPolygon];
-                    int start = RingPointIndices[ring];
-                    int end = RingPointIndices[ring + 1];
-                    writer.WriteLine($"g {surface.SurfaceType}_{polygon.GmlId}");
-                    writer.Write("f");
-                    for (int point = start; point < end; point++)
-                    {
-                        writer.Write(' ');
-                        if (!(point + 1).TryFormat(numberBuffer, out int charsWritten,
-                            provider: culture))
-                            throw new InvalidOperationException("The OBJ vertex index exceeds the formatting buffer.");
-                        writer.Write(numberBuffer[..charsWritten]);
-                    }
-                    writer.WriteLine();
+                    // Jede PosList ist ein eigenes Dreieck -- eine eigene Face-Gruppe je PosList.
+                    for (int localPosList = 0; localPosList < geometry.PosLists.Length; localPosList++)
+                        if (geometry.PosLists[localPosList].Quality.IsValid)
+                            WriteFace($"{surface.SurfaceType}_{geometry.GmlId}__triangle_{localPosList + 1}",
+                                globalPosList + localPosList, numberBuffer);
                 }
-                globalPolygon++;
+                else
+                {
+                    // Nur der Außenring (PosList 0) wird als Face geschrieben; OBJ kennt keine Löcher.
+                    WriteFace($"{surface.SurfaceType}_{geometry.GmlId}", globalPosList, numberBuffer);
+                }
             }
+            globalPosList += geometry.PosLists.Length;
         }
         return true;
+
+        void WriteFace(string groupName, int posList, Span<char> buffer)
+        {
+            int start = PosListPointIndices[posList];
+            int end = PosListPointIndices[posList + 1];
+            writer.WriteLine($"g {groupName}");
+            writer.Write("f");
+            for (int point = start; point < end; point++)
+            {
+                writer.Write(' ');
+                if (!(point + 1).TryFormat(buffer, out int charsWritten,
+                    provider: culture))
+                    throw new InvalidOperationException("The OBJ vertex index exceeds the formatting buffer.");
+                writer.Write(buffer[..charsWritten]);
+            }
+            writer.WriteLine();
+        }
 
         static void WriteDouble(StreamWriter target, double value,
             IFormatProvider formatProvider, Span<char> buffer)

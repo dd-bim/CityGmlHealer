@@ -31,7 +31,7 @@ public sealed class SurfaceMergeTests
         Assert.AreEqual("south-left", south.GmlId);
         Assert.AreEqual("keep-left", south.Attributes["surface-class"]);
         Assert.IsFalse(healed.Surfaces.Any(static surface => surface.GmlId == "south-right"));
-        Assert.HasCount(1, south.Polygons);
+        Assert.AreEqual(GeometryType.Polygon, south.Geometry.GeometryType);
         Assert.IsTrue(healed.HasValidLayout());
     }
 

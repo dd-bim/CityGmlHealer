@@ -31,7 +31,7 @@ public sealed class FileTransactionTests
         {
             var precision = new Precision(3, 0.05, 0.02);
             bool succeeded = citygml2sqlite.Program.ProcessFile(in precision, connection,
-                gmlPath, temporary.Path, ["1000"], null, out int healed, out int failed);
+                gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed);
 
             Assert.IsFalse(succeeded);
             Assert.AreEqual(0, healed);
@@ -78,17 +78,17 @@ public sealed class FileTransactionTests
 
                 var part = new BuildingPart("building-2", "part-1", [], QualityResult.Valid,
                     Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero, [],
-                    [0], [0], [0], []);
+                    [0], [0], []);
                 int partId = context.InsertPart(secondBuildingId, part);
-                int surfaceId = context.InsertSurface(partId,
-                    new Surface(SurfaceType.Roof, "surface-1", [], QualityResult.Valid, []));
-                int polygonId = context.InsertPolygon(surfaceId,
-                    new Polygon("polygon-1", QualityResult.Valid, []));
-                context.InsertRing(polygonId, 0, new LinearRing(QualityResult.Valid),
+                var surface = new Surface(SurfaceType.Roof, "surface-1", [],
+                    QualityResult.Valid, new SurfaceGeometry("polygon-1", QualityResult.Valid, GeometryType.Polygon, []));
+                int surfaceId = context.InsertSurface(partId, surface);
+                int geometryId = context.InsertGeometry(surfaceId, surface.Geometry);
+                context.InsertPosList(geometryId, 0, new PosList(QualityResult.Valid),
                     "0 0 0 1 0 0 0 1 0");
                 Assert.AreEqual(1, partId);
                 Assert.AreEqual(1, surfaceId);
-                Assert.AreEqual(1, polygonId);
+                Assert.AreEqual(1, geometryId);
             }
             transaction.Commit();
 
@@ -113,10 +113,53 @@ public sealed class FileTransactionTests
             StringAssert.Contains(log, "resolves=A,B");
 
             Assert.AreEqual("Warning|Healing|Edge|edge-1|2|3|4|5", Text(connection,
-                "select Severity||'|'||Stage||'|'||TargetKind||'|'||TargetGmlId||'|'||SurfaceIndex||'|'||PolygonIndex||'|'||RingIndex||'|'||ElementIndex from QualityIssues where Code='TEST_ISSUE'"));
+                "select Severity||'|'||Stage||'|'||TargetKind||'|'||TargetGmlId||'|'||SurfaceIndex||'|'||GeometryIndex||'|'||PosListIndex||'|'||ElementIndex from QualityIssues where Code='TEST_ISSUE'"));
             Assert.AreEqual("Applied|Export|Surface|A,B", Text(connection,
                 "select Outcome||'|'||Stage||'|'||TargetKind||'|'||ResolvedIssueCodes from RepairActions where Code='TEST_REPAIR'"));
-            Assert.AreEqual(1L, Scalar(connection, "select count(*) from LinearRings"));
+            Assert.AreEqual(1L, Scalar(connection, "select count(*) from PosLists"));
+        }
+    }
+
+    [TestMethod]
+    public void TriangulatedSurfaceRoundTripsAsSingleFlaggedGeometryWithMultiplePosLists()
+    {
+        // Eine gelockerte/importierte TriangulatedSurface bleibt EINE SurfaceGeometries-Zeile mit
+        // GeometryTypeId=TriangulatedSurface -- keine eigene Zeile je Dreieck (Ziel: kompakte Ausgabe).
+        using var temporary = new TemporaryDirectory();
+        string databasePath = System.IO.Path.Combine(temporary.Path, "triangulated.db");
+        Assert.IsTrue(WriteSqlite.WriteToSqlite(databasePath, out var connection));
+
+        var precision = new Precision(3, 0.05, 0.02);
+        using (connection)
+        using (var transaction = connection.BeginTransaction())
+        {
+            using (var context = new WriteSqlite.SqliteWriteContext(connection, transaction))
+            {
+                int fileId = context.InsertFile(new CityGmlFile("triangulated.gml", [], QualityResult.Valid));
+                int buildingId = context.InsertBuilding(fileId, new Building("building-1", [], [], QualityResult.Valid));
+
+                var posLists = new PosList[] { new(QualityResult.Valid), new(QualityResult.Valid) };
+                var geometry = new SurfaceGeometry("geometry-1", QualityResult.Valid, GeometryType.TriangulatedSurface, posLists);
+                var surface = new Surface(SurfaceType.Roof, "surface-1", [], QualityResult.Valid, geometry);
+                var part = new BuildingPart("building-1", "part-1", [], QualityResult.Valid,
+                    Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
+                    [
+                        Vector256.Create(0.0, 0.0, 5.0, 0.0), Vector256.Create(2.0, 0.0, 5.0, 0.0), Vector256.Create(2.0, 2.0, 5.0, 0.0),
+                        Vector256.Create(3.0, 0.0, 5.0, 0.0), Vector256.Create(5.0, 0.0, 5.0, 0.0), Vector256.Create(5.0, 2.0, 5.0, 0.0),
+                    ],
+                    [0, 2], [0, 3, 6], [surface]);
+                Assert.IsTrue(part.HasValidLayout());
+
+                Assert.IsTrue(WriteSqlite.WriteToSqlite(in precision, context, buildingId, part));
+            }
+            transaction.Commit();
+
+            Assert.AreEqual(0L, Scalar(connection,
+                "select count(*) from SurfaceGeometries g join GeometryTypes t on t.Id=g.GeometryTypeId where t.Name='Polygon'"));
+            Assert.AreEqual(1L, Scalar(connection,
+                "select count(*) from SurfaceGeometries g join GeometryTypes t on t.Id=g.GeometryTypeId where t.Name='TriangulatedSurface'"));
+            Assert.AreEqual("geometry-1", Text(connection, "select GeometryIdGml from SurfaceGeometries limit 1"));
+            Assert.AreEqual(2L, Scalar(connection, "select count(*) from PosLists"));
         }
     }
 
@@ -134,7 +177,7 @@ public sealed class FileTransactionTests
         {
             var precision = new Precision(3, 0.05, 0.02);
             Assert.IsTrue(citygml2sqlite.Program.ProcessFile(in precision, connection,
-                gmlPath, temporary.Path, ["1000"], null, out int healed, out int failed));
+                gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed));
             Assert.AreEqual(0, healed);
             Assert.AreEqual(1, failed);
 

@@ -37,7 +37,7 @@ public sealed class HealingResultTests
     [TestMethod]
     public void InvalidLayoutIsDistinguishedFromPipelineFailure()
     {
-        var part = EmptyPart() with { SurfacePolygonIndices = [] };
+        var part = EmptyPart() with { SurfacePosListIndices = [] };
 
         HealingResult result = Healer.Heal(in Precision, part);
 
@@ -60,15 +60,15 @@ public sealed class HealingResultTests
         string log = quality.ToLogString();
 
         StringAssert.Contains(log,
-            "TEST_ERROR [Error, Healing, Surface:roof-1,surface=2,polygon=3; reason=constraint-failed]");
+            "TEST_ERROR [Error, Healing, Surface:roof-1,surface=2,geometry=3; reason=constraint-failed]");
         StringAssert.Contains(log,
-            "TEST_REPAIR [Applied, Export, Surface:roof-1,surface=2,polygon=3; resolves=TEST_ERROR, triangles=4]");
+            "TEST_REPAIR [Applied, Export, Surface:roof-1,surface=2,geometry=3; resolves=TEST_ERROR, triangles=4]");
     }
 
     private static BuildingPart EmptyPart()
         => new("building-1", "part-1", [], QualityResult.Valid,
             Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero, [],
-            [0], [0], [0], []);
+            [0], [0], []);
 
     private static string Parameter(QualityIssue issue, string name)
         => issue.Parameters.Single(value => value.Name == name).Value;

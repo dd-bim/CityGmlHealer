@@ -23,18 +23,20 @@ public static class WriteSqlite
         create table BuildingParts(Id integer primary key, PartIdGml text, BuildingId integer not null references Buildings,
             Attributes text, IsValid integer not null, Log text not null);
         create table SurfaceTypes(Id integer primary key, Name text not null unique);
+        create table GeometryTypes(Id integer primary key, Name text not null unique);
         create table Surfaces(Id integer primary key, SurfaceIdGml text not null,
             BuildingPartId integer not null references BuildingParts, SurfaceTypeId integer not null references SurfaceTypes,
             Attributes text, IsValid integer not null, Log text not null);
-        create table Polygons(Id integer primary key, SurfaceId integer not null references Surfaces,
-            PolygonIdGml text not null, IsValid integer not null, Log text not null);
-        create table LinearRings(PolygonId integer not null references Polygons, RingIndex integer not null,
+        create table SurfaceGeometries(Id integer primary key, SurfaceId integer not null references Surfaces,
+            GeometryIdGml text not null, GeometryTypeId integer not null references GeometryTypes,
+            IsValid integer not null, Log text not null);
+        create table PosLists(SurfaceGeometryId integer not null references SurfaceGeometries, PosListIndex integer not null,
             PosList text not null, IsValid integer not null, Log text not null,
-            primary key(PolygonId, RingIndex)) without rowid;
+            primary key(SurfaceGeometryId, PosListIndex)) without rowid;
         create table QualityIssues(Id integer primary key, OwnerType text not null, OwnerId integer not null,
             OwnerSubIndex integer not null default -1, Code text not null, Severity text not null, Stage text not null,
-            TargetKind text not null, TargetGmlId text, SurfaceIndex integer not null, PolygonIndex integer not null,
-            RingIndex integer not null, ElementIndex integer not null, Parameters text);
+            TargetKind text not null, TargetGmlId text, SurfaceIndex integer not null, GeometryIndex integer not null,
+            PosListIndex integer not null, ElementIndex integer not null, Parameters text);
         create table RepairActions(Id integer primary key, OwnerType text not null, OwnerId integer not null,
             OwnerSubIndex integer not null default -1, Code text not null, Outcome text not null, Stage text not null,
             TargetKind text not null, TargetGmlId text, ResolvedIssueCodes text, Parameters text);
@@ -44,7 +46,7 @@ public static class WriteSqlite
         create index Buildings_FileId_ix on Buildings(FileId);
         create index BuildingParts_BuildingId_ix on BuildingParts(BuildingId);
         create index Surfaces_BuildingPartId_ix on Surfaces(BuildingPartId);
-        create index Polygons_SurfaceId_ix on Polygons(SurfaceId);
+        create index SurfaceGeometries_SurfaceId_ix on SurfaceGeometries(SurfaceId);
         create index QualityIssues_Owner_ix on QualityIssues(OwnerType, OwnerId, OwnerSubIndex);
         create index RepairActions_Owner_ix on RepairActions(OwnerType, OwnerId, OwnerSubIndex);
         """;
@@ -65,8 +67,8 @@ public static class WriteSqlite
         private readonly SqliteCommand _buildingUpdate;
         private readonly SqliteCommand _part;
         private readonly SqliteCommand _surface;
-        private readonly SqliteCommand _polygon;
-        private readonly SqliteCommand _ring;
+        private readonly SqliteCommand _geometry;
+        private readonly SqliteCommand _posList;
         private readonly SqliteCommand _issue;
         private readonly SqliteCommand _repair;
 
@@ -92,25 +94,27 @@ public static class WriteSqlite
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _surface = Prepare(connection, transaction,
-                "insert into Surfaces(SurfaceIdGml,BuildingPartId,SurfaceTypeId,Attributes,IsValid,Log) values(@gml,@parent,@type,@attributes,@valid,@log)",
+                "insert into Surfaces(SurfaceIdGml,BuildingPartId,SurfaceTypeId,Attributes,IsValid,Log) " +
+                "values(@gml,@parent,@type,@attributes,@valid,@log)",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@type", SqliteType.Integer),
                 ("@attributes", SqliteType.Text), ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
-            _polygon = Prepare(connection, transaction,
-                "insert into Polygons(SurfaceId,PolygonIdGml,IsValid,Log) values(@parent,@gml,@valid,@log)",
-                ("@parent", SqliteType.Integer), ("@gml", SqliteType.Text),
+            _geometry = Prepare(connection, transaction,
+                "insert into SurfaceGeometries(SurfaceId,GeometryIdGml,GeometryTypeId,IsValid,Log) " +
+                "values(@parent,@gml,@type,@valid,@log)",
+                ("@parent", SqliteType.Integer), ("@gml", SqliteType.Text), ("@type", SqliteType.Integer),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
-            _ring = Prepare(connection, transaction,
-                "insert into LinearRings(PolygonId,RingIndex,PosList,IsValid,Log) values(@parent,@index,@pos,@valid,@log)",
+            _posList = Prepare(connection, transaction,
+                "insert into PosLists(SurfaceGeometryId,PosListIndex,PosList,IsValid,Log) values(@parent,@index,@pos,@valid,@log)",
                 ("@parent", SqliteType.Integer), ("@index", SqliteType.Integer), ("@pos", SqliteType.Text),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
             _issue = Prepare(connection, transaction,
                 "insert into QualityIssues(OwnerType,OwnerId,OwnerSubIndex,Code,Severity,Stage,TargetKind,TargetGmlId," +
-                "SurfaceIndex,PolygonIndex,RingIndex,ElementIndex,Parameters) " +
-                "values(@owner,@id,@sub,@code,@severity,@stage,@kind,@gml,@surface,@polygon,@ring,@element,@parameters)",
+                "SurfaceIndex,GeometryIndex,PosListIndex,ElementIndex,Parameters) " +
+                "values(@owner,@id,@sub,@code,@severity,@stage,@kind,@gml,@surface,@geometry,@posList,@element,@parameters)",
                 ("@owner", SqliteType.Text), ("@id", SqliteType.Integer), ("@sub", SqliteType.Integer),
                 ("@code", SqliteType.Text), ("@severity", SqliteType.Text), ("@stage", SqliteType.Text),
                 ("@kind", SqliteType.Text), ("@gml", SqliteType.Text), ("@surface", SqliteType.Integer),
-                ("@polygon", SqliteType.Integer), ("@ring", SqliteType.Integer), ("@element", SqliteType.Integer),
+                ("@geometry", SqliteType.Integer), ("@posList", SqliteType.Integer), ("@element", SqliteType.Integer),
                 ("@parameters", SqliteType.Text));
             _repair = Prepare(connection, transaction,
                 "insert into RepairActions(OwnerType,OwnerId,OwnerSubIndex,Code,Outcome,Stage,TargetKind,TargetGmlId," +
@@ -217,20 +221,26 @@ public static class WriteSqlite
         {
             Set(_surface, 0, value.GmlId); Set(_surface, 1, parent); Set(_surface, 2, (int)value.SurfaceType);
             Set(_surface, 3, SerializeAttributes(value.Attributes)); Set(_surface, 4, value.Quality.IsValid ? 1 : 0);
-            Set(_surface, 5, value.Quality.ToLogString()); int id = ExecuteId(_surface); InsertQuality("Surface", id, -1, value.Quality); return id;
+            Set(_surface, 5, value.Quality.ToLogString());
+            int id = ExecuteId(_surface);
+            InsertQuality("Surface", id, -1, value.Quality);
+            return id;
         }
 
-        public int InsertPolygon(int parent, Polygon value)
+        public int InsertGeometry(int parent, SurfaceGeometry value)
         {
-            Set(_polygon, 0, parent); Set(_polygon, 1, value.GmlId); Set(_polygon, 2, value.Quality.IsValid ? 1 : 0);
-            Set(_polygon, 3, value.Quality.ToLogString()); int id = ExecuteId(_polygon); InsertQuality("Polygon", id, -1, value.Quality); return id;
+            Set(_geometry, 0, parent); Set(_geometry, 1, value.GmlId); Set(_geometry, 2, (int)value.GeometryType);
+            Set(_geometry, 3, value.Quality.IsValid ? 1 : 0); Set(_geometry, 4, value.Quality.ToLogString());
+            int id = ExecuteId(_geometry);
+            InsertQuality("SurfaceGeometry", id, -1, value.Quality);
+            return id;
         }
 
-        public void InsertRing(int parent, int index, LinearRing value, string posList)
+        public void InsertPosList(int parent, int index, PosList value, string posList)
         {
-            Set(_ring, 0, parent); Set(_ring, 1, index); Set(_ring, 2, posList);
-            Set(_ring, 3, value.Quality.IsValid ? 1 : 0); Set(_ring, 4, value.Quality.ToLogString());
-            _ring.ExecuteNonQuery(); InsertQuality("LinearRing", parent, index, value.Quality);
+            Set(_posList, 0, parent); Set(_posList, 1, index); Set(_posList, 2, posList);
+            Set(_posList, 3, value.Quality.IsValid ? 1 : 0); Set(_posList, 4, value.Quality.ToLogString());
+            _posList.ExecuteNonQuery(); InsertQuality("PosList", parent, index, value.Quality);
         }
 
         public void UpdateBuildingValidity(int id, bool valid, string log)
@@ -246,8 +256,8 @@ public static class WriteSqlite
                 Set(_issue, 0, owner); Set(_issue, 1, id); Set(_issue, 2, subIndex); Set(_issue, 3, issue.Code);
                 Set(_issue, 4, SeverityNames[(byte)issue.Severity]); Set(_issue, 5, StageNames[(byte)issue.Stage]);
                 Set(_issue, 6, TargetKindNames[(byte)issue.Target.Kind]); Set(_issue, 7, issue.Target.GmlId);
-                Set(_issue, 8, issue.Target.SurfaceIndex); Set(_issue, 9, issue.Target.PolygonIndex);
-                Set(_issue, 10, issue.Target.RingIndex); Set(_issue, 11, issue.Target.ElementIndex);
+                Set(_issue, 8, issue.Target.SurfaceIndex); Set(_issue, 9, issue.Target.GeometryIndex);
+                Set(_issue, 10, issue.Target.PosListIndex); Set(_issue, 11, issue.Target.ElementIndex);
                 Set(_issue, 12, SerializeParameters(issue.Parameters)); _issue.ExecuteNonQuery();
             }
             foreach (var repair in quality.Repairs)
@@ -263,7 +273,7 @@ public static class WriteSqlite
         public void Dispose()
         {
             _jsonWriter.Dispose();
-            _repair.Dispose(); _issue.Dispose(); _ring.Dispose(); _polygon.Dispose(); _surface.Dispose();
+            _repair.Dispose(); _issue.Dispose(); _posList.Dispose(); _geometry.Dispose(); _surface.Dispose();
             _part.Dispose(); _buildingUpdate.Dispose(); _building.Dispose();
             _fileUpdate.Dispose(); _file.Dispose();
         }
@@ -296,6 +306,10 @@ public static class WriteSqlite
             command.CommandText = "insert into SurfaceTypes(Id,Name) values(@id,@name)";
             var id = command.Parameters.Add("@id", SqliteType.Integer); var name = command.Parameters.Add("@name", SqliteType.Text);
             foreach (var type in Enum.GetValues<SurfaceType>()) { id.Value = (int)type; name.Value = type.ToString(); command.ExecuteNonQuery(); }
+            command.Parameters.Clear();
+            command.CommandText = "insert into GeometryTypes(Id,Name) values(@id,@name)";
+            id = command.Parameters.Add("@id", SqliteType.Integer); name = command.Parameters.Add("@name", SqliteType.Text);
+            foreach (var type in Enum.GetValues<GeometryType>()) { id.Value = (int)type; name.Value = type.ToString(); command.ExecuteNonQuery(); }
             transaction.Commit(); return true;
         }
         catch (Exception exception) when (exception is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -352,23 +366,20 @@ public static class WriteSqlite
         in Precision precision, SqliteWriteContext context, int buildingId, BuildingPart part)
     {
         int partId = context.InsertPart(buildingId, part);
-        int globalPolygon = 0;
-        foreach (var surface in part.Surfaces)
+        for (int surfaceIndex = 0; surfaceIndex < part.Surfaces.Length; surfaceIndex++)
         {
+            var surface = part.Surfaces[surfaceIndex];
             int surfaceId = context.InsertSurface(partId, surface);
-            foreach (var polygon in surface.Polygons)
+            int geometryId = context.InsertGeometry(surfaceId, surface.Geometry);
+            var posLists = surface.Geometry.PosLists;
+            int posListStart = part.SurfacePosListIndices[surfaceIndex];
+            for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
             {
-                int polygonId = context.InsertPolygon(surfaceId, polygon);
-                int globalRingStart = part.PolygonRingIndices[globalPolygon];
-                for (int localRing = 0; localRing < polygon.LinearRings.Length; localRing++)
-                {
-                    int globalRing = globalRingStart + localRing;
-                    int pointStart = part.RingPointIndices[globalRing];
-                    int pointEnd = part.RingPointIndices[globalRing + 1];
-                    context.InsertRing(polygonId, localRing, polygon.LinearRings[localRing],
-                        FormatPosList(in precision, part.Points.AsSpan(pointStart, pointEnd - pointStart), part.Anchor));
-                }
-                globalPolygon++;
+                int globalPosList = posListStart + localPosList;
+                int pointStart = part.PosListPointIndices[globalPosList];
+                int pointEnd = part.PosListPointIndices[globalPosList + 1];
+                context.InsertPosList(geometryId, localPosList, posLists[localPosList],
+                    FormatPosList(in precision, part.Points.AsSpan(pointStart, pointEnd - pointStart), part.Anchor));
             }
         }
         return true;

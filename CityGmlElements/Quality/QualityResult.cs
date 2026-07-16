@@ -5,13 +5,13 @@ using System.Text;
 public enum ValidationStatus : byte { NotValidated, Valid, Invalid, Failed }
 public enum QualitySeverity : byte { Information, Warning, Error }
 public enum QualityStage : byte { Import, Validation, Healing, Export }
-public enum GeometryTargetKind : byte { CityModel, Building, BuildingPart, Surface, Polygon, LinearRing, Point, Edge, Solid }
+public enum GeometryTargetKind : byte { CityModel, Building, BuildingPart, Surface, SurfaceGeometry, PosList, Point, Edge, Solid }
 public enum RepairOutcome : byte { Applied, Skipped, Failed }
 
 public sealed record QualityParameter(string Name, string Value);
 
 public sealed record GeometryTarget(GeometryTargetKind Kind, string? GmlId = null,
-    int SurfaceIndex = -1, int PolygonIndex = -1, int RingIndex = -1, int ElementIndex = -1);
+    int SurfaceIndex = -1, int GeometryIndex = -1, int PosListIndex = -1, int ElementIndex = -1);
 
 public sealed record QualityIssue(string Code, QualitySeverity Severity, QualityStage Stage,
     GeometryTarget Target, QualityParameter[] Parameters)
@@ -26,8 +26,8 @@ public sealed record QualityIssue(string Code, QualitySeverity Severity, Quality
         if (!string.IsNullOrEmpty(Target.GmlId))
             builder.Append(':').Append(Target.GmlId);
         AppendIndex(builder, "surface", Target.SurfaceIndex);
-        AppendIndex(builder, "polygon", Target.PolygonIndex);
-        AppendIndex(builder, "ring", Target.RingIndex);
+        AppendIndex(builder, "geometry", Target.GeometryIndex);
+        AppendIndex(builder, "posList", Target.PosListIndex);
         AppendIndex(builder, "element", Target.ElementIndex);
         for (int i = 0; i < Parameters.Length; i++)
         {
@@ -54,8 +54,8 @@ public sealed record RepairAction(string Code, RepairOutcome Outcome, QualitySta
         if (!string.IsNullOrEmpty(Target.GmlId))
             builder.Append(':').Append(Target.GmlId);
         if (Target.SurfaceIndex >= 0) builder.Append(",surface=").Append(Target.SurfaceIndex);
-        if (Target.PolygonIndex >= 0) builder.Append(",polygon=").Append(Target.PolygonIndex);
-        if (Target.RingIndex >= 0) builder.Append(",ring=").Append(Target.RingIndex);
+        if (Target.GeometryIndex >= 0) builder.Append(",geometry=").Append(Target.GeometryIndex);
+        if (Target.PosListIndex >= 0) builder.Append(",posList=").Append(Target.PosListIndex);
         if (Target.ElementIndex >= 0) builder.Append(",element=").Append(Target.ElementIndex);
         if (ResolvedIssueCodes.Length != 0)
             builder.Append("; resolves=").AppendJoin(',', ResolvedIssueCodes);
@@ -94,13 +94,14 @@ public sealed record QualityResult(ValidationStatus Status, QualityIssue[] Issue
 public static class QualityCodes
 {
     public const string XmlInvalidPosList = "GE_XML_INVALID_POSLIST";
-    public const string RingTooFewPoints = "GE_R_TOO_FEW_POINTS";
-    public const string RingNotClosed = "GE_R_NOT_CLOSED";
-    public const string RingClosureAdjusted = "RE_R_CLOSURE_ADJUSTED";
-    public const string PolygonMissingExterior = "GE_P_MISSING_EXTERIOR_RING";
-    public const string PolygonInvalidRing = "GE_P_INVALID_RING";
-    public const string SurfaceNoValidPolygons = "GE_S_NO_VALID_POLYGONS";
-    public const string SurfaceInvalidPolygon = "GE_S_INVALID_POLYGON";
+    public const string PosListTooFewPoints = "GE_PL_TOO_FEW_POINTS";
+    public const string PosListNotClosed = "GE_PL_NOT_CLOSED";
+    public const string PosListClosureAdjusted = "RE_PL_CLOSURE_ADJUSTED";
+    public const string GeometryMissingExterior = "GE_G_MISSING_EXTERIOR_POSLIST";
+    public const string GeometryInvalidPosList = "GE_G_INVALID_POSLIST";
+    public const string SurfaceNoValidGeometry = "GE_S_NO_VALID_GEOMETRY";
+    public const string SurfaceInvalidGeometry = "GE_S_INVALID_GEOMETRY";
+    public const string SurfaceMultipleGeometriesIgnored = "GE_S_MULTIPLE_GEOMETRIES_IGNORED";
     public const string BuildingPartNoValidSurfaces = "GE_BP_NO_VALID_SURFACES";
     public const string BuildingPartMissingGround = "SE_BP_MISSING_GROUND_SURFACE";
     public const string BuildingPartMissingRoof = "SE_BP_MISSING_ROOF_SURFACE";

@@ -36,12 +36,12 @@ public static class ValidateSqlite
                 Count(connection, "InvalidPartWithValidSurface",
                     "select count(*) from BuildingParts p join Surfaces s on s.BuildingPartId=p.Id " +
                     "where p.IsValid=0 and s.IsValid=1"),
-                Count(connection, "InvalidSurfaceWithValidPolygon",
-                    "select count(*) from Surfaces s join Polygons p on p.SurfaceId=s.Id " +
-                    "where s.IsValid=0 and p.IsValid=1"),
-                Count(connection, "InvalidPolygonWithValidRing",
-                    "select count(*) from Polygons p join LinearRings r on r.PolygonId=p.Id " +
-                    "where p.IsValid=0 and r.IsValid=1"),
+                Count(connection, "InvalidSurfaceWithValidGeometry",
+                    "select count(*) from Surfaces s join SurfaceGeometries g on g.SurfaceId=s.Id " +
+                    "where s.IsValid=0 and g.IsValid=1"),
+                Count(connection, "InvalidGeometryWithValidPosList",
+                    "select count(*) from SurfaceGeometries g join PosLists p on p.SurfaceGeometryId=g.Id " +
+                    "where g.IsValid=0 and p.IsValid=1"),
             };
 
             result = new SqliteValidationResult(
@@ -52,8 +52,10 @@ public static class ValidateSqlite
                 ExecuteCount(connection, "select count(*) from Buildings"),
                 ExecuteCount(connection, "select count(*) from BuildingParts"),
                 ExecuteCount(connection, "select count(*) from Surfaces"),
-                ExecuteCount(connection, "select count(*) from Polygons"),
-                ExecuteCount(connection, "select count(*) from LinearRings"),
+                ExecuteCount(connection,
+                    "select count(*) from SurfaceGeometries g join GeometryTypes t on t.Id=g.GeometryTypeId " +
+                    "where t.Name='TriangulatedSurface'"),
+                ExecuteCount(connection, "select count(*) from PosLists"),
                 violations,
                 null);
             return true;
@@ -93,8 +95,8 @@ public sealed record SqliteValidationResult(
     long Buildings,
     long BuildingParts,
     long Surfaces,
-    long Polygons,
-    long LinearRings,
+    long TriangulatedSurfaces,
+    long PosLists,
     DatabaseInvariantViolation[] Violations,
     string? Error);
 

@@ -29,7 +29,7 @@ internal class Program
         {
             if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold,
                 out var planeThreshold, out var buildingFunctions, out var metricsPath,
-                out bool verifyDatabase))
+                out bool verifyDatabase, out bool writeObj))
             {
                 PrintUsage();
                 Environment.ExitCode = 2;
@@ -113,7 +113,7 @@ internal class Program
                         try
                         {
                             bool fileSucceeded = ProcessFile(in precision, connection, gmlFile,
-                                gmlFolderPath, buildingFunctions, metrics,
+                                gmlFolderPath, buildingFunctions, metrics, writeObj,
                                 out int fileSucceededParts, out int fileFailedParts);
                             if (fileSucceeded)
                             {
@@ -181,7 +181,7 @@ internal class Program
                     else
                     {
                         Console.WriteLine("  Database verification: OK");
-                        Console.WriteLine($"    Buildings={validation.Buildings}, BuildingParts={validation.BuildingParts}, Surfaces={validation.Surfaces}, Polygons={validation.Polygons}, LinearRings={validation.LinearRings}");
+                        Console.WriteLine($"    Buildings={validation.Buildings}, BuildingParts={validation.BuildingParts}, Surfaces={validation.Surfaces} (davon {validation.TriangulatedSurfaces} trianguliert), PosLists={validation.PosLists}");
                     }
                 }
                 if (filesFailed > 0)
@@ -209,7 +209,7 @@ internal class Program
 
     internal static bool ProcessFile(in Precision precision,
         Microsoft.Data.Sqlite.SqliteConnection connection, string gmlFile, string outputFolder,
-        string[] buildingFunctions, RunMetrics? metrics,
+        string[] buildingFunctions, RunMetrics? metrics, bool writeObj,
         out int succeededParts, out int failedParts)
     {
         succeededParts = 0;
@@ -260,7 +260,7 @@ internal class Program
 
                     metrics?.RecordBuilding(building);
                     ProcessBuilding(in precision, writeContext, fileSqlId, building,
-                        outputFolder, objSuffix, ref sourceObjIndex, metrics,
+                        outputFolder, objSuffix, ref sourceObjIndex, metrics, writeObj,
                         ref localSucceeded, ref localFailed);
                 }
 
@@ -305,7 +305,7 @@ internal class Program
     private static void ProcessBuilding(in Precision precision,
         WriteSqlite.SqliteWriteContext writeContext, int fileSqlId, Building building,
         string outputFolder, string objSuffix, ref int sourceObjIndex, RunMetrics? metrics,
-        ref int succeededParts, ref int failedParts)
+        bool writeObj, ref int succeededParts, ref int failedParts)
     {
 #if DEBUG
         Console.WriteLine($"  Building: {building.GmlId}");
@@ -318,12 +318,15 @@ internal class Program
         {
             string partLabel = buildingPart.PartGmlId ?? "unknown";
             int partObjIndex = sourceObjIndex++;
-            using (metrics?.Measure(BatchPhase.SourceObjExport) ?? default)
-                buildingPart.WriteObj(outputFolder, $"source_{objSuffix}_{partObjIndex}",
-                    ensureDirectoryExists: false);
-            if (metrics is not null) metrics.SourceObjFiles++;
+            if (writeObj)
+            {
+                using (metrics?.Measure(BatchPhase.SourceObjExport) ?? default)
+                    buildingPart.WriteObj(outputFolder, $"source_{objSuffix}_{partObjIndex}",
+                        ensureDirectoryExists: false);
+                if (metrics is not null) metrics.SourceObjFiles++;
+            }
 #if DEBUG
-            Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}");
+            Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}{(writeObj ? "" : " (--obj nicht gesetzt, uebersprungen)")}");
 #endif
 
             if (!buildingPart.IsValid || !buildingPart.HasValidLayout())
@@ -381,14 +384,17 @@ internal class Program
             Console.WriteLine(healedParts.Length > 1
                 ? $"    Healing BuildingPart: {partLabel}... ✓ Success ({healedParts.Length} Solids)"
                 : $"    Healing BuildingPart: {partLabel}... ✓ Success");
-            using (metrics?.Measure(BatchPhase.HealedObjExport) ?? default)
+            if (writeObj)
             {
-                for (int solid = 0; solid < healedParts.Length; solid++)
-                    healedParts[solid].WriteObj(outputFolder,
-                        $"healed_{objSuffix}_{partObjIndex}_solid{solid + 1}",
-                        ensureDirectoryExists: false);
+                using (metrics?.Measure(BatchPhase.HealedObjExport) ?? default)
+                {
+                    for (int solid = 0; solid < healedParts.Length; solid++)
+                        healedParts[solid].WriteObj(outputFolder,
+                            $"healed_{objSuffix}_{partObjIndex}_solid{solid + 1}",
+                            ensureDirectoryExists: false);
+                }
+                if (metrics is not null) metrics.HealedObjFiles += healedParts.Length;
             }
-            if (metrics is not null) metrics.HealedObjFiles += healedParts.Length;
 #endif
         }
 
@@ -461,7 +467,7 @@ internal class Program
     /// <summary>
     /// Ein fehlerhaftes BuildingPart wird fuer die Analyse vollstaendig erhalten. Jeder Datensatz
     /// unterhalb dieses Fehlerpfads ist IsValid=false; die urspruenglichen Issues bleiben an ihrer
-    /// praezisen Surface-/Polygon-/Ring-Quelle erhalten.
+    /// praezisen Surface-/Geometrie-/Ring-Quelle erhalten.
     /// </summary>
     private static BuildingPart MarkInvalidTree(
         BuildingPart part, ValidationStatus status, QualityIssue[] additionalIssues)
@@ -470,29 +476,24 @@ internal class Program
         for (int surfaceIndex = 0; surfaceIndex < part.Surfaces.Length; surfaceIndex++)
         {
             var sourceSurface = part.Surfaces[surfaceIndex];
-            var polygons = new Polygon[sourceSurface.Polygons.Length];
-            for (int polygonIndex = 0; polygonIndex < sourceSurface.Polygons.Length; polygonIndex++)
+            var sourceGeometry = sourceSurface.Geometry;
+            var posLists = new PosList[sourceGeometry.PosLists.Length];
+            for (int posListIndex = 0; posListIndex < posLists.Length; posListIndex++)
             {
-                var sourcePolygon = sourceSurface.Polygons[polygonIndex];
-                var rings = new LinearRing[sourcePolygon.LinearRings.Length];
-                for (int ringIndex = 0; ringIndex < rings.Length; ringIndex++)
+                var sourcePosList = sourceGeometry.PosLists[posListIndex];
+                posLists[posListIndex] = sourcePosList with
                 {
-                    var sourceRing = sourcePolygon.LinearRings[ringIndex];
-                    rings[ringIndex] = sourceRing with
-                    {
-                        Quality = ForceInvalid(sourceRing.Quality, status),
-                    };
-                }
-                polygons[polygonIndex] = sourcePolygon with
-                {
-                    Quality = ForceInvalid(sourcePolygon.Quality, status),
-                    LinearRings = rings,
+                    Quality = ForceInvalid(sourcePosList.Quality, status),
                 };
             }
             surfaces[surfaceIndex] = sourceSurface with
             {
                 Quality = ForceInvalid(sourceSurface.Quality, status),
-                Polygons = polygons,
+                Geometry = sourceGeometry with
+                {
+                    Quality = ForceInvalid(sourceGeometry.Quality, status),
+                    PosLists = posLists,
+                },
             };
         }
 
@@ -536,7 +537,8 @@ internal class Program
         out double planeThreshold,
         out string[] buildingFunctions,
         out string? metricsPath,
-        out bool verifyDatabase)
+        out bool verifyDatabase,
+        out bool writeObj)
     {
         gmlFolderPath = string.Empty;
         decimals = 3;
@@ -545,6 +547,7 @@ internal class Program
         buildingFunctions = [];
         metricsPath = null;
         verifyDatabase = false;
+        writeObj = false;
 
         if (args.Length < 1)
             return false;
@@ -586,6 +589,10 @@ internal class Program
             {
                 verifyDatabase = true;
             }
+            else if (arg.Equals("--obj", StringComparison.OrdinalIgnoreCase))
+            {
+                writeObj = true;
+            }
         }
 
         if (metricsPath is not null)
@@ -610,6 +617,7 @@ internal class Program
         Console.WriteLine("  --functions=<func1,func2>   Optional building function filter (comma-separated). If omitted, all buildings are processed.");
         Console.WriteLine("  --metrics[=<json-path>]     Write timing, allocation and workload metrics.");
         Console.WriteLine("  --verify                    Validate SQLite integrity and export invariants.");
+        Console.WriteLine("  --obj                       Write source/healed Wavefront OBJ analysis files next to the GML input (off by default; slow for large batches).");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");

@@ -36,10 +36,9 @@ public sealed class ReadCityGmlTests
         Assert.IsTrue(part.Quality.Repairs.Any(static repair => repair.Code == QualityCodes.GeneratedGmlId));
         Assert.HasCount(5, part.Surfaces);
         Assert.AreEqual("RoofSurface-attribute", part.Surfaces[1].Attributes["surface-class"]);
-        Assert.HasCount(2, part.Surfaces[1].Polygons[0].LinearRings);
-        CollectionAssert.AreEqual(new[] { 0, 1, 2, 3, 4, 5 }, part.SurfacePolygonIndices);
-        CollectionAssert.AreEqual(new[] { 0, 1, 3, 4, 5, 6 }, part.PolygonRingIndices);
-        CollectionAssert.AreEqual(new[] { 0, 4, 8, 12, 16, 20, 24 }, part.RingPointIndices);
+        Assert.HasCount(2, part.Surfaces[1].Geometry.PosLists);
+        CollectionAssert.AreEqual(new[] { 0, 1, 3, 4, 5, 6 }, part.SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 4, 8, 12, 16, 20, 24 }, part.PosListPointIndices);
         Assert.HasCount(24, part.Points);
         Assert.AreEqual(5.0, part.Anchor[0]);
         Assert.AreEqual(5.0, part.Anchor[1]);
@@ -109,17 +108,17 @@ public sealed class ReadCityGmlTests
         var part = ReadAll(path, [], out _)[0].BuildingParts[0];
 
         Assert.HasCount(4, part.Points);
-        CollectionAssert.AreEqual(new[] { 0, 0, 4, 4 }, part.RingPointIndices);
-        Assert.AreEqual(ValidationStatus.Invalid, part.Surfaces[0].Polygons[0].Quality.Status);
-        Assert.AreEqual(QualityCodes.PolygonMissingExterior,
-            part.Surfaces[0].Polygons[0].Quality.Issues[0].Code);
-        Assert.AreEqual(QualityCodes.RingNotClosed,
-            part.Surfaces[1].Polygons[0].LinearRings[0].Quality.Issues[0].Code);
+        CollectionAssert.AreEqual(new[] { 0, 0, 4, 4 }, part.PosListPointIndices);
+        Assert.AreEqual(ValidationStatus.Invalid, part.Surfaces[0].Geometry.Quality.Status);
+        Assert.AreEqual(QualityCodes.GeometryMissingExterior,
+            part.Surfaces[0].Geometry.Quality.Issues[0].Code);
+        Assert.AreEqual(QualityCodes.PosListNotClosed,
+            part.Surfaces[1].Geometry.PosLists[0].Quality.Issues[0].Code);
         Assert.IsTrue(part.HasValidLayout());
     }
 
     [TestMethod]
-    public void MultiplePolygonsUseSurfaceLocalFallbackIdsAndConsistentOffsets()
+    public void MultiplePolygonsKeepOnlyTheFirstAndReportAnIssue()
     {
         using var temporary = new TemporaryDirectory();
         const string geometry = """
@@ -140,15 +139,51 @@ public sealed class ReadCityGmlTests
         var part = ReadAll(path, [], out _)[0].BuildingParts[0];
         var surface = part.Surfaces[0];
 
-        Assert.HasCount(2, surface.Polygons);
-        Assert.AreEqual("multi__polygon_0", surface.Polygons[0].GmlId);
-        Assert.AreEqual("multi__polygon_1", surface.Polygons[1].GmlId);
-        Assert.IsTrue(surface.Polygons.All(static polygon =>
-            polygon.Quality.Repairs.Any(static repair => repair.Code == QualityCodes.GeneratedGmlId)));
-        CollectionAssert.AreEqual(new[] { 0, 2 }, part.SurfacePolygonIndices);
-        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, part.PolygonRingIndices);
-        CollectionAssert.AreEqual(new[] { 0, 4, 8 }, part.RingPointIndices);
-        Assert.HasCount(8, part.Points);
+        // Solid-Validierungs-Invariante 4 verlangt ohnehin genau eine Geometrie je Ausgabe-Surface;
+        // reale Daten enthalten nie mehr als ein Polygon je Surface. Ein zweites Vorkommen wird nicht
+        // gelesen (kein Punkt-/Ring-Seiteneffekt), nur als Issue vermerkt -- das erste bleibt maßgeblich.
+        Assert.AreEqual("multi__polygon_0", surface.Geometry.GmlId);
+        Assert.AreEqual(GeometryType.Polygon, surface.Geometry.GeometryType);
+        Assert.HasCount(1, surface.Geometry.PosLists);
+        Assert.IsTrue(surface.Quality.Issues.Any(
+            static issue => issue.Code == QualityCodes.SurfaceMultipleGeometriesIgnored));
+        CollectionAssert.AreEqual(new[] { 0, 1 }, part.SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 4 }, part.PosListPointIndices);
+        Assert.HasCount(4, part.Points);
+        Assert.IsTrue(part.HasValidLayout());
+    }
+
+    [TestMethod]
+    public void TriangulatedSurfaceImportsEachTriangleAsIndependentRing()
+    {
+        // Best-effort-Import (in getesteten Realdaten bislang nicht vorgekommen, siehe CLAUDE.md):
+        // jedes gml:Triangle wird ein eigener Ring ohne Außen-/Loch-Hierarchie, IsTriangulated=true.
+        using var temporary = new TemporaryDirectory();
+        const string geometry = """
+            <bldg:boundedBy><bldg:RoofSurface gml:id="triangulated-roof">
+              <bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember>
+                <gml:TriangulatedSurface gml:id="triangulated-roof_geometry">
+                  <gml:trianglePatches>
+                    <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList>0 0 5 2 0 5 2 2 5 0 0 5</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
+                    <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList>0 0 5 2 2 5 0 2 5 0 0 5</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
+                  </gml:trianglePatches>
+                </gml:TriangulatedSurface>
+              </gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface>
+            </bldg:RoofSurface></bldg:boundedBy>
+            """;
+        string path = temporary.Write("triangulated.gml",
+            TestData.CityModel(TestData.Building("triangulated", geometry, "1000")));
+
+        var part = ReadAll(path, [], out _)[0].BuildingParts[0];
+        var geometryDto = part.Surfaces[0].Geometry;
+
+        Assert.AreEqual("triangulated-roof_geometry", geometryDto.GmlId);
+        Assert.AreEqual(GeometryType.TriangulatedSurface, geometryDto.GeometryType);
+        Assert.HasCount(2, geometryDto.PosLists);
+        Assert.IsTrue(geometryDto.PosLists.All(static posList => posList.Quality.IsValid));
+        CollectionAssert.AreEqual(new[] { 0, 2 }, part.SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 3, 6 }, part.PosListPointIndices);
+        Assert.HasCount(6, part.Points);
         Assert.IsTrue(part.HasValidLayout());
     }
 
@@ -169,8 +204,8 @@ public sealed class ReadCityGmlTests
         Assert.AreEqual(0.0, part.Anchor[2] + part.Points[0][2]);
         Assert.AreEqual(0.0, part.Min[2]);
         Assert.AreEqual(0.0, part.Max[2]);
-        Assert.IsTrue(part.Surfaces[0].Polygons[0].LinearRings[0].Quality.Repairs.Any(
-            static repair => repair.Code == QualityCodes.RingClosureAdjusted));
+        Assert.IsTrue(part.Surfaces[0].Geometry.PosLists[0].Quality.Repairs.Any(
+            static repair => repair.Code == QualityCodes.PosListClosureAdjusted));
     }
 
     private static List<Building> ReadAll(string path, string[] functions, out CityGmlFile file)

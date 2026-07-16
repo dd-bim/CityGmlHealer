@@ -7,7 +7,12 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlElements.Elements;
 
-public sealed record LinearRing(QualityResult Quality)
+/// <summary>
+/// Eine einzelne Punktliste innerhalb einer <see cref="SurfaceGeometry"/> -- je nach
+/// <see cref="SurfaceGeometry.GeometryType"/> ein klassischer Polygon-Ring (Außenring oder Loch) oder
+/// ein unabhängiges Dreieck einer TriangulatedSurface. Deshalb bewusst NICHT mehr "LinearRing" genannt.
+/// </summary>
+public sealed record PosList(QualityResult Quality)
 {
     /// <summary>Parst atomar: bei Fehler bleiben Punktliste und Bounding-Box unverändert.</summary>
     public static bool TryParsePosList(in Precision precision, ReadOnlySpan<char> posList,
@@ -43,7 +48,7 @@ public sealed record LinearRing(QualityResult Quality)
         int count = points.Count - first;
         if (count < 4)
         {
-            errorCode = QualityCodes.RingTooFewPoints;
+            errorCode = QualityCodes.PosListTooFewPoints;
             Rollback(points, first, originalMin, originalMax, ref min, ref max);
             return false;
         }
@@ -52,7 +57,7 @@ public sealed record LinearRing(QualityResult Quality)
         double lengthSquared = Vector256.Dot(difference, difference);
         if (lengthSquared > precision.PointThresholdSquared)
         {
-            errorCode = QualityCodes.RingNotClosed;
+            errorCode = QualityCodes.PosListNotClosed;
             Rollback(points, first, originalMin, originalMax, ref min, ref max);
             return false;
         }

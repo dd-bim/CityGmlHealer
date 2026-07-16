@@ -15,19 +15,28 @@ public sealed class SurfaceExportTests
     private static readonly Precision Precision = new(3, 0.05, 0.02);
 
     [TestMethod]
-    public void ExportsMultipleExteriorRingsAsPolygonsOfOneSurface()
+    public void ExportsUnconnectedBlocksOfOneSourceSurfaceAsSeparateSurfaces()
     {
+        // Solid-Validierungs-Invariante 4: zwei nicht zusammenhängende Winding-Komponenten derselben
+        // Ursprungs-Surface im selben Solid dürfen NICHT als ein Surface mit zwei Polygonen exportiert
+        // werden. Jede Komponente wird eine eigene Surface; die erste behält GmlId/Attribute, die
+        // zweite bekommt eine abgeleitete "__component_2"-Id ohne Attribute.
+        // Zwei disjunkte Dreiecke EINER TriangulatedSurface -- unter dem neuen Importmodell (eine
+        // Geometrie je Surface) ist das der einzige realistische GML-Weg zu zwei nicht zusammen-
+        // hängenden Winding-Komponenten derselben Ursprungs-Surface: mehrere gml:Polygon-Elemente
+        // würden bereits beim Import auf das erste reduziert (siehe
+        // ReadCityGmlTests.MultiplePolygonsKeepOnlyTheFirstAndReportAnIssue).
         const string geometry = """
             <bldg:boundedBy><bldg:RoofSurface gml:id="multi-roof">
               <gen:stringAttribute name="surface-class"><gen:value>keep-me</gen:value></gen:stringAttribute>
-              <bldg:lod2MultiSurface><gml:MultiSurface>
-                <gml:surfaceMember><gml:Polygon gml:id="first">
-                  <gml:exterior><gml:LinearRing><gml:posList>0 0 5 2 0 5 2 2 5 0 2 5 0 0 5</gml:posList></gml:LinearRing></gml:exterior>
-                </gml:Polygon></gml:surfaceMember>
-                <gml:surfaceMember><gml:Polygon gml:id="second">
-                  <gml:exterior><gml:LinearRing><gml:posList>3 0 5 5 0 5 5 2 5 3 2 5 3 0 5</gml:posList></gml:LinearRing></gml:exterior>
-                </gml:Polygon></gml:surfaceMember>
-              </gml:MultiSurface></bldg:lod2MultiSurface>
+              <bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember>
+                <gml:TriangulatedSurface gml:id="multi-roof_triangulated">
+                  <gml:trianglePatches>
+                    <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList>0 0 5 2 0 5 2 2 5 0 0 5</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
+                    <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList>3 0 5 5 0 5 5 2 5 3 0 5</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
+                  </gml:trianglePatches>
+                </gml:TriangulatedSurface>
+              </gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface>
             </bldg:RoofSurface></bldg:boundedBy>
             """;
         using var temporary = new TemporaryDirectory();
@@ -47,16 +56,18 @@ public sealed class SurfaceExportTests
         Assert.IsTrue(SurfaceExport.TryCreateHealedBuildingParts(
             in Precision, original, mesh, out var exported));
         Assert.HasCount(1, exported);
-        Assert.HasCount(1, exported[0].Surfaces);
-        var surface = exported[0].Surfaces[0];
-        Assert.AreEqual("multi-roof", surface.GmlId);
-        Assert.AreEqual("keep-me", surface.Attributes["surface-class"]);
-        Assert.HasCount(2, surface.Polygons);
-        Assert.IsTrue(surface.Polygons.All(static polygon => polygon.LinearRings.Length == 1));
-        Assert.AreEqual("first__polygon_1", surface.Polygons[0].GmlId);
-        Assert.AreEqual("first__polygon_2", surface.Polygons[1].GmlId);
-        CollectionAssert.AreEqual(new[] { 0, 2 }, exported[0].SurfacePolygonIndices);
-        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, exported[0].PolygonRingIndices);
+        Assert.HasCount(2, exported[0].Surfaces);
+        var first = exported[0].Surfaces[0];
+        var componentSurface = exported[0].Surfaces[1];
+        Assert.AreEqual("multi-roof", first.GmlId);
+        Assert.AreEqual("keep-me", first.Attributes["surface-class"]);
+        Assert.AreEqual("multi-roof__component_2", componentSurface.GmlId);
+        Assert.HasCount(0, componentSurface.Attributes);
+        Assert.AreEqual(GeometryType.Polygon, first.Geometry.GeometryType);
+        Assert.AreEqual(GeometryType.Polygon, componentSurface.Geometry.GeometryType);
+        Assert.HasCount(1, first.Geometry.PosLists);
+        Assert.HasCount(1, componentSurface.Geometry.PosLists);
+        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, exported[0].SurfacePosListIndices);
         Assert.IsTrue(exported[0].HasValidLayout());
     }
 

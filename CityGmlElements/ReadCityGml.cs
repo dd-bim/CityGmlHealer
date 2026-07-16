@@ -158,9 +158,9 @@ public static partial class ReadCityGml
         }
     }
 
-    private static LinearRing InvalidRing(string code, string id, int surface, int polygon, int ring)
+    private static PosList InvalidPosList(string code, string id, int surface, int geometryIndex, int posListIndex)
         => new(new QualityResult(ValidationStatus.Invalid,
-            [Issue(code, GeometryTargetKind.LinearRing, id, surface, polygon, ring)], []));
+            [Issue(code, GeometryTargetKind.PosList, id, surface, geometryIndex, posListIndex)], []));
 
     private static void AddBuildingPartStructureIssues(Surface[] surfaces, string id, List<QualityIssue> issues)
     {
@@ -220,9 +220,9 @@ public static partial class ReadCityGml
     }
 
     private static QualityIssue Issue(string code, GeometryTargetKind kind, string? id = null,
-        int surface = -1, int polygon = -1, int ring = -1)
+        int surface = -1, int geometryIndex = -1, int posListIndex = -1)
         => new(code, QualitySeverity.Error, QualityStage.Import,
-            new GeometryTarget(kind, id, surface, polygon, ring), []);
+            new GeometryTarget(kind, id, surface, geometryIndex, posListIndex), []);
 
     private static QualityResult FailedFileQuality(string code, string? detail)
         => new(ValidationStatus.Failed,
