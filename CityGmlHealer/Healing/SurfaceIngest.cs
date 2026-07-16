@@ -538,6 +538,19 @@ public static class SurfaceIngest
             }
         }
 
+        // Ein einzelner Rand-Ring (Aussenrand, Loch-Rand oder ein Ring, der denselben Vertex zweimal
+        // beruehrt -- fachlich alle derselbe Fall, siehe CLAUDE.md "Stitching und Orientierung") kann
+        // ueber mehrere der oben rein ueber reale Kanten-Adjazenz erkannten Komponenten hinweglaufen,
+        // wenn sich zwei Dreiecksgruppen nur an EINEM Vertex beruehren (Sanduhr-Form). Ein Split an
+        // dieser Stelle wuerde den Ring zerreissen: sein Startdreieck bliebe beim urspruenglichen
+        // Block, waehrend spaeter besuchte Dreiecke derselben Ringkette einem neuen Patch zugeschlagen
+        // wuerden (Nutzer-Fund, reproduziert an TestFehler-Gebaeude DESNALK0q5003Jki, Block 9). Jede
+        // Komponente, die ein gemeinsamer Ring beruehrt, muss deshalb VOR dem Split wieder vereinigt
+        // werden -- der Ring-Walk ist an dieser Stelle noch unveraendert gueltig, da noch keine
+        // Eigentuemer-Umhaengung stattgefunden hat.
+        if (components.Count > 1)
+            MergeComponentsSharingARing(mesh, block, componentOfTriangle, components);
+
         if (components.Count <= 1)
             return;
 
@@ -604,6 +617,77 @@ public static class SurfaceIngest
                 destination(blocks[component]).Add(start);
             }
         }
+    }
+
+    /// <summary>
+    /// Vereinigt Komponenten, die ein und derselbe Randkette (Aussenrand, Loch-Rand oder ein Ring,
+    /// der denselben Vertex zweimal beruehrt -- fachlich immer derselbe Fall) beruehrt, BEVOR
+    /// <see cref="SplitDisconnectedPatches"/> sie eigenstaendigen Bloecken zuschlaegt. Ohne diesen
+    /// Schritt bliebe das Startdreieck eines Rings beim urspruenglichen Block, waehrend spaeter
+    /// besuchte Dreieck derselben Ringkette einem neuen Patch zugeschlagen wuerden -- der Ring waere
+    /// danach ueber zwei Bloecke verteilt und fuer keinen von beiden mehr vollstaendig ablaufbar
+    /// (Nutzer-Fund, reproduziert an <c>DESNALK0q5003Jki</c>, Block 9: Ringstart 408 beruehrt Vertex 14
+    /// zweimal, an nicht benachbarten Ringpositionen, deren Dreiecke rein ueber Kanten-Adjazenz in
+    /// zwei "getrennte" Komponenten fallen).
+    /// </summary>
+    private static void MergeComponentsSharingARing(
+        SolidMesh mesh, SurfaceBlock block, int[] componentOfTriangle, List<List<int>> components)
+    {
+        var parent = new int[components.Count];
+        for (int i = 0; i < parent.Length; i++) parent[i] = i;
+
+        int Find(int x)
+        {
+            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+            return x;
+        }
+        void Union(int a, int b)
+        {
+            a = Find(a); b = Find(b);
+            if (a != b) parent[b] = a;
+        }
+
+        foreach (int start in block.BoundaryRingStarts)
+        {
+            int current = start;
+            int firstComponent = componentOfTriangle[SolidMesh.TriangleOf(current)];
+            int guard = block.TriangleIndices.Count + 2;
+            do
+            {
+                Union(firstComponent, componentOfTriangle[SolidMesh.TriangleOf(current)]);
+                if (guard-- <= 0) break;
+                current = mesh.NextBoundaryHalfEdge(current);
+            } while (current != start);
+        }
+
+        var oldToNew = new int[components.Count];
+        var rootToNewIndex = new Dictionary<int, int>();
+        var merged = new List<List<int>>();
+        for (int i = 0; i < components.Count; i++)
+        {
+            int root = Find(i);
+            if (!rootToNewIndex.TryGetValue(root, out int newIndex))
+            {
+                newIndex = merged.Count;
+                rootToNewIndex[root] = newIndex;
+                merged.Add([]);
+            }
+            oldToNew[i] = newIndex;
+            merged[newIndex].AddRange(components[i]);
+        }
+
+        if (merged.Count == components.Count)
+            return;
+
+        for (int triangle = 0; triangle < componentOfTriangle.Length; triangle++)
+        {
+            int old = componentOfTriangle[triangle];
+            if (old >= 0)
+                componentOfTriangle[triangle] = oldToNew[old];
+        }
+
+        components.Clear();
+        components.AddRange(merged);
     }
 
     private static Int128 SignedArea2(SolidMesh mesh, int[] ring)

@@ -14,8 +14,14 @@ public sealed partial class SolidMesh
     /// <summary>
     /// Vereinigt zwei virtuelle Vertex-Identitäten topologisch, ohne eine Koordinate zu verändern.
     /// Jede Surface behält über <see cref="SurfaceBlock.OriginalPointOfVertex"/> weiterhin ihre
-    /// eigene Originalkoordinate. Die Operation wird nur zugelassen, wenn kein Block bereits beide
-    /// IDs enthält; andernfalls könnte eine Kante oder ein Dreieck kollabieren.
+    /// eigene Originalkoordinate. Die Operation wird nur abgelehnt, wenn sie ein reales Dreieck
+    /// tatsächlich kollabieren ließe (zwei seiner drei Ecken werden nach Auflösung identisch) --
+    /// eine blosse Mehrfachreferenz desselben Vertex an unterschiedlichen, nicht gemeinsam in einem
+    /// Dreieck liegenden Stellen EINES Blocks ist topologisch zulässig (Nutzer-Klarstellung: ein
+    /// Rand ist ein Rand, ob innen oder aussen -- eine einzelne Berührung zwischen zwei
+    /// Randreferenzen zerlegt die Fläche nicht in mehrere Komponenten, siehe Abschnitt "Stitching
+    /// und Orientierung"). Eine kollabierende KANTE zeigt sich zwangsläufig in jedem Dreieck, das
+    /// diese Kante besitzt -- die Pro-Dreieck-Prüfung deckt also auch diesen Fall ab.
     /// </summary>
     internal bool TryAliasVertices(
         IReadOnlyDictionary<int, int> aliases,
@@ -36,20 +42,18 @@ public sealed partial class SolidMesh
         {
             if (ignoredBlocks?.Contains(block.Index) == true)
                 continue;
-            var resolvedVertices = new HashSet<int>();
-            var sourceVertices = new HashSet<int>();
             foreach (int triangle in block.TriangleIndices)
             {
                 int start = triangle * 3;
-                for (int corner = 0; corner < 3; corner++)
-                {
-                    int vertex = _triVerts[start + corner];
-                    if (vertex == GhostVertex || !sourceVertices.Add(vertex))
-                        continue;
-                    int resolved = Resolve(vertex);
-                    if ((uint)resolved >= (uint)VertexCount || !resolvedVertices.Add(resolved))
-                        return false;
-                }
+                int v0 = _triVerts[start], v1 = _triVerts[start + 1], v2 = _triVerts[start + 2];
+                if (v0 == GhostVertex || v1 == GhostVertex || v2 == GhostVertex)
+                    continue;
+                int r0 = Resolve(v0), r1 = Resolve(v1), r2 = Resolve(v2);
+                if ((uint)r0 >= (uint)VertexCount || (uint)r1 >= (uint)VertexCount
+                    || (uint)r2 >= (uint)VertexCount)
+                    return false;
+                if (r0 == r1 || r1 == r2 || r2 == r0)
+                    return false; // echtes Kollabieren, keine blosse Mehrfachberuehrung
             }
         }
 
@@ -178,13 +182,11 @@ public sealed partial class SolidMesh
         int a = OriginVertex(edge), b = DestVertex(edge), c = _triVerts[edge];
         if (vertex == a || vertex == b || vertex == c)
             return false;
-        foreach (int triangle in block.TriangleIndices)
-        {
-            int baseVertex = triangle * 3;
-            if (_triVerts[baseVertex] == vertex || _triVerts[baseVertex + 1] == vertex
-                || _triVerts[baseVertex + 2] == vertex)
-                return false;
-        }
+        // Eine Mehrfachreferenz von vertex an anderer Stelle desselben Blocks (Rand beruehrt sich
+        // selbst, oder ein Loch beruehrt den Aussenrand) ist topologisch zulaessig -- siehe
+        // Nutzer-Klarstellung in TryAliasVertices' Doku. Die Determinanten-Pruefung unten validiert
+        // bereits praezise, ob die beiden NEUEN lokalen Dreiecke (a,v,c) und (v,b,c) an dieser
+        // Splitstelle gueltig sind; das ist die einzige tatsaechlich relevante Bedingung.
 
         var pa = block.Plane.ProjectToLocal(GetSurfacePoint(block, a));
         var pb = block.Plane.ProjectToLocal(GetSurfacePoint(block, b));

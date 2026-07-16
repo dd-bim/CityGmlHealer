@@ -473,6 +473,20 @@ public sealed partial class SolidMesh
         // Kollision mit einem der vier Quadrat-Eckpunkte -> auf den vorhandenen Vertex einrasten
         // statt einen (geometrisch identischen) neuen anzulegen.
         int twinEdge = Twin(blockingEdge);
+
+        // Die Kanten-/Delaunay-Flips zwischen der Entdeckung von blockingEdge (in
+        // GetTransversalsAndConstrainCollinear) und diesem Aufruf (TryClearSegmentPath/
+        // EnforceDelaunay in TryConstrainSegmentCore) koennen die lokale Topologie so weit
+        // veraendern, dass die urspruenglich rein interne blockierende Kante inzwischen an ein
+        // Ghost-Dreieck grenzt (Nutzer-Fund: KeyNotFoundException beim Zugriff auf _gridPointOf[
+        // GhostVertex], da fuer den Ghost-Vertex nie ein Rasterpunkt registriert wird). Der
+        // Vier-Eckpunkte-Rundungsvergleich setzt zwingend zwei ECHTE gegenueberliegende Vertices
+        // voraus; ein Ghost-Nachbar bedeutet, dass der Punkt am aktuellen Flaechenrand liegt --
+        // dort ist die Rundungsreparatur bewusst (noch) nicht automatisch moeglich (derselbe
+        // Grundsatz wie beim redirectEdge-Ghost-Check weiter unten).
+        if (IsGhostTriangle(TriangleOf(blockingEdge)) || IsGhostTriangle(TriangleOf(twinEdge)))
+            return false;
+
         int c = _triVerts[blockingEdge];
         int d = _triVerts[twinEdge];
         var pc = _gridPointOf[c];

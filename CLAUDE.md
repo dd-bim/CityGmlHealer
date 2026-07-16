@@ -75,6 +75,7 @@ Das Ziel jeder Heilung ist ein **geometrisch valides Solid**. Folgende Bedingung
 - Reproduzierbarer Lauf: `.\tools\Test-CityGmlHealer.ps1 -TestDataPath 'E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestKlein'`
 - Parameter des verifizierten Release-Laufs: `decimals=3`, `point-threshold=0.05`, `plane-threshold=0.02`, Funktionen `1000,1100,9998`.
 - Seit 15. Juli 2026 zusätzlich umgesetzt: Solid-Validierungs-Invariante 4 wird jetzt tatsächlich erzwungen (`SurfaceExport` erzeugt je nicht zusammenhängender Komponente eine eigene Surface statt einer Multi-Polygon-Surface). `SurfaceGeometry` ersetzt das alte `Polygon[]`-Modell (eine Geometrie je Surface); das frühere `IsTriangulated`-Bool wurde noch am selben Tag durch das erweiterbare `GeometryType`-Enum ersetzt und `LinearRing` in `PosList` umbenannt (kein Ring mehr, sondern auch Dreieck). SQL-Schema entsprechend dreistufig `Surfaces` → `SurfaceGeometries` (mit `GeometryTypeId`-Lookup) → `PosLists`, keine eigene `Polygons`-Tabelle mehr. OBJ-Analyseausgabe ist per `--obj` jetzt optional (Default aus). `doc/DevelopmentHandoff.md` wurde entfernt, da vollständig in dieser Datei aufgegangen.
+- **Voller `DDn`-Lauf validiert (16. Juli 2026, nach den `TestFehler`-Fixes 1/8/10/11/13/14/15 und Thema B/`CoordinateRepair`):** 95.167 von 95.337 BuildingParts geheilt, **Fehlerquote 0,18 %** (170 Fehler, vorher 2,22 % / 2.113 Fehler am 16. Juli vor diesen Fixes). `CollinearCleanup|collinear-cleanup-failed` 1.692 → 5, `HoleClosing|hole-closing-failed` 174 → 0, `StitchingAndBoundaryAlignment|fixed-ring-invalid` 51 → 0 -- alle drei praktisch verschwunden. `ambiguous-edge-owners` (118, vorher 114) und `orientation-conflict` (4) bewusst unveraendert (Datenqualität/echte Grenzfälle, kein Pipeline-Bug). Neu bei diesem Datenvolumen sichtbar: `boundary-edge-not-splittable` 12, `rounded-triangle-collapsed` 27 (Thema B deckte nur 2 von vielen Instanzen ab -- weitere Root Causes für Dreieckskollaps liegen vermutlich anderswo, noch nicht analysiert), `Restitching|open-boundaries-remain` 1 (der in "Empirisch nicht beobachtete Fehlerfälle" dokumentierte Fall ist jetzt erstmals aufgetreten -- die dortige Einschätzung sollte bei Gelegenheit revidiert werden). 82.937 Buildings, 96.079 BuildingParts, 95.978 Ausgabe-Solids, SQLite-Verifikation `OK`. Laufzeit 56,65 s (99 GML-Dateien, 4,3 GB, ohne `--obj`).
 
 ## Verbindliche Pipeline (`Healer.Heal`)
 
@@ -120,6 +121,7 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 - Ground-Surfaces sind die bevorzugten Orientierungswurzeln und dürfen nicht gespiegelt werden.
 - Komponenten ohne Ground werden an einem eindeutig aufwärts orientierten Roof verankert. Andere Roof-Surfaces derselben Komponente dürfen durch die Parität dennoch gespiegelt werden.
 - Ringnavigation erfolgt über die Real/Ghost-Topologie, nicht über ein globales `Origin -> Halfedge`-Dictionary. Dadurch dürfen mehrere Ringe denselben Vertex berühren.
+- **Nutzer-Klarstellung (16. Juli 2026):** Ein Loch in einem Polygon ist im Sinne des Solids ebenfalls ein Rand -- ein Loch-Rand (Interior-Ring), ein Außenrand (Exterior-Ring) derselben Fläche, ein Selbstberührungspunkt EINES Rings (derselbe Ring besucht denselben Vertex zweimal) und die Berührung zweier VERSCHIEDENER Blöcke an einem gemeinsamen Vertex sind konzeptionell derselbe Fall: mehrere Randdurchgänge an einem Vertex, die die Ghost-Fächer-Navigation auseinanderhalten muss. `ReplaceDiscardedTrianglesWithGhostFans`s Verdrahtung (`SetOpp(ghostBases[i]+1, ghostBases[i+1])`, siehe `SolidMesh.cs`) behandelt bislang nur den einfachen, nicht selbstberührenden Fall korrekt: An einem Vertex, den EIN Ring dessselben Blocks zweimal durchläuft (analog zu einem Loch, das den Außenrand an einem Punkt berührt), kann die Ecke-1-Verdrahtung (`_triOpp` an der "Speiche" der Ghost-Dreiecke) einen inzwischen durch mesh-weites Slot-Recycling (siehe `SolidMesh.AllocateTriangle`-Doku) fremdbelegten Dreiecksindex referenzieren, der zur Ingest-Zeit noch dem eigenen Block gehörte. Reproduziert und mit `Twin(...)` direkt nach `SurfaceIngest.TryIngestAll` (VOR jedem Stitching-Aufruf) verifiziert bei `TestFehler`-Gebäude `DESNALK0q5003Jki`, Block 9 (Vertex 14 wird von Block 9s einzigem Außenring zweimal berührt, Grad kollabiert nicht). Noch NICHT behoben -- siehe `plan`/Folgearbeiten für Details zum genauen Reparaturansatz.
 
 ## Merge-Bedingungen
 
@@ -154,16 +156,30 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 - Das Quality-Modell in `CityGmlElements/Quality` ist versionsneutral und an die CityGML Quality ADE angelehnt, aber die vollständige Übernahme der ADE-Fehler- und Reparaturtaxonomie ist noch offen.
 - Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler, nutzen ihr Potenzial für detaillierte geometrische Diagnose aber noch nicht vollständig.
 
-## Empirisch nicht beobachtete Fehlerfälle
+## Empirisch beobachtete Fehlerfälle (Revision einer früheren Einschätzung)
 
 - `Restitching | open-boundaries-remain` (`Healer.cs:176`, ausgelöst wenn nach `HoleClosing` und
   erneutem `Stitching.TryStitchAll` weiterhin offene Randkanten übrig bleiben — der Fall einer nur
-  teilweise mit dem Solid verbundenen Fläche): trat weder in `TestKlein` (0/19) noch in `DDn`
-  (0 von 2.113 Fehlern über 95.337 reale BuildingParts, Stand 16. Juli 2026) auf. Bleibt bewusst ein
-  Hard-Failure des gesamten BuildingParts; ohne realen Beleg wird dafür keine Verwerf-/Toleranz-Logik
-  gebaut. Bei künftigen Datensätzen mit anderem Fehlerprofil erneut über `--metrics` prüfen
-  (`HealingFailures`-Eintrag mit `Phase=Restitching`, `Reason=open-boundaries-remain`), bevor diese
-  Einschätzung revidiert wird.
+  teilweise mit dem Solid verbundenen Fläche): trat in `TestKlein` weiterhin nicht auf (0/19), aber
+  im `DDn`-Lauf nach den `TestFehler`-Fixes (16. Juli 2026, 170 von 95.337 Fehlern) erstmals mit
+  **1 Vorkommen**. Die vorherige Einschätzung ("empirisch nicht beobachtet, kein Handlungsbedarf")
+  ist damit überholt -- bleibt aber weiterhin ein bewusster Hard-Failure des gesamten BuildingParts,
+  da mit nur einem einzigen Beleg noch keine fundierte Verwerf-/Toleranz-Logik entworfen werden
+  kann. Noch nicht analysiert, welches Gebäude/welche Konstellation dies auslöst -- Kandidat für
+  eine künftige Sitzung, sobald sich weitere Vorkommen zeigen oder gezielt danach gesucht wird.
+
+## TestFehler — kuratierter Analyse-Datensatz für offene Fehlerursachen
+
+`E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml` enthält 17 aus `DDn`
+extrahierte Gebäude, die dort beim Heilen fehlschlagen — je beobachteter `(Phase, Reason)`-Kombination
+mindestens ein Beispiel, für die vier häufigsten zwei (Stand 16. Juli 2026: `CollinearCleanup|
+collinear-cleanup-failed` 1.692, `HoleClosing|hole-closing-failed` 174,
+`StitchingAndBoundaryAlignment|ambiguous-edge-owners` 114, `StitchingAndBoundaryAlignment|
+fixed-ring-invalid` 51 von insgesamt 2.113 realen Fehlern). **Erster Anlaufpunkt für Analyse und
+gezielte Tests neuer Heilungslogik**, bevor der volle ~5,3-GB-`DDn`-Lauf nötig wird. Details zur
+Herkunft, der vollständigen Fehler-Tabelle und dem Reproduktionsweg stehen in der begleitenden
+`TestFehler/README.md` neben der GML-Datei. Jede dort behobene Ursache muss am Ende trotzdem gegen
+den vollen `DDn`-Lauf validiert werden, da die 17 Gebäude nicht alle realen Vorkommen abdecken.
 
 ## Nicht verhandelbare Geometrie-Invarianten (Pipeline)
 
@@ -194,12 +210,65 @@ git diff --check
 
 ## Bewusst offene Folgearbeiten
 
-1. Fehlerprofil auf `DDn` inzwischen gemessen (16. Juli 2026): 93.224 von 95.337 BuildingParts geheilt (2,22 % Fehlerquote, deutlich besser als die alte 15.-Juli-Baseline mit 20,9 %). Dominante Fehlerursachen: `CollinearCleanup|collinear-cleanup-failed` (1.692), `HoleClosing|hole-closing-failed` (174), `StitchingAndBoundaryAlignment|ambiguous-edge-owners` (114). Die Release-**Performance**-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` steht noch aus; eine Performanceoptimierung darf die 19/19-TestKlein-Baseline nicht verändern.
+1. Fehlerprofil auf `DDn` zweimal gemessen: 16. Juli 2026 vor den `TestFehler`-Fixes 93.224/95.337 geheilt (2,22 %), NACH den Fixes 1/8/10/11/13/14/15 (Selbstberührung, Ghost-Fächer, zwei `KeyNotFoundException`-Abstürze) und Thema B (`CoordinateRepair`-Rasterkollision) 95.167/95.337 geheilt (**0,18 %**, siehe „Aktueller Ergebnisstand" oben für die volle Aufschlüsselung). `collinear-cleanup-failed` (1.692→5), `hole-closing-failed` (174→0) und `fixed-ring-invalid` (51→0) praktisch verschwunden. Verbleibend dominant: `ambiguous-edge-owners` (118, Datenqualität) und neu bei diesem Volumen sichtbar `rounded-triangle-collapsed` (27, nur teilweise durch Thema B abgedeckt) und `boundary-edge-not-splittable` (12). Die Release-**Performance**-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` steht weiterhin aus (aktueller Lauf: 56,65 s ohne `--obj`, kein direkter Baseline-Vergleich); eine Performanceoptimierung darf die 19/19-TestKlein-Baseline nicht verändern.
 2. Die hohe Anzahl von 26 Ausgabe-Solids in TestKlein ist topologisch zulässig und verifiziert, kann aber bei Bedarf fachlich gegen die erwarteten Gebäude-/Nebengebäude-Komponenten geprüft werden. Solids dürfen nicht allein zur Reduktion der Anzahl zwangsweise verbunden werden.
 3. Eigene gezielte Tests für tatsächlich ausgeführtes planares HoleClosing und den Ear-Clipping-Fallback ergänzen. Im aktuellen TestKlein-Lauf waren beide Zähler null.
 4. Surface-Attribute, die geometrieabhängig sind, bei Merge, Split und Export fachlich behandeln. Derzeit gilt weiterhin die bewusst vereinbarte deterministische Survivor-Regel.
 5. Quality-Codes, RepairActions und persistierte Diagnosedetails weiter an die CityGML Quality ADE angleichen.
 6. Erst nach stabilen DDn-Messungen weitere Allokationsoptimierungen in Winding-Klassifikation, Boundary-Alignment und SurfaceExport angehen. Korrektheit und Transaktionalität haben Vorrang.
+7. **Rasterkollision unabhängig berechneter Punkte -- Thema B, `CoordinateRepair`-Teil BEHOBEN (16. Juli 2026)**: `CoordinateRepair.TryRecalculateMultiPlanePoints` löste bisher für jeden Vertex unabhängig von allen anderen genau eine gerundete Endkoordinate auf -- zwei ORIGINAL verschiedene, korrekt nicht global deduplizierte Vertices (Abstand > `PointThreshold`) konnten dadurch unabhängig voneinander auf demselben Rasterpunkt landen (`DESNALK0q80024ux` Block 1: Vertex 6 wegen Mehrebenen-Zwang verschoben, landet exakt auf dem bereits stabilen Vertex 7; `DESNALK0q5001fDV` Block 11 Dreieck 267: analog, Dreieck kollabiert). Fix: neue Zweiphasen-Verarbeitung je Durchlauf. Phase 1 löst zuerst alle Vertices auf, deren UNVERÄNDERTE Position bereits alle Ebenen erfüllt (`IsStableWithoutMovement`, dieselbe Toleranzformel wie `ValidateAll`) und beansprucht sofort deren Rasterzelle in einer neuen, je Durchlauf geleerten `Dictionary<GridPointKey,int> claimedGridPoints`-Tabelle -- so gewinnen stabile Vertices IMMER gegen tatsächlich verschobene, unabhängig von der Verarbeitungsreihenfolge. Phase 2 löst die restlichen (echte Mehrebenen-Korrektur nötigen) Vertices wie bisher auf, aber `Consider` verwirft jetzt jeden Kandidaten, dessen Rasterzelle bereits einem ANDEREN Vertex gehört -- findet ein Vertex dadurch keinen freien gültigen Kandidaten, fällt er reguär in `failedVertices` und damit in den bereits bestehenden Ebenenlockerungs-Mechanismus (keine neue Fehlerkategorie). Verifiziert: beide Gebäude heilen jetzt vollständig, TestKlein weiterhin 19/19/26, 24/24 Tests in Debug und Release, `TestFehler` von 8/17 auf 10/17 verbessert, `rounded-ring-vertex-collision` und `rounded-triangle-collapsed` vollständig verschwunden, kein neuer Fehlertyp. **Bewusst NICHT Teil dieses Fixes:** der zweite in dieser Idee ursprünglich genannte Mechanismus, `SolidMesh.TryInsertSteinerPointOnEdge` (`SolidMesh.Constrain.cs`, Steiner-Punkt-Kollision beim Constrainen während `SurfaceMerge`) -- dort ist die Korrektur strukturell schwieriger (ein gefundener Kollisionsvertex liegt oft nicht neben der blockierenden Kante) und bereits durch das Sicherheitsnetz aus Punkt 1 (`SurfaceMerge.TryVerifyMergeKeepsMeshStitched`) vor stiller Korruption geschützt -- kein akuter Handlungsbedarf, bleibt offen.
+8. **Ghost-Fächer-Verdrahtung bei Selbstberührung eines Rings am selben Vertex** -- BEHOBEN (16. Juli 2026, siehe Nutzer-Klarstellung im Abschnitt „Stitching und Orientierung"): `StitchingAndBoundaryAlignment|fixed-ring-invalid` (`TestFehler`-Beispiele `DESNALK0q5003MFp`, `DESNALK0q5003Jki`) entstand bereits VOR dem ersten `Stitching.TryStitchAll`-Aufruf, direkt in `SurfaceIngest.TryIngestAll`. Ursache war `SplitDisconnectedPatches`: es teilte Dreiecke rein über reale Kanten-Adjazenz in Komponenten auf, ohne zu prüfen, ob ein einzelner Rand-Ring (Außenrand, Loch-Rand oder Selbstberührung -- fachlich derselbe Fall) über mehrere dieser Komponenten hinwegläuft (Sanduhr-Form: zwei Dreiecksgruppen berühren sich nur an einem Vertex). `DistributeRingStarts` wies den ganzen Ring dem Ursprungsblock zu, während die Reassign-Schleife die Dreiecke der anderen Ringhälfte einem neuen Patch zuschlug -- der Ring blieb über zwei Blöcke verteilt. Fix: neue Methode `MergeComponentsSharingARing` (`SurfaceIngest.cs`), vereinigt vor dem Split-Entscheid per Union-Find alle Komponenten, die derselbe `BoundaryRingStarts`-Ringkette berührt (Ring-Walk via `NextBoundaryHalfEdge`, an dieser Stelle noch unveraendert gueltig, da vor jeder Eigentuemer-Umhaengung). Verifiziert: `fixed-ring-invalid` vollständig verschwunden, TestKlein weiterhin 19/19/26, 24/24 Tests, keine neuen Fehlertypen -- die beiden betroffenen Gebäude scheitern jetzt an separaten, phasenkorrekten Folgefehlern (`orientation-conflict`, `rounded-ring-vertex-collision`, siehe Punkt 9).
+9. **`StitchingAndBoundaryAlignment|orientation-conflict` -- zurückgestellt** (Analyse 16. Juli 2026, Nutzer-Entscheidung: erst andere Fehlerursachen weiterbearbeiten): Bei `DESNALK0pF001hms` (Wurzel Ground=Block33) existiert ein ECHTER ungerader Zyklus in der Paritäts-Adjazenz: Pfad Ground→Block6(Wall,same=True)→Block27(Roof,same=True) verlangt `flip[27]=false`, Pfad Ground→Block1(Wall,same=False)→Block7(Wall,same=True)→Block27(Roof,same=False) verlangt `flip[27]=true`. Alle beteiligten Flächen sind geometrisch unauffällig (keine Koplanaritäts-Überlappung, `CanPair`s Ausschlusstest greift nicht). Das ist mathematisch kein BFS-Bug: Für eine korrekt orientierbare geschlossene 2-Mannigfaltigkeit darf ein solcher Zyklus bei KEINER Wurzelwahl existieren -- sieht nach einem echten Wicklungsfehler in den Rohdaten aus (eine Fläche relativ zu ihren Nachbarn falsch orientiert), nicht nach einem Pipeline-Bug wie die Punkte 1/8. Ein Fix wäre eine Konzeptänderung (Konfliktlösung/gezieltes Gegenteil-Flippen einer Kante statt striktem BFS-Abbruch) -- erheblich risikoreicher als die bisherigen Fixes, daher zurückgestellt.
+10. **`StitchingAndBoundaryAlignment|unsafe-inserted-vertex-alias` -- Prüfung strukturell korrigiert (siehe Thema-A-Fix unten), `DESNALK0pF001guv` bleibt zu Recht ein Fehler**: Die Design-Frage aus der ursprünglichen Analyse ist geklärt: `SolidMesh.TryAliasVertices`/`HoleClosing.BlockHasAliasCollision` prüfen jetzt PRO DREIECK statt pro Block, ob zwei Ecken nach Alias-Auflösung identisch werden (echtes Kollabieren) statt jede Mehrfachreferenz im Block abzulehnen. Für `DESNALK0pF001guv` verifiziert: Block 24s Dreieck 248 hat NACH Auflösung tatsächlich zwei identische Ecken (`v=(24,27,52)` -> `resolved=(24,27,27)`) -- das ist eine ECHTE Degenerierung, keine blosse Selbstberührung. Die Ablehnung war und bleibt hier korrekt; die neue Prüfung ordnet sie nur präziser zu.
+11. **Zwei `unexpected-exception`-Abstürze (`KeyNotFoundException`) -- BEHOBEN** (16. Juli 2026): Beide Fälle (`SurfaceMerge` bei `DESNALK0q5001czo`, `CollinearCleanup` bei `DESNALK0q5003LSG`) waren Instanzen derselben Fehlerklasse -- ein Halbkantenindex, der beim Zugriff auf `_gridPointOf` (Session-Rasterkoordinaten) ins Leere griff, weil er entweder ghost-adjazent war oder aus einer frueheren Sitzung stammte, nicht mehr in der aktuellen registriert. **(a)** `SolidMesh.TryInsertSteinerPointOnEdge` (`SolidMesh.Constrain.cs`): `blockingFixedEdge` wird in `GetTransversalsAndConstrainCollinear` VOR den anschliessenden Flips (`TryClearSegmentPath`/`EnforceDelaunay` in `TryConstrainSegmentCore`) ermittelt -- diese Flips koennen die lokale Topologie so veraendern, dass die urspruenglich rein interne blockierende Kante beim tatsaechlichen Steiner-Einfuegeversuch bereits an ein Ghost-Dreieck grenzt (`_gridPointOf[GhostVertex]` existiert nie). Fix: expliziter Ghost-Check von `blockingEdge`/dessen Twin direkt zu Beginn, Rueckgabe `false` statt Zugriff (derselbe Grundsatz wie der bestehende `redirectEdge`-Ghost-Check weiter unten in derselben Methode). **(b)** `SolidMesh.FlipSide` ueber `EnforceDelaunay`: `_delaunayQueue`/`_delaunayQueued` wurden in `BeginInsertionSession` NIE geleert (anders als `_vertexIncident`/`_gridPointOf`) -- ein vorzeitiger Abbruch einer frueheren Sitzung (z. B. durch Fall (a), bevor dessen Fix existierte) konnte Eintraege zuruecklassen, deren Halbkantenindizes nach mesh-weitem Slot-Recycling in der NAECHSTEN Sitzung auf noch nicht registrierte Vertices zeigten. Fix: `_delaunayQueue.Clear(); _delaunayQueued.Clear();` in `BeginInsertionSession` ergaenzt. Verifiziert: beide Gebaeude heilen jetzt vollstaendig (0 Fehler in beiden Phasen), TestKlein weiterhin 19/19/26, 24/24 Tests, keine neuen Fehlertypen in `TestFehler` (11 statt 13 offene Faelle, exakte Restsumme stimmt).
+12. **`SurfaceIngest|segment-constraint-failed` bei `DESNALK0pc002jyp` -- vermutlich echter Geometrie-Grenzfall, kein Bug** (Analyse 16. Juli 2026): `TryInsertSteinerPointOnEdge` lehnt mit `signAvc=-1` ab (echte Fehlorientierung nach Rundung). Auffällig: der Eckpunkt `c` der blockierenden Kante ist identisch mit dem eigenen `source`-Vertex des Constrain-Aufrufs -- die Rundung drückt den Schnittpunkt exakt an der Quell-Ecke auf die falsche Seite, typisch für ein extrem duennes/degeneriertes Dreieck nahe dieser Ecke. Der Code dokumentiert diesen Ablehnungsfall bereits explizit als beabsichtigt ("echt falsche Orientierung -- keine Rundungsreparatur möglich"). Nicht weiter verfolgt; ähnliche Kategorie wie `orientation-conflict` (Punkt 9) -- echter geometrischer Grenzfall, keine Pipeline-Korrektur ohne Risiko stiller Fehlkorrektur.
+13. **`SurfaceExport|rounded-ring-vertex-collision` (Selbstberührungsfall) -- BEHOBEN**: `TryCollectExportRing` (`SurfaceExport.cs`) lehnt nur noch ab, wenn zwei UNMITTELBAR AUFEINANDERFOLGENDE Ringpositionen denselben Punkt ergeben (echte Nullkante), nicht mehr bei jeder Wiederholung im Ring. Ein Ring darf sich an einem Punkt selbst berühren (Loch berührt Außenrand, oder Selbstberührung), ohne in mehrere Komponenten zu zerfallen. `DESNALK0q5003Jki` heilt seitdem vollständig.
+14. **`StitchingAndBoundaryAlignment|boundary-edge-not-splittable` -- Kernursache BEHOBEN, `DESNALK0q5003JVI` scheitert an separatem, unabhängigem Grenzfall**: `SolidMesh.TryGetBoundarySplitData`s pauschale Ablehnung ("Vertex bereits anderswo im Block verwendet") ist entfernt; die bereits vorhandene Determinanten-Prüfung (zwei neue lokale Dreiecke müssen gültig orientiert sein) reicht aus, da Mehrfachreferenz an sich unbedenklich ist. Für `DESNALK0q5003JVI` verifiziert: Der Fall scheitert jetzt an einer ANDEREN, bereits vorher lauernden Bedingung -- exakte Kollinearität (`signRight=0`) beim Split, ein Sonderfall, der (anders als in `TryInsertSteinerPointOnEdge`) hier keine Umleitungslogik hat. Kein Bug im Sinne dieses Themas mehr, aber ein separater, kleinerer offener Punkt (kollineare Splitpunkte werden nicht auf die Nachbarkante umgeleitet).
+15. **`SurfaceExport|interior-ring-without-exterior` -- BEHOBEN**: `FindSmallestContainingExterior` (`SurfaceExport.cs`) prüft jetzt zuerst, ob ein Loch-Ring-Punkt exakt einen Außenring-Vertex trifft (dann ist die Berührung selbst die Zugehörigkeit, kein Ray-Cast nötig) und testet bei Bedarf ALLE Loch-Punkte statt nur `Points[0]` per Ray-Cast. `DESNALK0pF001fx3` heilt seitdem vollständig.
+16. **`StitchingAndBoundaryAlignment|ambiguous-edge-owners` (2 Fälle) -- vermutlich echte Datenqualität, kein Pipeline-Bug** (Analyse 16. Juli 2026, aus vorheriger Sitzung übernommen): `DESNALK02DN00082` zeigt eine Kante mit 5 Eigentümern (Roof + 4 Wall-Flächen), `DESNALK0q5003Jgt` eine Kante mit 4 Eigentümern, ALLE in identischer Richtung (untypisch für echte Nachbarflächen, die eine gemeinsame Kante entgegengesetzt durchlaufen). Deutet auf sich überlappende/duplizierte Wall-Surfaces in den Rohdaten hin, nicht auf einen Healer-Defekt. Nicht weiter vertieft.
+
+## Synthese: Thema A "Selbstberührung an geteilten Vertices" -- STRUKTURELL BEHOBEN (16. Juli 2026)
+
+Nutzer-Vorgabe: topologisch ist ein Rand ein Rand, ob aussen oder innen -- eine Flaeche kann
+mehrere Randreferenzen haben, und eine einzelne Beruehrung zwischen zwei Raendern (Loch-Aussenrand,
+Loch-Loch, Ring-Selbstberuehrung) ist eine zulaessige Verbindung, die das Polygon NICHT in mehrere
+Komponenten zerfallen laesst -- das loest der Winding-Number-Algorithmus bereits korrekt auf
+(bewiesen in Punkt 8). Vier nachgelagerte Stellen behandelten eine Mehrfachberuehrung dennoch als
+generischen Gefahrenfall:
+
+1. `SolidMesh.TryAliasVertices` + `HoleClosing.BlockHasAliasCollision`: Pruefung von "irgendeine
+   Wiederholung im Block" auf "zwei Ecken DESSELBEN Dreiecks werden nach Aufloesung identisch"
+   umgestellt -- die einzige tatsaechliche Degenerierung (eine kollabierende Kante zeigt sich
+   zwangslaeufig in jedem Dreieck, das sie besitzt, die Pro-Dreieck-Pruefung deckt das automatisch
+   ab).
+2. `SolidMesh.TryGetBoundarySplitData`: die pauschale "Vertex bereits anderswo im Block verwendet"-
+   Ablehnung entfernt; die bestehende Determinanten-Pruefung der beiden neuen lokalen Dreiecke
+   reicht bereits aus.
+3. `SurfaceExport.TryCollectExportRing`: von "jede Wiederholung im Ring" auf "nur unmittelbar
+   aufeinanderfolgende Ringpositionen" umgestellt (echte Nullkante vs. legitime Selbstberuehrung).
+4. `SurfaceExport.FindSmallestContainingExterior`: prueft zuerst auf exakte Vertex-Beruehrung
+   zwischen Loch- und Aussenring (die Beruehrung IST die Zugehoerigkeit), testet sonst ALLE
+   Loch-Punkte statt nur den ersten per Ray-Cast.
+
+**Ergebnis:** `DESNALK0q5003Jki` und `DESNALK0pF001fx3` heilen seitdem vollstaendig.
+`DESNALK0pF001guv` (Alias) und `DESNALK0q5003JVI` (Boundary-Split) bleiben Fehler, aber jetzt aus
+verifiziert ECHTEN, unabhaengigen Gruenden (Dreieck 248 kollabiert tatsaechlich; JVI scheitert an
+exakter Kollinearitaet ohne Umleitungslogik) -- kein Bug im Sinne dieses Themas mehr. `TestFehler`
+verbessert von 6/17 auf 8/17 geheilt, kein neuer Fehlertyp, TestKlein weiterhin 19/19/26, 24/24 Tests
+in Debug und Release.
+
+**Thema B -- Rasterkollision unabhaengig berechneter Punkte** (Punkt 7): der `CoordinateRepair`-Teil
+(2 von 3 bestaetigten Instanzen) ist BEHOBEN (16. Juli 2026, zweiphasige Verarbeitung mit globaler
+Rasterbelegung je Durchlauf, siehe Punkt 7 fuer Details). Die dritte Instanz (Steiner-Snap beim
+Constrainen in `SolidMesh.TryInsertSteinerPointOnEdge`, genutzt von `SurfaceMerge`) bleibt bewusst
+offen -- strukturell schwieriger und bereits durch das Sicherheitsnetz aus Punkt 1 vor stiller
+Korruption geschuetzt, kein akuter Handlungsbedarf.
+
+Thema A war eine einheitliche "ist diese Mehrfachberuehrung sicher?"-Pruefung, die sich auf die in
+Punkt 8 etablierte Ghost-Faecher-Logik stuetzt; Thema B war eine gemeinsame
+Rueckwaerts-Rasterlookup-Loesung je Sitzung/Durchlauf. Beide waren grundlegende,
+mehrphasenuebergreifende Designfragen -- kein Quick-Fix wie die Punkte 1/8/11, aber beide jetzt fuer
+ihre jeweils dringendsten Instanzen umgesetzt.
 
 ## Relevante Einstiegspunkte
 

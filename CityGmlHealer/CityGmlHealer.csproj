@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CityGmlHealer.Tests" />
+    <InternalsVisibleTo Include="Analyzer" />
   </ItemGroup>
 
 </Project>

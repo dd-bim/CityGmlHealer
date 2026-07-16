@@ -43,6 +43,14 @@ public sealed partial class SolidMesh
     {
         _vertexIncident.Clear();
         _gridPointOf.Clear();
+        // Ein vorzeitiger Abbruch einer frueheren Sitzung (z. B. eine Exception mitten in
+        // EnforceDelaunay) kann Eintraege in der Delaunay-Warteschlange zurücklassen. Deren
+        // Halbkantenindizes sind dann Altlasten aus einer FRÜHEREN Sitzung -- nach mesh-weitem
+        // Slot-Recycling (siehe AllocateTriangle-Doku) koennen sie in der NEUEN Sitzung auf
+        // Vertices zeigen, die in der frisch geleerten _gridPointOf noch gar nicht registriert
+        // sind (Nutzer-Fund: KeyNotFoundException in FlipSide ueber EnforceDelaunay).
+        _delaunayQueue.Clear();
+        _delaunayQueued.Clear();
         _lastTriangle = -1;
         _sessionSurface = surface;
         _sessionPlane = plane;

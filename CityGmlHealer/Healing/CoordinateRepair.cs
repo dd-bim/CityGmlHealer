@@ -41,22 +41,57 @@ public static class CoordinateRepair
         Array.Fill(areaCache, double.NaN);
         var failedVertices = new List<int>();
         var relaxationCandidates = new BitSet(mesh.Blocks.Count);
+        // Belegte Rasterzellen je Durchlauf: verhindert, dass zwei ORIGINAL verschiedene, korrekt
+        // nicht global deduplizierte Vertices (Abstand > PointThreshold) unabhaengig voneinander
+        // auf demselben gerundeten Punkt landen (Nutzer-Fund: SurfaceExport-Kollisionen/kollabierte
+        // Dreiecke). Wird jeden Durchlauf neu geleert, da sich Ebenenzwaenge zwischen Durchlaeufen
+        // aendern koennen.
+        var claimedGridPoints = new Dictionary<GridPointKey, int>(mesh.VertexCount);
+        var resolvedThisPass = new BitSet(incidentBlocks.VertexCount);
         int relaxationGuard = mesh.Blocks.Count + 1;
 
         while (relaxationGuard-- > 0)
         {
             failedVertices.Clear();
+            claimedGridPoints.Clear();
+            resolvedThisPass.Clear();
+
+            // Phase 1: Vertices, die OHNE jede Bewegung bereits alle Ebenen erfuellen, beanspruchen
+            // ihre Rasterzelle zuerst -- sie sollen niemals einem Vertex weichen muessen, der wegen
+            // eines Mehrebenen-Zwangs tatsaechlich verschoben werden muss (derselbe physische Punkt
+            // waere sonst von der Bearbeitungsreihenfolge abhaengig).
             for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
             {
                 var blocks = incidentBlocks.GetBlocks(vertex);
                 if (blocks.IsEmpty)
                     continue;
-                if (!TryResolveVertex(in precision, mesh, vertex, blocks, out var resolved))
+                if (!IsStableWithoutMovement(in precision, mesh, blocks, mesh.GetSearchPoint(vertex)))
+                    continue;
+                if (!TryResolveVertex(in precision, mesh, vertex, blocks, claimedGridPoints,
+                    out var resolved, out var key))
+                    continue; // seltener Zufallsfall (z. B. Kollision mit einer anderen stabilen Zelle) -- Phase 2 behandelt ihn regulaer
+                mesh.SetResolvedPoint(vertex, resolved);
+                claimedGridPoints[key] = vertex;
+                resolvedThisPass.Set(vertex);
+            }
+
+            // Phase 2: die restlichen Vertices (echte Mehrebenen-Korrektur noetig) respektieren die
+            // bereits in Phase 1 (und untereinander) beanspruchten Zellen.
+            for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
+            {
+                if (resolvedThisPass.Contains(vertex))
+                    continue;
+                var blocks = incidentBlocks.GetBlocks(vertex);
+                if (blocks.IsEmpty)
+                    continue;
+                if (!TryResolveVertex(in precision, mesh, vertex, blocks, claimedGridPoints,
+                    out var resolved, out var key))
                 {
                     failedVertices.Add(vertex);
                     continue;
                 }
                 mesh.SetResolvedPoint(vertex, resolved);
+                claimedGridPoints[key] = vertex;
             }
 
             if (failedVertices.Count == 0)
@@ -161,12 +196,42 @@ public static class CoordinateRepair
         return new IncidentBlockMap(offsets, blockIndices);
     }
 
+    /// <summary>
+    /// Prüft, ob die UNVERÄNDERTE (nur auf das Dezimalraster gerundete) Position eines Vertex
+    /// bereits alle anliegenden, noch verbindlichen Ebenen erfüllt -- exakt dieselbe
+    /// Toleranzformel wie <see cref="ValidateAll"/>. Solche Vertices brauchen keine
+    /// Mehrebenen-Korrektur und sollen ihre Rasterzelle vor jedem tatsächlich verschobenen
+    /// Vertex beanspruchen (siehe <see cref="TryRecalculateMultiPlanePoints"/> Phase 1).
+    /// </summary>
+    private static bool IsStableWithoutMovement(
+        in Precision precision, SolidMesh mesh, ReadOnlySpan<int> blockIndices, Vector256<double> current)
+    {
+        double scale = double.Exp10(precision.Decimals);
+        if (!TryRoundToGrid(current, scale, out var rounded, out _))
+            return false;
+        double quantum = precision.DecimalsThreshold;
+        foreach (int blockIndex in blockIndices)
+        {
+            var block = mesh.Blocks[blockIndex];
+            if (block.PlaneConstraintRelaxed)
+                continue;
+            var normal = block.Plane.Normal;
+            double tolerance = 0.5 * quantum
+                * (Math.Abs(normal[0]) + Math.Abs(normal[1]) + Math.Abs(normal[2]));
+            if (Math.Abs(block.Plane.DistanceToPoint(rounded)) > tolerance + Math.Max(1e-12, quantum * 1e-9))
+                return false;
+        }
+        return true;
+    }
+
     private static bool TryResolveVertex(
         in Precision precision,
         SolidMesh mesh,
         int vertex,
         ReadOnlySpan<int> blockIndices,
-        out Vector256<double> resolved)
+        Dictionary<GridPointKey, int> claimedGridPoints,
+        out Vector256<double> resolved,
+        out GridPointKey key)
     {
         double quantum = precision.DecimalsThreshold;
         PlaneEquation[]? rented = null;
@@ -188,7 +253,7 @@ public static class CoordinateRepair
         try
         {
             return TryResolveVertexCore(in precision, mesh, vertex,
-                equationBuffer[..equationCount], out resolved);
+                equationBuffer[..equationCount], claimedGridPoints, out resolved, out key);
         }
         finally
         {
@@ -202,7 +267,9 @@ public static class CoordinateRepair
         SolidMesh mesh,
         int vertex,
         ReadOnlySpan<PlaneEquation> equations,
-        out Vector256<double> resolved)
+        Dictionary<GridPointKey, int> claimedGridPoints,
+        out Vector256<double> resolved,
+        out GridPointKey resolvedKey)
     {
         double quantum = precision.DecimalsThreshold;
         var current = mesh.GetSearchPoint(vertex);
@@ -222,7 +289,7 @@ public static class CoordinateRepair
         var bestPoint = Vector256<double>.Zero;
         var bestKey = default(GridPointKey);
 
-        Consider(current, scale, current, maxMovementSquared, equations, quantum,
+        Consider(current, scale, current, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
             keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
 
         // Die Projektion auf einen konvexen Schnitt von Ebenen-Slabs wird in R3 von hoechstens drei
@@ -236,7 +303,7 @@ public static class CoordinateRepair
                 double da = first.D + (sideA * first.Tolerance);
                 double distance = Vector256.Dot(first.Normal, current) - da;
                 Consider(Vector256.FusedMultiplyAdd(first.Normal, Vector256.Create(-distance), current),
-                    scale, current, maxMovementSquared, equations, quantum, keys, keySlots,
+                    scale, current, maxMovementSquared, equations, quantum, claimedGridPoints, vertex, keys, keySlots,
                     ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
             }
 
@@ -249,7 +316,7 @@ public static class CoordinateRepair
                     double da = first.D + (sideA * first.Tolerance);
                     double db = second.D + (sideB * second.Tolerance);
                     if (TryIntersectTwo(first.Normal, da, second.Normal, db, current, out var point))
-                        Consider(point, scale, current, maxMovementSquared, equations, quantum,
+                        Consider(point, scale, current, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
                             keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
                 }
 
@@ -265,7 +332,7 @@ public static class CoordinateRepair
                         double dc = third.D + (sideC * third.Tolerance);
                         if (TryIntersectThree(first.Normal, da, second.Normal, db,
                             third.Normal, dc, out var point))
-                            Consider(point, scale, current, maxMovementSquared, equations, quantum,
+                            Consider(point, scale, current, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
                                 keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
                     }
                 }
@@ -273,6 +340,7 @@ public static class CoordinateRepair
         }
 
         resolved = bestPoint;
+        resolvedKey = bestKey;
         return found;
     }
 
@@ -283,6 +351,8 @@ public static class CoordinateRepair
         double maxMovementSquared,
         ReadOnlySpan<PlaneEquation> equations,
         double quantum,
+        Dictionary<GridPointKey, int> claimedGridPoints,
+        int vertex,
         Span<GridPointKey> keys,
         Span<int> keySlots,
         ref int keyCount,
@@ -292,6 +362,11 @@ public static class CoordinateRepair
         ref GridPointKey bestKey)
     {
         if (!TryRoundToGrid(candidate, scale, out var rounded, out var key))
+            return;
+        // Bereits von einem ANDEREN Vertex beanspruchte Rasterzelle -- derselbe physische Punkt darf
+        // nicht zwei verschiedenen virtuellen Vertex-IDs zugewiesen werden (siehe Typ-Doku /
+        // TryRecalculateMultiPlanePoints Phase 1/2).
+        if (claimedGridPoints.TryGetValue(key, out int owner) && owner != vertex)
             return;
         if (!TryAddCandidateKey(key, keys, keySlots, ref keyCount))
             return;

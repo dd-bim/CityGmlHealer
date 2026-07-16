@@ -282,6 +282,19 @@ public static class Stitching
             block.Plane = block.Plane.Flipped();
         }
 
+        // openHalfEdges wurde bereits in Schritt 3 gesammelt, BEVOR obige Flips angewendet wurden.
+        // FlipBlockWinding vertauscht Ecke 0↔1 (samt Fixed-Bits) je Dreieck eines geflippten Blocks --
+        // ein vorher gemerkter Halbkantenindex zeigt seither auf die falsche (ggf. gar nicht mehr
+        // fixierte) Ecke desselben Dreiecks. Ohne diese Nachfuehrung meldet der Rueckgabewert
+        // scheinbar offene Randkanten, die tatsaechlich laengst gepaarte, interne Kanten sind.
+        for (int i = 0; i < openHalfEdges.Count; i++)
+        {
+            int edge = openHalfEdges[i];
+            int owner = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
+            if (owner >= 0 && flip[owner])
+                openHalfEdges[i] = SolidMesh.RemapAfterFlip(edge);
+        }
+
         return true;
     }
 

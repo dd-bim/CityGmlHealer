@@ -261,7 +261,7 @@ public static class SurfaceExport
                 failure = new(ringFailure, block.Index, Ring: start);
                 return false;
             }
-            int owner = FindSmallestContainingExterior(exteriors, hole.LocalPoints[0]);
+            int owner = FindSmallestContainingExterior(exteriors, hole.LocalPoints);
             if (owner < 0)
             {
                 failure = new("interior-ring-without-exterior", block.Index, Ring: start);
@@ -372,16 +372,26 @@ public static class SurfaceExport
 
         var points = new Vector256<double>[halfEdges.Length];
         var localPoints = new Vector128<double>[halfEdges.Length];
-        var uniqueGridPoints = new HashSet<(double x, double y, double z)>();
         for (int pointIndex = 0; pointIndex < halfEdges.Length; pointIndex++)
         {
             var point = mesh.GetFinalPoint(block, mesh.OriginVertex(halfEdges[pointIndex]));
             points[pointIndex] = point;
             localPoints[pointIndex] = block.Plane.ProjectToLocal(point);
-            if (!uniqueGridPoints.Add((point[0], point[1], point[2])))
+        }
+
+        // Ein Ring darf sich an EINEM Punkt selbst beruehren (Loch beruehrt Aussenrand, oder ein
+        // Ring beruehrt sich selbst -- topologisch derselbe Fall, siehe Nutzer-Klarstellung im
+        // Abschnitt "Stitching und Orientierung"); das zerlegt die Flaeche nicht in mehrere
+        // Komponenten. Nur eine Wiederholung an UNMITTELBAR AUFEINANDERFOLGENDEN Ringpositionen ist
+        // eine echte Degenerierung (Kante der Laenge 0).
+        for (int pointIndex = 0; pointIndex < points.Length; pointIndex++)
+        {
+            var previous = points[(pointIndex - 1 + points.Length) % points.Length];
+            var current = points[pointIndex];
+            if (current[0] == previous[0] && current[1] == previous[1] && current[2] == previous[2])
             {
                 failure = "rounded-ring-vertex-collision";
-                return false; // Rundung darf keine zwei Ringvertices kollabieren lassen.
+                return false; // echte Nullkante zwischen zwei aufeinanderfolgenden Ringpositionen.
             }
         }
 
@@ -393,6 +403,60 @@ public static class SurfaceExport
         }
         ring = new ExportRing(points, localPoints, area);
         return true;
+    }
+
+    /// <summary>
+    /// Bestimmt den kleinsten Außenring, dem ein Loch-Ring zuzuordnen ist. Berührt der Loch-Ring
+    /// einen Außenring in einem gemeinsamen Vertex (Loch berührt Aussenrand -- topologisch zulässige
+    /// Verbindung, siehe Nutzer-Klarstellung im Abschnitt "Stitching und Orientierung"), IST diese
+    /// Berührung bereits die Zugehörigkeit: ein Ray-Cast-Test an einem exakt auf dem Aussenring
+    /// liegenden Punkt wäre unentscheidbar/entartet. Nur wenn kein gemeinsamer Vertex existiert,
+    /// greift der klassische Punkt-in-Polygon-Test -- über ALLE Loch-Punkte, nicht nur den ersten,
+    /// da ein einzelner Punkt zufällig exakt auf einer Außenring-Kante liegen kann, ohne dass ein
+    /// echter gemeinsamer Vertex vorliegt.
+    /// </summary>
+    private static int FindSmallestContainingExterior(ExportRing[] exteriors, Vector128<double>[] holePoints)
+    {
+        int owner = FindSmallestExteriorSharingVertex(exteriors, holePoints);
+        if (owner >= 0)
+            return owner;
+
+        foreach (var holePoint in holePoints)
+        {
+            owner = FindSmallestContainingExterior(exteriors, holePoint);
+            if (owner >= 0)
+                return owner;
+        }
+        return -1;
+    }
+
+    private static int FindSmallestExteriorSharingVertex(ExportRing[] exteriors, Vector128<double>[] holePoints)
+    {
+        int owner = -1;
+        double ownerArea = double.MaxValue;
+        for (int exteriorIndex = 0; exteriorIndex < exteriors.Length; exteriorIndex++)
+        {
+            var exterior = exteriors[exteriorIndex];
+            if (exterior.Area >= ownerArea)
+                continue;
+            bool shares = false;
+            foreach (var holePoint in holePoints)
+            {
+                foreach (var exteriorPoint in exterior.LocalPoints)
+                {
+                    if (holePoint[0] != exteriorPoint[0] || holePoint[1] != exteriorPoint[1])
+                        continue;
+                    shares = true;
+                    break;
+                }
+                if (shares) break;
+            }
+            if (!shares)
+                continue;
+            owner = exteriorIndex;
+            ownerArea = exterior.Area;
+        }
+        return owner;
     }
 
     private static int FindSmallestContainingExterior(ExportRing[] exteriors, Vector128<double> point)

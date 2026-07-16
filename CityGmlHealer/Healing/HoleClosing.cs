@@ -256,22 +256,25 @@ public static class HoleClosing
         return vertex;
     }
 
+    /// <summary>
+    /// Erkennt, ob eine Alias-Auflösung in diesem Block ein reales Dreieck tatsächlich kollabieren
+    /// ließe (zwei seiner drei Ecken werden nach Auflösung identisch) -- dieselbe Semantik wie
+    /// <see cref="SolidMesh.TryAliasVertices"/>. Eine blosse Mehrfachreferenz desselben aufgelösten
+    /// Vertex an unterschiedlichen, nicht gemeinsam in einem Dreieck liegenden Stellen ist
+    /// topologisch zulässig und erfordert keinen Rebuild.
+    /// </summary>
     private static bool BlockHasAliasCollision(
         SolidMesh mesh, SurfaceBlock block, IReadOnlyDictionary<int, int> aliases)
     {
-        var source = new HashSet<int>();
-        var resolved = new HashSet<int>();
         foreach (int triangle in block.TriangleIndices)
         {
             int start = triangle * 3;
-            for (int corner = 0; corner < 3; corner++)
-            {
-                int vertex = mesh.TriVerts[start + corner];
-                if (vertex == SolidMesh.GhostVertex || !source.Add(vertex))
-                    continue;
-                if (!resolved.Add(ResolveAlias(vertex, aliases)))
-                    return true;
-            }
+            int v0 = mesh.TriVerts[start], v1 = mesh.TriVerts[start + 1], v2 = mesh.TriVerts[start + 2];
+            if (v0 == SolidMesh.GhostVertex || v1 == SolidMesh.GhostVertex || v2 == SolidMesh.GhostVertex)
+                continue;
+            int r0 = ResolveAlias(v0, aliases), r1 = ResolveAlias(v1, aliases), r2 = ResolveAlias(v2, aliases);
+            if (r0 == r1 || r1 == r2 || r2 == r0)
+                return true;
         }
         return false;
     }

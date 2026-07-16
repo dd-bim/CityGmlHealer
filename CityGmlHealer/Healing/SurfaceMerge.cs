@@ -18,6 +18,15 @@ namespace CityGmlHealer.Healing;
 /// vollständige constrained Neu-Triangulation entstehen zuerst in einem temporären Block. Erst nach
 /// deren Erfolg werden beide alten Triangulationen ersetzt. Damit bleiben keine inneren Seam-Kanten,
 /// Constraints oder Dreiecke zurück; reine Seam-Vertices entfallen automatisch.
+///
+/// Ein erfolgreicher CDT-Aufbau des temporären Union-Blocks beweist allein noch nicht, dass die neue
+/// Fläche weiterhin exakt zu unveränderten Nachbarflächen passt: die Snap-Rounding-Konfliktauflösung
+/// beim Constrainen (<see cref="SolidMesh.TryConstrainSegmentSnapped"/>) kann in seltenen Fällen einen
+/// neuen, geometrisch fast deckungsgleichen Vertex statt eines bereits vorhandenen echten Solid-
+/// Eckpunkts einfügen und dabei dessen ursprüngliche Randkanten verwaisen lassen (beobachtet bei
+/// Wall-Wall-Merges mit einer gemeinsamen Hüftkante). Deshalb prüft <see cref="TryMergePair"/> vor dem
+/// endgültigen Commit per Probe-<see cref="Stitching.TryStitchAll"/>, ob das gesamte Solid nach dem
+/// Austausch weiterhin lückenlos bleibt, und verwirft den Merge sonst vollständig.
 /// </summary>
 public static class SurfaceMerge
 {
@@ -131,8 +140,56 @@ public static class SurfaceMerge
         }
         temporary.Count = mesh.TriangleCount - temporary.Start;
 
+        // Sicherheitsnetz (Nutzer-Invariante 9, "vor dem Commit vollstaendig validieren"): der CDT-
+        // Erfolg von TryIngestOne allein beweist nur, dass die neue Union-Flaeche in sich trianguliert
+        // werden konnte -- nicht, dass sie weiterhin exakt zu den unveraenderten Nachbarflaechen
+        // (dritte Blöcke) passt. Ein Probe-Stitching mit primary/secondary vorübergehend aus dem
+        // Randindex ausgeblendet (temporary steht bereits stellvertretend dafuer) deckt eine
+        // fehlerhafte Union aus, bevor sie echte Dreiecke loescht -- ansonsten bliebe eine defekte
+        // Randkante bis zur spaeteren CollinearCleanup-Endvalidierung unbemerkt und wuerde dort
+        // faelschlich der falschen Phase zugeschrieben.
+        if (!TryVerifyMergeKeepsMeshStitched(mesh, primary, secondary))
+        {
+            RollbackTemporary(mesh, temporary, generatedVertexCount);
+            return false;
+        }
+
         CommitTemporary(mesh, primary, secondary, temporary, mergedType, refitted, groups);
         return true;
+    }
+
+    private static bool TryVerifyMergeKeepsMeshStitched(
+        SolidMesh mesh, SurfaceBlock primary, SurfaceBlock secondary)
+    {
+        int[] primaryBoundary = [.. primary.BoundaryRingStarts];
+        int[] primaryExterior = [.. primary.ExteriorBoundaryRingStarts];
+        int[] primaryInterior = [.. primary.InteriorBoundaryRingStarts];
+        int[] secondaryBoundary = [.. secondary.BoundaryRingStarts];
+        int[] secondaryExterior = [.. secondary.ExteriorBoundaryRingStarts];
+        int[] secondaryInterior = [.. secondary.InteriorBoundaryRingStarts];
+
+        primary.BoundaryRingStarts.Clear();
+        primary.ExteriorBoundaryRingStarts.Clear();
+        primary.InteriorBoundaryRingStarts.Clear();
+        secondary.BoundaryRingStarts.Clear();
+        secondary.ExteriorBoundaryRingStarts.Clear();
+        secondary.InteriorBoundaryRingStarts.Clear();
+
+        bool verified;
+        try
+        {
+            verified = Stitching.TryStitchAll(mesh, out var openHalfEdges) && openHalfEdges.Count == 0;
+        }
+        finally
+        {
+            primary.BoundaryRingStarts.AddRange(primaryBoundary);
+            primary.ExteriorBoundaryRingStarts.AddRange(primaryExterior);
+            primary.InteriorBoundaryRingStarts.AddRange(primaryInterior);
+            secondary.BoundaryRingStarts.AddRange(secondaryBoundary);
+            secondary.ExteriorBoundaryRingStarts.AddRange(secondaryExterior);
+            secondary.InteriorBoundaryRingStarts.AddRange(secondaryInterior);
+        }
+        return verified;
     }
 
     /// <summary>

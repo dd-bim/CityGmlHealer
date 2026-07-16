@@ -388,8 +388,17 @@ public sealed partial class SolidMesh
             starts[i] = RemapAfterFlip(starts[i]);
     }
 
+    /// <summary>
+    /// Rechnet einen Halbkantenindex durch dieselbe Ecke0↔1-Permutation um, die
+    /// <see cref="FlipBlockWinding"/> auf die Dreiecke seines Blocks anwendet. Jeder VOR einem Flip
+    /// gemerkte Halbkantenindex eines seither geflippten Blocks (z. B. <c>Stitching</c>s
+    /// <c>openHalfEdges</c>, die bereits in Schritt 3 -- vor der Flip-Anwendung in Schritt 5 --
+    /// gesammelt werden) muss dieselbe Permutation erhalten, sonst zeigt er auf die falsche Ecke
+    /// desselben Dreiecks (Nutzer-Fund: genau das verursachte scheinbar unzusammenhängende offene
+    /// Randkanten bei tatsächlich geschlossenen Löchern).
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int RemapAfterFlip(int halfEdge)
+    internal static int RemapAfterFlip(int halfEdge)
     {
         int corner = CornerOf(halfEdge);
         int remappedCorner = corner == 2 ? 2 : 1 - corner;

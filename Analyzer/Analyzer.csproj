@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\CityGmlElements\CityGmlElements.csproj" />
     <ProjectReference Include="..\CityGmlGeometry\CityGmlGeometry.csproj" />
+    <ProjectReference Include="..\CityGmlHealer\CityGmlHealer.csproj" />
   </ItemGroup>
 
 </Project>
