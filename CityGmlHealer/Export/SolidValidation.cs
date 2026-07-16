@@ -158,16 +158,25 @@ internal static class SolidValidation
             int ringCount = ringEnd - ringStart;
             if (ringCount < 3) continue;
 
+            // Ein DREIECKIGER Außenring ohne Löcher ist -- genau wie ein TriangulatedSurface-Dreieck
+            // -- trivial eben (jede Ebene durch drei nicht kollineare Punkte enthält alle drei exakt).
+            // Ohne diese Ausnahme meldete `PlaneFit.TryVertical/TryHorizontal` hier falsche Verstöße:
+            // beide erzwingen eine exakt vertikale/horizontale Ebene, die bei einer leicht schrägen,
+            // aber dennoch trivial ebenen Wand/Bodenplatte nicht exakt durch alle drei Punkte geht
+            // (empirisch an `DESNALK0q5003JVv`/`DESNALK0q5003LAT` bis zu ~9e-3 statt ~8,7e-4 Toleranz).
+            if (ringCount == 3 && posListEnd - posListStart == 1) continue;
+
             var ringPoints = points.Slice(ringStart, ringCount);
             var candidates = new BitSet(ringCount);
+            // Immer die allgemeine Kleinste-Quadrate-Ebene verwenden, nicht die SurfaceType-Dispatch
+            // aus `InitialGeometry.TryFitPlane`: die achsenausgerichteten Spezialfälle (Ground=exakt
+            // horizontal, Wall=exakt vertikal) sind eine bewusste Heilungs-Heuristik, um LOD2-Gebäude
+            // zu kanonischen Formen hinzuzwingen -- für die reine Nachprüfung "liegt das schon
+            // reparierte Ergebnis auf EINER Ebene" ist die Achsenannahme nicht Teil der Invariante und
+            // erzwingt bei einer legitim leicht geneigten Fläche denselben Fehler wie oben.
             for (int k = 0; k < ringCount; k++) candidates.Set(k);
-
-            bool fitted = surface.SurfaceType == SurfaceType.Ground
-                ? PlaneFit.TryHorizontal(in precision, ringPoints, candidates, out var plane)
-                : surface.SurfaceType == SurfaceType.Wall
-                    ? PlaneFit.TryVertical(in precision, ringPoints, candidates, out plane)
-                    : PlaneFit.TryGeneral(in precision, ringPoints, candidates, out plane);
-            if (!fitted) continue; // vollstaendig entartet, andere Pruefungen greifen.
+            if (!PlaneFit.TryGeneral(in precision, ringPoints, candidates, out var plane))
+                continue; // vollstaendig entartet, andere Pruefungen greifen.
 
             int pointEnd = part.PosListPointIndices[posListEnd];
             for (int p = ringStart; p < pointEnd; p++)
