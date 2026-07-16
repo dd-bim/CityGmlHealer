@@ -197,11 +197,18 @@ public static class SurfaceExport
                 failure = new("rounded-triangle-collapsed", block.Index, triangle);
                 return false;
             }
-            double signedDoubleArea = Vector256.Dot(cross, block.Plane.Normal);
-            if (signedDoubleArea < 0)
-            {
-                (b, c) = (c, b);
-            }
+            // KEINE Neuausrichtung gegen block.Plane.Normal: Stitching/FlipBlockWinding haben die
+            // Windung bereits fuer den GESAMTEN Block konsistent nach aussen orientiert, bevor der
+            // Export ueberhaupt laeuft (mesh.TriVerts-Reihenfolge ist bereits verbindlich). Eine
+            // pro-Dreieck unabhaengige Vorzeichenpruefung gegen die EINE gemittelte Blockebene ist bei
+            // einem gelockerten, nicht mehr planaren Block unzuverlaessig -- steht die lokale
+            // Dreiecksnormale nahezu senkrecht zur gemittelten Blocknormale (z. B. eine kleine
+            // Giebelspitze auf einer sonst vertikalen Wand), kippt das Vorzeichen durch numerisches
+            // Rauschen und flippt EIN Dreieck eines eigentlich schon korrekt zueinander gewickelten
+            // Nachbarpaares -- genau das erzeugte den Orientierungswiderspruch, den SolidValidation an
+            // `DESNALK0pF001g4s` fand (verifiziert: ohne Flip stimmt die gemeinsame Kante der beiden
+            // Dreiecke bereits gegenlaeufig). Der Polygon-Exportpfad (`TryCollectExportRing`) hat dieses
+            // Problem nie gehabt, da er die Ringreihenfolge direkt aus der Mesh-Randkette uebernimmt.
 
             // Kein nested lokales AddPoint: local functions duerfen die ref-Parameter min/max des
             // umschliessenden Methodenkopfs nicht erfassen (CS1628) -- daher direkt inline.
