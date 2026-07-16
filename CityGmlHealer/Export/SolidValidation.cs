@@ -123,15 +123,17 @@ internal static class SolidValidation
 
     /// <summary>
     /// Invariante 3: jede <see cref="GeometryType.Polygon"/>-Surface muss eben sein (max. Abstand
-    /// <c>sqrt(3)/2 * Precision.DecimalsThreshold</c> von der Regressionsebene, siehe CLAUDE.md).
+    /// <c>sqrt(3)/2 * Precision.DecimalsThreshold</c> von IRGENDEINER Ebene, siehe CLAUDE.md).
     /// <see cref="GeometryType.TriangulatedSurface"/>-Blöcke sind ausgenommen (jedes Dreieck trivial
-    /// eben). Die Regressionsebene wird über <see cref="PlaneFit"/> bestimmt -- dieselbe
-    /// Eigenwert-/Kleinste-Quadrate-Methode, die die Pipeline selbst beim Fitten verwendet (dispatcht
-    /// nach <see cref="SurfaceType"/> wie <c>InitialGeometry.TryFitPlane</c>). Ein Newell-Normalen-
-    /// Schätzer (Summe von Kreuzprodukten entlang des Randes) erwies sich empirisch als zu ungenau für
-    /// die sehr enge Rundungstoleranz -- schon eine minimale Abweichung der Normalenrichtung von der
-    /// tatsächlichen Kleinste-Quadrate-Ebene ergibt bei mehrere Meter großen Flächen einen projizierten
-    /// Fehler, der die Toleranz sprengt, obwohl die Fläche tatsächlich eben ist.
+    /// eben). Die Toleranz ist ein MAXIMALABSTAND (L∞), aber <see cref="PlaneFit.TryGeneral"/> (wie
+    /// die interne Heilung) minimiert die SUMME der Fehlerquadrate (L2) -- das sind unterschiedliche
+    /// Kriterien. Empirisch nachgerechnet (`DESNALK0q5003LKt`, 11 Punkte): die Kleinste-Quadrate-Ebene
+    /// verletzt die Toleranz an einem Punkt mit 9,68e-4, obwohl eine ANDERE Ebene (Minimax, minimiert
+    /// den maximalen statt den quadratischen Fehler) alle Punkte auf nur 6,80e-4 bringt -- die Fläche
+    /// IST eben, die Kleinste-Quadrate-Ebene war nur nicht die beste verfügbare Referenz. Deshalb wird
+    /// der Kleinste-Quadrate-Fit aus `PlaneFit.TryGeneral` hier nur als Startwert für eine lokale
+    /// Pattern-Search-Verfeinerung (<see cref="RefineToMinimaxPlane"/>) verwendet, die die tatsächlich
+    /// erreichbare maximale Abweichung minimiert.
     /// </summary>
     private static bool TryValidatePlanarity(
         in Precision precision, BuildingPart part, out string reason, out int surfaceIndex)
@@ -150,9 +152,10 @@ internal static class SolidValidation
             int posListEnd = part.SurfacePosListIndices[i + 1];
             if (posListEnd <= posListStart) continue;
 
-            // Die Regressionsebene wird NUR aus dem Außenring (erster PosList) bestimmt -- ein
-            // einzelner, geschlossener Ring. Alle Punkte (Außenring UND Löcher) werden anschließend
-            // gegen DIESE Ebene geprüft -- ein Loch muss ja ebenfalls in der Flächenebene liegen.
+            // Der Startwert der Ebene wird NUR aus dem Außenring (erster PosList) bestimmt -- ein
+            // einzelner, geschlossener Ring. Die anschließende Minimax-Verfeinerung und die
+            // Abstandsprüfung laufen dagegen über ALLE Punkte (Außenring UND Löcher) -- ein Loch muss
+            // ja ebenfalls in der Flächenebene liegen.
             int ringStart = part.PosListPointIndices[posListStart];
             int ringEnd = part.PosListPointIndices[posListStart + 1];
             int ringCount = ringEnd - ringStart;
@@ -179,9 +182,12 @@ internal static class SolidValidation
                 continue; // vollstaendig entartet, andere Pruefungen greifen.
 
             int pointEnd = part.PosListPointIndices[posListEnd];
+            var allPoints = points[ringStart..pointEnd];
+            var (normal, d) = RefineToMinimaxPlane(allPoints, plane.Normal);
+
             for (int p = ringStart; p < pointEnd; p++)
             {
-                double distance = Math.Abs(plane.DistanceToPoint(points[p]));
+                double distance = Math.Abs(Vector256.Dot(normal, points[p]) - d);
                 if (distance > maxOffset)
                 {
                     reason = "solid-surface-not-planar";
@@ -191,6 +197,67 @@ internal static class SolidValidation
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// Verfeinert eine Startnormale (z. B. aus einem Kleinste-Quadrate-Fit) per Pattern-Search
+    /// (Kompassmuster auf der Einheitssphäre) zu der Ebene, die den MAXIMALEN Punktabstand
+    /// minimiert (Minimax/Chebyshev statt Least-Squares) -- siehe Typ-Doku von
+    /// <see cref="TryValidatePlanarity"/> für die Begründung. Für eine feste Normale ist der optimale
+    /// Ebenen-Offset trivial der Mittelpunkt zwischen minimaler und maximaler Punktprojektion; nur die
+    /// Normalenrichtung selbst muss gesucht werden (2 Freiheitsgrade auf der Sphäre).
+    /// </summary>
+    private static (Vector256<double> Normal, double D) RefineToMinimaxPlane(
+        ReadOnlySpan<Vector256<double>> points, Vector256<double> initialNormal)
+    {
+        var normal = initialNormal;
+        double bestHalfRange = HalfRange(points, normal, out double bestD);
+        double step = 0.1;
+        for (int iteration = 0; iteration < 40 && step > 1e-7; iteration++)
+        {
+            var (t1, t2) = OrthogonalBasis(normal);
+            bool improved = false;
+            foreach (var tangent in stackalloc[] { t1, -t1, t2, -t2 })
+            {
+                var candidateSum = normal + (tangent * step);
+                var candidate = candidateSum / Math.Sqrt(Vector256.Dot(candidateSum, candidateSum));
+                double halfRange = HalfRange(points, candidate, out double d);
+                if (halfRange < bestHalfRange)
+                {
+                    bestHalfRange = halfRange;
+                    bestD = d;
+                    normal = candidate;
+                    improved = true;
+                }
+            }
+            if (!improved) step *= 0.5;
+        }
+        return (normal, bestD);
+    }
+
+    private static double HalfRange(
+        ReadOnlySpan<Vector256<double>> points, Vector256<double> normal, out double d)
+    {
+        double min = double.MaxValue, max = double.MinValue;
+        foreach (var point in points)
+        {
+            double projection = Vector256.Dot(normal, point);
+            if (projection < min) min = projection;
+            if (projection > max) max = projection;
+        }
+        d = (max + min) / 2;
+        return (max - min) / 2;
+    }
+
+    private static (Vector256<double>, Vector256<double>) OrthogonalBasis(Vector256<double> normal)
+    {
+        var arbitrary = Math.Abs(normal[0]) < 0.9
+            ? Vector256.Create(1.0, 0.0, 0.0, 0.0)
+            : Vector256.Create(0.0, 1.0, 0.0, 0.0);
+        var t1raw = arbitrary - (normal * Vector256.Dot(arbitrary, normal));
+        var t1 = t1raw / Math.Sqrt(Vector256.Dot(t1raw, t1raw));
+        var t2 = normal.CrossProduct(t1);
+        return (t1, t2);
     }
 
     /// <summary>
