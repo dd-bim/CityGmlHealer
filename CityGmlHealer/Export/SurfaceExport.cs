@@ -218,7 +218,7 @@ public static class SurfaceExport
         }
 
         ResolveComponentIdentity(block, sourceSurface, componentCounters, localIndexInBlock: 0,
-            out string surfaceGmlId, out string geometryGmlId, out var attributes);
+            triangulated: true, out string surfaceGmlId, out string geometryGmlId, out var attributes);
         surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, QualityResult.Valid,
             new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.TriangulatedSurface, [.. posLists])));
         return true;
@@ -300,7 +300,7 @@ public static class SurfaceExport
             }
 
             ResolveComponentIdentity(block, sourceSurface, componentCounters, exteriorIndex,
-                out string surfaceGmlId, out string geometryGmlId, out var attributes);
+                triangulated: false, out string surfaceGmlId, out string geometryGmlId, out var attributes);
             surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, QualityResult.Valid,
                 new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.Polygon, posLists)));
         }
@@ -316,32 +316,41 @@ public static class SurfaceExport
     /// Synthetische Lochflächen (kein Ursprungs-Surface) brauchen keinen geteilten Zähler -- der
     /// Blockindex macht sie bereits eindeutig, nur mehrere Außenringe DESSELBEN Blocks bekommen den
     /// lokalen Index angehängt.
+    ///
+    /// <paramref name="triangulated"/>: Die Ursprungs-Geometrie-Id stammt bei einer gelockerten
+    /// Surface (<see cref="SurfaceBlock.ExportAsTriangles"/>) meist aus einem ursprünglichen
+    /// <c>gml:Polygon</c> (reale Ids beginnen oft mit "Poly_..."). Unverändert übernommen wäre das
+    /// irreführend, sobald daraus ein TriangulatedSurface (TIN) exportiert wird -- deshalb bekommt
+    /// die Geometrie-Id in diesem Fall ein eigenes <c>TIN_</c>-Präfix statt der rohen Polygon-Id.
     /// </summary>
     private static void ResolveComponentIdentity(
         SurfaceBlock block, Surface? sourceSurface, Dictionary<int, int> componentCounters,
-        int localIndexInBlock, out string surfaceGmlId, out string geometryGmlId,
+        int localIndexInBlock, bool triangulated, out string surfaceGmlId, out string geometryGmlId,
         out Dictionary<string, string> attributes)
     {
         if (sourceSurface is not null)
         {
             int n = componentCounters.TryGetValue(block.SourceSurfaceIndex, out int c) ? c : 0;
             componentCounters[block.SourceSurfaceIndex] = n + 1;
+            string baseGeometryId = triangulated
+                ? $"TIN_{sourceSurface.Geometry.GmlId}"
+                : sourceSurface.Geometry.GmlId;
             if (n == 0)
             {
                 surfaceGmlId = sourceSurface.GmlId;
-                geometryGmlId = sourceSurface.Geometry.GmlId;
+                geometryGmlId = baseGeometryId;
                 attributes = new Dictionary<string, string>(sourceSurface.Attributes, StringComparer.Ordinal);
                 return;
             }
             surfaceGmlId = $"{sourceSurface.GmlId}__component_{n + 1}";
-            geometryGmlId = $"{sourceSurface.Geometry.GmlId}__component_{n + 1}";
+            geometryGmlId = $"{baseGeometryId}__component_{n + 1}";
             attributes = [];
             return;
         }
 
         string baseId = $"healed_{block.Index}";
         surfaceGmlId = localIndexInBlock == 0 ? baseId : $"{baseId}__component_{localIndexInBlock + 1}";
-        geometryGmlId = surfaceGmlId;
+        geometryGmlId = triangulated ? $"TIN_{surfaceGmlId}" : surfaceGmlId;
         attributes = [];
     }
 

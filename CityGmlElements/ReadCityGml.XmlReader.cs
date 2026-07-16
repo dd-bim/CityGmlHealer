@@ -281,7 +281,7 @@ public static partial class ReadCityGml
         var repairs = new List<RepairAction>();
         var posLists = new List<PosList>();
         string geometryId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
-            $"{surfaceId}__triangulated", GeometryTargetKind.SurfaceGeometry, issues, repairs);
+            $"{surfaceId}__tin", GeometryTargetKind.SurfaceGeometry, issues, repairs);
         int depth = reader.Depth;
         int triangleIndex = 0;
         if (!reader.IsEmptyElement)
