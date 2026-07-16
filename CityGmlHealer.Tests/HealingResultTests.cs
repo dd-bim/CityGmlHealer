@@ -67,8 +67,8 @@ public sealed class HealingResultTests
 
     private static BuildingPart EmptyPart()
         => new("building-1", "part-1", [], QualityResult.Valid,
-            Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero, [],
-            [0], [0], []);
+            Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
+            Array.Empty<Vector256<double>>(), [0], [0], []);
 
     private static string Parameter(QualityIssue issue, string name)
         => issue.Parameters.Single(value => value.Name == name).Value;

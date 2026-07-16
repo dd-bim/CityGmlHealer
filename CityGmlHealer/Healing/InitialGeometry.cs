@@ -25,7 +25,7 @@ public static class InitialGeometry
         var surfaces = buildingPart.Surfaces;
         perSurfaceRings = new SurfaceRingData?[surfaces.Length];
 
-        if (!Deduplication.TryCreateMapping(buildingPart.Points, precision.Decimals, precision.PointThreshold,
+        if (!Deduplication.TryCreateMapping(buildingPart.Points.Span, precision.Decimals, precision.PointThreshold,
             out var vertexMap))
             return false;
         mesh.SetVertexMap(vertexMap);
@@ -81,7 +81,7 @@ public static class InitialGeometry
             }
 
             if (polygons.Count == 0 || fitIndices.Count < 3) continue;
-            if (!TryFitPlane(surface.SurfaceType, in precision, buildingPart.Points,
+            if (!TryFitPlane(surface.SurfaceType, in precision, buildingPart.Points.Span,
                 fitIndices, sourceIndices, out var plane))
                 continue;
             perSurfaceRings[surfaceIndex] = new SurfaceRingData(plane, [.. polygons]);

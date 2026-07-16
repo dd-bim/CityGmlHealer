@@ -157,7 +157,7 @@ public static class SurfaceExport
             Anchor = mesh.Anchor,
             Min = min,
             Max = max,
-            Points = [.. points],
+            Points = points.ToArray(),
             SurfacePosListIndices = [.. surfacePosListOffsets],
             PosListPointIndices = [.. ringPointOffsets],
             Surfaces = [.. surfaces],

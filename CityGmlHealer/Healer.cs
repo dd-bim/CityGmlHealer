@@ -231,6 +231,14 @@ public static class Healer
                 if (healedBuildingParts.Length > 1)
                     HealerDiagnostics.MultiSolidBuildingParts++;
             }
+
+            currentPhase = HealingPhase.SolidValidation;
+            if (!Export.SolidValidation.TryValidate(in precision, healedBuildingParts, out var validationFailure))
+                return HealingResult.Failure(buildingPart, HealingStatus.Failed, currentPhase,
+                    validationFailure.Reason,
+                    new QualityParameter("part", Invariant(validationFailure.PartIndex)),
+                    new QualityParameter("surface", Invariant(validationFailure.SurfaceIndex)),
+                    new QualityParameter("otherPart", Invariant(validationFailure.OtherPartIndex)));
 #endif
             return HealingResult.Success(healedBuildingParts);
         }

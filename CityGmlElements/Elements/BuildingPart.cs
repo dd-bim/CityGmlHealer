@@ -6,7 +6,8 @@ namespace CityGmlElements.Elements;
 
 public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Dictionary<string, string> Attributes, QualityResult Quality,
-    Vector256<double> Anchor, Vector256<double> Min, Vector256<double> Max, Vector256<double>[] Points,
+    Vector256<double> Anchor, Vector256<double> Min, Vector256<double> Max,
+    ReadOnlyMemory<Vector256<double>> Points,
     int[] SurfacePosListIndices, int[] PosListPointIndices,
     Surface[] Surfaces)
 {
@@ -46,7 +47,7 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
         if (Points.Length == 0) writer.WriteLine("# No source vertices are available.");
         var culture = System.Globalization.CultureInfo.InvariantCulture;
         Span<char> numberBuffer = stackalloc char[32];
-        foreach (var relative in Points)
+        foreach (var relative in Points.Span)
         {
             var point = relative + Anchor;
             writer.Write("v ");

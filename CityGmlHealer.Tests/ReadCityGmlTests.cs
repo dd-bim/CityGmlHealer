@@ -199,9 +199,9 @@ public sealed class ReadCityGmlTests
         var part = ReadAll(path, [], out _)[0].BuildingParts[0];
 
         Assert.HasCount(4, part.Points);
-        Assert.AreEqual(0.0, part.Anchor[0] + part.Points[0][0]);
-        Assert.AreEqual(0.0, part.Anchor[1] + part.Points[0][1]);
-        Assert.AreEqual(0.0, part.Anchor[2] + part.Points[0][2]);
+        Assert.AreEqual(0.0, part.Anchor[0] + part.Points.Span[0][0]);
+        Assert.AreEqual(0.0, part.Anchor[1] + part.Points.Span[0][1]);
+        Assert.AreEqual(0.0, part.Anchor[2] + part.Points.Span[0][2]);
         Assert.AreEqual(0.0, part.Min[2]);
         Assert.AreEqual(0.0, part.Max[2]);
         Assert.IsTrue(part.Surfaces[0].Geometry.PosLists[0].Quality.Repairs.Any(

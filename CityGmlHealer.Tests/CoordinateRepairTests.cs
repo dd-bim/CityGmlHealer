@@ -30,8 +30,8 @@ public sealed class CoordinateRepairTests
         double scale = double.Exp10(Precision.Decimals);
         for (int pointIndex = 0; pointIndex < firstRun[0].Points.Length; pointIndex++)
         {
-            var first = firstRun[0].Points[pointIndex];
-            var second = secondRun[0].Points[pointIndex];
+            var first = firstRun[0].Points.Span[pointIndex];
+            var second = secondRun[0].Points.Span[pointIndex];
             for (int coordinate = 0; coordinate < 3; coordinate++)
             {
                 Assert.AreEqual(first[coordinate], second[coordinate], 0.0,

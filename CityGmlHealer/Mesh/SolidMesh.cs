@@ -47,14 +47,14 @@ public sealed partial class SolidMesh
     /// <summary>Ecke, an der JEDES Ghost-Dreieck seinen <see cref="GhostVertex"/> trägt -- strikte Invariante, siehe Typ-Doku.</summary>
     public const int GhostCorner = 2;
 
-    private readonly Vector256<double>[] _originalPoints;
+    private readonly ReadOnlyMemory<Vector256<double>> _originalPoints;
     private VertexMap _vertexMap = null!;
     private Vector256<double>[] _searchPoints = [];
     private readonly List<Vector256<double>> _generatedPoints = [];
     private Vector256<double>[] _resolvedPoints = [];
     private readonly BitSet _resolvedVertices = new();
 
-    public ReadOnlySpan<Vector256<double>> OriginalPoints => _originalPoints;
+    public ReadOnlySpan<Vector256<double>> OriginalPoints => _originalPoints.Span;
     public int VertexCount => (_vertexMap?.VertexCount ?? 0) + _generatedPoints.Count;
     internal int GeneratedVertexCount => _generatedPoints.Count;
 
@@ -74,7 +74,7 @@ public sealed partial class SolidMesh
     /// Hält ausschließlich die unveränderte Koordinatenquelle. Virtuelle Vertex-IDs entstehen erst
     /// durch <see cref="SetVertexMap"/> und sind ausdrücklich keine Indizes in diesem Array.
     /// </summary>
-    public SolidMesh(Vector256<double>[] sourcePoints, Vector256<double> anchor)
+    public SolidMesh(ReadOnlyMemory<Vector256<double>> sourcePoints, Vector256<double> anchor)
     {
         _originalPoints = sourcePoints;
         Anchor = anchor;
@@ -89,7 +89,7 @@ public sealed partial class SolidMesh
         {
             var sum = Vector256<double>.Zero;
             var members = vertexMap.GetOriginalPoints(vertex);
-            foreach (int point in members) sum += _originalPoints[point];
+            foreach (int point in members) sum += _originalPoints.Span[point];
             _searchPoints[vertex] = sum / members.Length;
         }
     }
@@ -128,7 +128,7 @@ public sealed partial class SolidMesh
 
     public Vector256<double> GetSurfacePoint(SurfaceBlock block, int vertex)
         => block.OriginalPointOfVertex.TryGetValue(vertex, out int original)
-            ? _originalPoints[original]
+            ? _originalPoints.Span[original]
             : GetSearchPoint(vertex);
 
     public Vector256<double> GetFinalPoint(SurfaceBlock block, int vertex)

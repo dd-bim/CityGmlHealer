@@ -69,16 +69,20 @@ public sealed class FileTransactionTests
                 Assert.AreEqual(1, fileId);
 
                 int firstBuildingId = context.InsertBuilding(fileId,
-                    new Building("building-1", new() { ["kind"] = "roof & wall", ["quote"] = "\"value\"" }, [], quality));
+                    new Building("building-1", new() { ["kind"] = "roof & wall", ["quote"] = "\"value\"" }, quality,
+                        Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
+                        Array.Empty<Vector256<double>>(), [0], []));
                 int secondBuildingId = context.InsertBuilding(fileId,
-                    new Building("building-2", [], [], QualityResult.Valid));
+                    new Building("building-2", [], QualityResult.Valid,
+                        Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
+                        Array.Empty<Vector256<double>>(), [0], []));
                 Assert.AreEqual(1, firstBuildingId);
                 Assert.AreEqual(2, secondBuildingId,
                     "Quality rows must not become hierarchy IDs through last_insert_rowid().");
 
                 var part = new BuildingPart("building-2", "part-1", [], QualityResult.Valid,
-                    Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero, [],
-                    [0], [0], []);
+                    Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
+                    Array.Empty<Vector256<double>>(), [0], [0], []);
                 int partId = context.InsertPart(secondBuildingId, part);
                 var surface = new Surface(SurfaceType.Roof, "surface-1", [],
                     QualityResult.Valid, new SurfaceGeometry("polygon-1", QualityResult.Valid, GeometryType.Polygon, []));
@@ -136,17 +140,20 @@ public sealed class FileTransactionTests
             using (var context = new WriteSqlite.SqliteWriteContext(connection, transaction))
             {
                 int fileId = context.InsertFile(new CityGmlFile("triangulated.gml", [], QualityResult.Valid));
-                int buildingId = context.InsertBuilding(fileId, new Building("building-1", [], [], QualityResult.Valid));
+                int buildingId = context.InsertBuilding(fileId, new Building("building-1", [], QualityResult.Valid,
+                    Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
+                    Array.Empty<Vector256<double>>(), [0], []));
 
                 var posLists = new PosList[] { new(QualityResult.Valid), new(QualityResult.Valid) };
                 var geometry = new SurfaceGeometry("geometry-1", QualityResult.Valid, GeometryType.TriangulatedSurface, posLists);
                 var surface = new Surface(SurfaceType.Roof, "surface-1", [], QualityResult.Valid, geometry);
                 var part = new BuildingPart("building-1", "part-1", [], QualityResult.Valid,
                     Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
-                    [
+                    new Vector256<double>[]
+                    {
                         Vector256.Create(0.0, 0.0, 5.0, 0.0), Vector256.Create(2.0, 0.0, 5.0, 0.0), Vector256.Create(2.0, 2.0, 5.0, 0.0),
                         Vector256.Create(3.0, 0.0, 5.0, 0.0), Vector256.Create(5.0, 0.0, 5.0, 0.0), Vector256.Create(5.0, 2.0, 5.0, 0.0),
-                    ],
+                    },
                     [0, 2], [0, 3, 6], [surface]);
                 Assert.IsTrue(part.HasValidLayout());
 

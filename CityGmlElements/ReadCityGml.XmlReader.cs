@@ -87,8 +87,67 @@ public static partial class ReadCityGml
         }
         if (!hasValidPart)
             issues.Add(Issue("SE_BUILDING_NO_VALID_BUILDING_PARTS", GeometryTargetKind.Building, buildingId));
-        building = new Building(buildingId, attributes, [.. parts], CreateQuality(issues, repairs));
+
+        var (finalParts, anchor, min, max, points, offsets) = ApplyBuildingAnchor(in precision, parts);
+        building = new Building(buildingId, attributes, CreateQuality(issues, repairs),
+            anchor, min, max, points, offsets, finalParts);
         return true;
+    }
+
+    /// <summary>
+    /// Vereinheitlicht das Koordinatensystem aller Teile EINES Buildings: jedes <see cref="BuildingPart"/>
+    /// aus <paramref name="parts"/> trägt bis hierhin noch ABSOLUTE (unverschobene) Koordinaten
+    /// (<see cref="CreateBuildingPart"/> lässt <see cref="BuildingPart.Anchor"/> bewusst auf
+    /// <see cref="Vector256{Double}.Zero"/>). Bestimmt den gemeinsamen, auf
+    /// <see cref="Precision.Decimals"/> gerundeten Anchor über die kombinierte BoundingBox, verschiebt
+    /// jedes Teil dorthin und schreibt alle Punkte in EIN gemeinsames Backing-Array
+    /// (<see cref="Building.Points"/>); jedes <see cref="BuildingPart.Points"/> wird eine
+    /// kopierfreie Sicht (<see cref="ReadOnlyMemory{T}"/>) auf seinen Bereich darin.
+    /// </summary>
+    private static (BuildingPart[] Parts, Vector256<double> Anchor, Vector256<double> Min,
+        Vector256<double> Max, Vector256<double>[] Points, int[] PartPointOffsets)
+        ApplyBuildingAnchor(in Precision precision, List<BuildingPart> parts)
+    {
+        var min = Vector256.Create(double.MaxValue);
+        var max = Vector256.Create(double.MinValue);
+        int totalPoints = 0;
+        foreach (var part in parts)
+        {
+            totalPoints += part.Points.Length;
+            if (part.Points.Length == 0) continue;
+            min = Vector256.Min(min, part.Min);
+            max = Vector256.Max(max, part.Max);
+        }
+        if (totalPoints == 0)
+            min = max = Vector256<double>.Zero;
+
+        var anchor = min + ((max - min) * 0.5);
+        double scale = double.Exp10(precision.Decimals);
+        anchor = Vector256.Round(anchor * scale) / scale;
+
+        var points = new Vector256<double>[totalPoints];
+        var offsets = new int[parts.Count + 1];
+        var finalParts = new BuildingPart[parts.Count];
+        int cursor = 0;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var part = parts[i];
+            offsets[i] = cursor;
+            var source = part.Points.Span;
+            var destination = points.AsSpan(cursor, source.Length);
+            for (int p = 0; p < source.Length; p++)
+                destination[p] = source[p] - anchor;
+            finalParts[i] = part with
+            {
+                Anchor = anchor,
+                Min = source.Length == 0 ? Vector256<double>.Zero : part.Min - anchor,
+                Max = source.Length == 0 ? Vector256<double>.Zero : part.Max - anchor,
+                Points = points.AsMemory(cursor, source.Length),
+            };
+            cursor += source.Length;
+        }
+        offsets[parts.Count] = cursor;
+        return (finalParts, anchor, min - anchor, max - anchor, points, offsets);
     }
 
     private static bool TryReadBuildingPartContainer(in Precision precision, XmlReader reader,
@@ -384,18 +443,11 @@ public static partial class ReadCityGml
                 geometry.Max = Vector256.Max(geometry.Max, point);
             }
         }
-        var anchor = geometry.Min + ((geometry.Max - geometry.Min) * 0.5);
-        double scale = double.Exp10(precision.Decimals);
-        anchor = Vector256.Round(anchor * scale) / scale;
-        if (geometry.Points.Count != 0)
-        {
-            var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(geometry.Points);
-            for (int i = 0; i < span.Length; i++) span[i] -= anchor;
-            geometry.Min -= anchor;
-            geometry.Max -= anchor;
-        }
+        // Der Anchor wird erst auf Building-Ebene ueber ALLE Teile bestimmt (siehe
+        // ApplyBuildingAnchor), damit jedes Teil desselben Gebaeudes dasselbe Koordinatensystem
+        // teilt. Punkte/Min/Max bleiben hier bewusst in absoluten (UTM-)Koordinaten.
         return new BuildingPart(buildingId, partId, attributes, CreateQuality(issues, repairs),
-            anchor, geometry.Min, geometry.Max, geometry.Points.ToArray(),
+            Vector256<double>.Zero, geometry.Min, geometry.Max, geometry.Points.ToArray(),
             geometry.SurfacePosListOffsets.ToArray(), geometry.PosListPointOffsets.ToArray(), surfaces);
     }
 
