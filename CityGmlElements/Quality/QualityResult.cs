@@ -94,8 +94,11 @@ public sealed record QualityResult(ValidationStatus Status, QualityIssue[] Issue
 public static class QualityCodes
 {
     public const string XmlInvalidPosList = "GE_XML_INVALID_POSLIST";
-    public const string PosListTooFewPoints = "GE_PL_TOO_FEW_POINTS";
-    public const string PosListNotClosed = "GE_PL_NOT_CLOSED";
+    // Ring-Ebene: benannt exakt nach der CityGML Quality ADE-/val3dity-Taxonomie (101, 103), damit
+    // externe Auswertungen die Standardcodes wiedererkennen. Frühere projekteigene Namen waren
+    // GE_PL_TOO_FEW_POINTS/GE_PL_NOT_CLOSED ("PL" = PosList).
+    public const string PosListTooFewPoints = "GE_R_TOO_FEW_POINTS";
+    public const string PosListNotClosed = "GE_R_NOT_CLOSED";
     public const string PosListClosureAdjusted = "RE_PL_CLOSURE_ADJUSTED";
     public const string GeometryMissingExterior = "GE_G_MISSING_EXTERIOR_POSLIST";
     public const string GeometryInvalidPosList = "GE_G_INVALID_POSLIST";
@@ -111,4 +114,20 @@ public static class QualityCodes
     public const string HealingFailed = "GE_BP_HEALING_FAILED";
     public const string BuildingContainsInvalidParts = "GE_B_INVALID_BUILDING_PARTS";
     public const string SurfacesChanged = "RE_BP_SURFACES_CHANGED";
+
+    // Standardisierte Geometrie-Fehlercodes nach der CityGML Quality ADE-/val3dity-Taxonomie.
+    // Diese Issues werden ZUSÄTZLICH zum generischen GE_BP_HEALING_FAILED-Wrapper emittiert (der
+    // bleibt für Konsole/Metrics/Abwärtskompatibilität maßgeblich, sein "reason"-Parameter trägt
+    // weiterhin die interne Fehlerursache) und tragen die maschinell klassifizierbare Standard-
+    // Fehlerklasse samt fallspezifischer Parameter (z. B. Kantenposition, Abstand, Overlap-Muster).
+    /// <summary>val3dity 203: Polygon verletzt den Maximalabstand zu jeder Ebene.</summary>
+    public const string PolygonNonPlanarDistance = "GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE";
+    /// <summary>val3dity 302: Hülle nicht geschlossen (offene Randkante).</summary>
+    public const string ShellNotClosed = "GE_S_NOT_CLOSED";
+    /// <summary>val3dity 303: Kante mit mehr als zwei anliegenden Flächen.</summary>
+    public const string ShellNonManifoldEdge = "GE_S_NON_MANIFOLD_EDGE";
+    /// <summary>val3dity 307: mindestens eine Fläche ist inkonsistent zur Hülle orientiert.</summary>
+    public const string ShellPolygonWrongOrientation = "GE_S_POLYGON_WRONG_ORIENTATION";
+    /// <summary>val3dity 601: zwei BuildingParts/Solid-Komponenten überlappen sich räumlich.</summary>
+    public const string BuildingPartsOverlap = "GE_SO_BUILDINGPARTS_OVERLAP";
 }

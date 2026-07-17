@@ -1,8 +1,10 @@
 using CityGmlElements.Elements;
+using CityGmlElements.Quality;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
 
+using System.Globalization;
 using System.Runtime.Intrinsics;
 
 namespace CityGmlHealer.Export;
@@ -20,8 +22,12 @@ namespace CityGmlHealer.Export;
 /// </summary>
 internal static class SolidValidation
 {
+    /// <summary><paramref name="AdeIssue"/> trägt den standardisierten Quality ADE-/val3dity-Fehlercode
+    /// samt fallspezifischer Parameter (Kantenposition, Abstand, Overlap-Muster) -- er wird vom Aufrufer
+    /// ZUSÄTZLICH zum generischen <c>GE_BP_HEALING_FAILED</c>-Wrapper an das Ergebnis gehängt.</summary>
     internal readonly record struct SolidValidationFailure(
-        string Reason, int PartIndex = -1, int SurfaceIndex = -1, int OtherPartIndex = -1);
+        string Reason, int PartIndex = -1, int SurfaceIndex = -1, int OtherPartIndex = -1,
+        QualityIssue? AdeIssue = null);
 
     private readonly record struct VertexKey(long X, long Y, long Z) : IComparable<VertexKey>
     {
@@ -40,23 +46,36 @@ internal static class SolidValidation
         failure = default;
         for (int partIndex = 0; partIndex < parts.Length; partIndex++)
         {
-            if (!TryValidateWatertightAndOrientation(in precision, parts[partIndex], out string wtReason))
+            if (!TryValidateWatertightAndOrientation(
+                in precision, parts[partIndex], out string wtReason, out var wtIssue))
             {
-                failure = new(wtReason, partIndex);
+                failure = new(wtReason, partIndex, AdeIssue: wtIssue);
                 return false;
             }
-            if (!TryValidatePlanarity(in precision, parts[partIndex], out string planarReason, out int surfaceIndex))
+            if (!TryValidatePlanarity(
+                in precision, parts[partIndex], out string planarReason, out int surfaceIndex, out var planarIssue))
             {
-                failure = new(planarReason, partIndex, surfaceIndex);
+                failure = new(planarReason, partIndex, surfaceIndex, AdeIssue: planarIssue);
                 return false;
             }
         }
-        if (!TryValidateNoOverlap(in precision, parts, out string overlapReason, out int a, out int b))
+        if (!TryValidateNoOverlap(in precision, parts, out string overlapReason, out int a, out int b, out var overlapIssue))
         {
-            failure = new(overlapReason, a, OtherPartIndex: b);
+            failure = new(overlapReason, a, OtherPartIndex: b, AdeIssue: overlapIssue);
             return false;
         }
         return true;
+    }
+
+    private static string PartId(BuildingPart part) => part.PartGmlId ?? part.BuildingGmlId;
+
+    /// <summary>Absolute Koordinate eines Rasterschlüssels (anchor-relativ gespeicherte Punkte) als
+    /// lesbarer Parameterwert "x y z" -- macht ein Issue direkt im Viewer/GIS verortbar.</summary>
+    private static string FormatKey(VertexKey key, Vector256<double> anchor, double scale)
+    {
+        FormattableString value =
+            $"{anchor[0] + (key.X / scale)} {anchor[1] + (key.Y / scale)} {anchor[2] + (key.Z / scale)}";
+        return value.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -66,9 +85,10 @@ internal static class SolidValidation
     /// widersprüchliche Orientierung (2).
     /// </summary>
     private static bool TryValidateWatertightAndOrientation(
-        in Precision precision, BuildingPart part, out string reason)
+        in Precision precision, BuildingPart part, out string reason, out QualityIssue? adeIssue)
     {
         reason = string.Empty;
+        adeIssue = null;
         double scale = double.Exp10(precision.Decimals);
         var edges = new Dictionary<(VertexKey, VertexKey), (int Forward, int Backward)>();
         var points = part.Points.Span;
@@ -92,21 +112,35 @@ internal static class SolidValidation
             }
         }
 
-        foreach (var counts in edges.Values)
+        foreach (var ((edgeA, edgeB), counts) in edges)
         {
-            if (counts.Forward + counts.Backward != 2)
-            {
-                reason = "solid-not-watertight";
-                return false;
-            }
-            if (counts.Forward != 1 || counts.Backward != 1)
-            {
-                reason = "solid-orientation-conflict";
-                return false;
-            }
+            if (counts.Forward + counts.Backward == 2 && counts.Forward == 1)
+                continue;
+            // Kantenlage als absolute Koordinaten mitgeben -- das macht den Verstoß ohne erneuten
+            // Analyzer-Lauf direkt im Viewer/GIS verortbar (Nutzer-Ziel: Abbruchanalyse soll die
+            // Diagnose standardmäßig selbst liefern).
+            QualityParameter[] edgeParameters =
+            [
+                new("edgeA", FormatKey(edgeA, part.Anchor, scale)),
+                new("edgeB", FormatKey(edgeB, part.Anchor, scale)),
+                new("faceCount", Invariant(counts.Forward + counts.Backward)),
+            ];
+            bool notClosed = counts.Forward + counts.Backward != 2;
+            reason = notClosed ? "solid-not-watertight" : "solid-orientation-conflict";
+            adeIssue = new QualityIssue(
+                notClosed
+                    ? (counts.Forward + counts.Backward > 2
+                        ? QualityCodes.ShellNonManifoldEdge
+                        : QualityCodes.ShellNotClosed)
+                    : QualityCodes.ShellPolygonWrongOrientation,
+                QualitySeverity.Error, QualityStage.Healing,
+                new GeometryTarget(GeometryTargetKind.Edge, PartId(part)), edgeParameters);
+            return false;
         }
         return true;
     }
+
+    private static string Invariant(int value) => value.ToString(CultureInfo.InvariantCulture);
 
     private static void AddEdge(
         Dictionary<(VertexKey, VertexKey), (int Forward, int Backward)> edges, VertexKey a, VertexKey b)
@@ -139,10 +173,12 @@ internal static class SolidValidation
     /// erreichbare maximale Abweichung minimiert.
     /// </summary>
     private static bool TryValidatePlanarity(
-        in Precision precision, BuildingPart part, out string reason, out int surfaceIndex)
+        in Precision precision, BuildingPart part, out string reason, out int surfaceIndex,
+        out QualityIssue? adeIssue)
     {
         reason = string.Empty;
         surfaceIndex = -1;
+        adeIssue = null;
         double maxOffset = Math.Sqrt(3) / 2 * precision.DecimalsThreshold;
         var points = part.Points.Span;
 
@@ -195,6 +231,15 @@ internal static class SolidValidation
                 {
                     reason = "solid-surface-not-planar";
                     surfaceIndex = i;
+                    adeIssue = new QualityIssue(QualityCodes.PolygonNonPlanarDistance,
+                        QualitySeverity.Error, QualityStage.Healing,
+                        new GeometryTarget(GeometryTargetKind.Surface, surface.GmlId, SurfaceIndex: i),
+                        [
+                            new QualityParameter("distance",
+                                distance.ToString("0.######", CultureInfo.InvariantCulture)),
+                            new QualityParameter("maxDistance",
+                                maxOffset.ToString("0.######", CultureInfo.InvariantCulture)),
+                        ]);
                     return false;
                 }
             }
@@ -279,11 +324,13 @@ internal static class SolidValidation
     /// ECHT innerhalb eines fremden Solids gilt als Verstoß.
     /// </summary>
     private static bool TryValidateNoOverlap(
-        in Precision precision, BuildingPart[] parts, out string reason, out int partIndexA, out int partIndexB)
+        in Precision precision, BuildingPart[] parts, out string reason, out int partIndexA, out int partIndexB,
+        out QualityIssue? adeIssue)
     {
         reason = string.Empty;
         partIndexA = -1;
         partIndexB = -1;
+        adeIssue = null;
         if (parts.Length < 2) return true;
 
         double scale = double.Exp10(precision.Decimals);
@@ -304,12 +351,82 @@ internal static class SolidValidation
                         reason = "solid-components-overlap";
                         partIndexA = a;
                         partIndexB = b;
+                        adeIssue = ClassifyOverlap(
+                            in precision, parts[a], parts[b], triangleSets[a], triangleSets[b], scale);
                         return false;
                     }
                 }
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// Automatische Musterklassifikation eines Overlap-Fundes als standardisiertes
+    /// <see cref="QualityCodes.BuildingPartsOverlap"/>-Issue (val3dity 601). Kriterien exakt die der
+    /// bisher manuellen Analyse (17. Juli 2026, siehe CLAUDE.md „Weitere offene Punkte"):
+    /// <c>embedded-appendage</c> = Grundriss von <paramref name="partA"/> vollständig im Grundriss von
+    /// <paramref name="partB"/> UND (nahezu) identische Sockelhöhe -- das Schornstein-/Turmmuster, das
+    /// perspektivisch durch eine bewusste Solid-Vereinigung heilbar wäre; <c>contained-overlap</c> =
+    /// Grundriss enthalten, aber abweichende Sockelhöhe; <c>partial-overlap</c> = alles andere
+    /// (z. B. doppelt erfasste Gebäudemasse). Läuft nur im bereits feststehenden Fehlerfall --
+    /// keine Kosten auf dem Erfolgspfad.
+    /// </summary>
+    private static QualityIssue ClassifyOverlap(
+        in Precision precision, BuildingPart partA, BuildingPart partB,
+        List<(VertexKey A, VertexKey B, VertexKey C)> trianglesA,
+        List<(VertexKey A, VertexKey B, VertexKey C)> trianglesB,
+        double scale)
+    {
+        var boundsA = ComputeBounds(trianglesA);
+        var boundsB = ComputeBounds(trianglesB);
+        // Containment BEIDSEITIG pruefen: die Richtung des ausloesenden Schwerpunkt-Fundes sagt
+        // nichts darueber, WER der eingebettete Teil ist -- beim Schornstein-Muster liegt z. B.
+        // typischerweise ein DACH-Schwerpunkt des Traegergebaeudes im Schornstein-Volumen, nicht
+        // umgekehrt (der Schornstein ragt ueber das Dach hinaus, seine Flaechenschwerpunkte liegen
+        // dadurch AUSSERHALB des Traegers).
+        bool aInB = FootprintContained(boundsA, boundsB);
+        bool bInA = FootprintContained(boundsB, boundsA);
+        BuildingPart? contained = aInB ? partA : bInA ? partB : null;
+        var (containedBounds, containerBounds) = aInB ? (boundsA, boundsB) : (boundsB, boundsA);
+        double baseHeightDelta = Math.Abs(containedBounds.MinZ - containerBounds.MinZ) / scale;
+        string pattern = contained is null
+            ? "partial-overlap"
+            : baseHeightDelta <= precision.PointThreshold ? "embedded-appendage" : "contained-overlap";
+        return new QualityIssue(QualityCodes.BuildingPartsOverlap,
+            QualitySeverity.Error, QualityStage.Healing,
+            new GeometryTarget(GeometryTargetKind.BuildingPart, PartId(partA)),
+            [
+                new QualityParameter("pattern", pattern),
+                new QualityParameter("otherPart", PartId(partB)),
+                new QualityParameter("containedPart", contained is null ? "none" : PartId(contained)),
+                new QualityParameter("baseHeightDelta",
+                    baseHeightDelta.ToString("0.###", CultureInfo.InvariantCulture)),
+            ]);
+
+        static bool FootprintContained(
+            (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ) inner,
+            (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ) outer)
+            => inner.MinX >= outer.MinX && inner.MaxX <= outer.MaxX
+                && inner.MinY >= outer.MinY && inner.MaxY <= outer.MaxY;
+    }
+
+    private static (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ) ComputeBounds(
+        List<(VertexKey A, VertexKey B, VertexKey C)> triangles)
+    {
+        long minX = long.MaxValue, maxX = long.MinValue;
+        long minY = long.MaxValue, maxY = long.MinValue;
+        long minZ = long.MaxValue, maxZ = long.MinValue;
+        foreach (var (a, b, c) in triangles)
+        {
+            foreach (var v in (ReadOnlySpan<VertexKey>)[a, b, c])
+            {
+                minX = Math.Min(minX, v.X); maxX = Math.Max(maxX, v.X);
+                minY = Math.Min(minY, v.Y); maxY = Math.Max(maxY, v.Y);
+                minZ = Math.Min(minZ, v.Z); maxZ = Math.Max(maxZ, v.Z);
+            }
+        }
+        return (minX, maxX, minY, maxY, minZ, maxZ);
     }
 
     /// <summary>Ein Testpunkt als exakter rationaler Wert <c>Sum / Denominator</c> (Summe von Rasterpunkten
@@ -411,7 +528,14 @@ internal static class SolidValidation
         }
         double ax = Math.Abs(nx), ay = Math.Abs(ny), az = Math.Abs(nz);
         int dropAxis = az >= ax && az >= ay ? 2 : (ay >= ax ? 1 : 0);
-        bool flip = dropAxis == 0 ? nx < 0 : dropAxis == 1 ? ny < 0 : nz < 0;
+        // Vorzeichen-Konvention der Drop-Axis-Projektion: (y,z) fuer +x und (x,y) fuer +z sind
+        // RECHTShaendige Rahmen (Ring erscheint CCW), (x,z) fuer +y dagegen ist LINKShaendig --
+        // die zyklische CCW-Reihenfolge fuer +y waere (z,x). Deshalb muss die Y-Achse bei POSITIVER
+        // Normale gespiegelt werden, nicht bei negativer. Die fruehere Bedingung `ny < 0` war
+        // invertiert und liess fuer JEDES y-dominante Polygon jede Ohrsuche fehlschlagen -- die
+        // Flaeche wurde dann stillschweigend verworfen und fehlte im Paritaets-Zieldreiecksnetz
+        // (gefunden 17. Juli 2026 ueber den achsenparallelen Wuerfel-Unit-Test, siehe DevelopmentLog).
+        bool flip = dropAxis == 0 ? nx < 0 : dropAxis == 1 ? ny > 0 : nz < 0;
 
         Span<double> u = stackalloc double[count];
         Span<double> v = stackalloc double[count];
@@ -461,7 +585,21 @@ internal static class SolidValidation
                 clipped = true;
                 break;
             }
-            if (!clipped) break; // numerisch entartet -- verbleibendes Restpolygon wird verworfen.
+            if (!clipped)
+            {
+                // Numerisch entartet: das Restpolygon NICHT stillschweigend verwerfen, sondern als
+                // Faecher triangulieren. Ein lokal leicht falsches Dreieck ist fuer den
+                // Paritaets-Test weit weniger schaedlich als eine LUECKE im Zieldreiecksnetz --
+                // eine fehlende Flaeche verfaelscht die Kreuzungsparitaet JEDES durchlaufenden
+                // Strahls (vorher moeglich; die Hauptursache, der invertierte Y-Flip oben, ist
+                // behoben, dieser Zweig ist nur noch ein Sicherheitsnetz).
+                for (int i = 1; i + 1 < remaining.Count; i++)
+                    triangles.Add((
+                        ToKey(points[start + remaining[0]], scale),
+                        ToKey(points[start + remaining[i]], scale),
+                        ToKey(points[start + remaining[i + 1]], scale)));
+                return;
+            }
         }
         if (remaining.Count == 3)
             triangles.Add((

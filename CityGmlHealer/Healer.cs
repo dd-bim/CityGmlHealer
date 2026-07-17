@@ -145,15 +145,8 @@ public static class Healer
                 for (int guard = 0; guard < 16; guard++)
                 {
                     if (!Stitching.TryStitchAll(mesh, out openHalfEdges, out var stitchingFailure))
-                        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
-                            currentPhase, stitchingFailure.Reason,
-                            [
-                                new QualityParameter("block", stitchingFailure.Block.ToString(
-                                    System.Globalization.CultureInfo.InvariantCulture)),
-                                new QualityParameter("edge", stitchingFailure.Edge.ToString(
-                                    System.Globalization.CultureInfo.InvariantCulture)),
-                                .. DescribeOrientationConflicts(building, surfaceOffsets, mesh, stitchingFailure),
-                            ]);
+                        return BuildStitchingFailure(
+                            building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
                     if (!HoleClosing.TryAlignOpenBoundaries(
                         in precision, mesh, openHalfEdges, out bool changed,
                         out var alignmentFailure))
@@ -191,15 +184,8 @@ public static class Healer
                 using (metrics?.Measure(HealingPhase.Restitching) ?? default)
                 {
                     if (!Stitching.TryStitchAll(mesh, out var remainingOpen, out var stitchingFailure))
-                        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
-                            currentPhase, stitchingFailure.Reason,
-                            [
-                                new QualityParameter("block", stitchingFailure.Block.ToString(
-                                    System.Globalization.CultureInfo.InvariantCulture)),
-                                new QualityParameter("edge", stitchingFailure.Edge.ToString(
-                                    System.Globalization.CultureInfo.InvariantCulture)),
-                                .. DescribeOrientationConflicts(building, surfaceOffsets, mesh, stitchingFailure),
-                            ]);
+                        return BuildStitchingFailure(
+                            building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
                     if (remainingOpen.Count != 0)
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, "open-boundaries-remain",
@@ -267,11 +253,18 @@ public static class Healer
             // DEBUG-Verifikationslauf.
             currentPhase = HealingPhase.SolidValidation;
             if (!Export.SolidValidation.TryValidate(in precision, healedBuildingParts, out var validationFailure))
-                return HealingResult.FailureForBuilding(building, HealingStatus.Failed, currentPhase,
+            {
+                var result = HealingResult.FailureForBuilding(building, HealingStatus.Failed, currentPhase,
                     validationFailure.Reason,
                     new QualityParameter("part", Invariant(validationFailure.PartIndex)),
                     new QualityParameter("surface", Invariant(validationFailure.SurfaceIndex)),
                     new QualityParameter("otherPart", Invariant(validationFailure.OtherPartIndex)));
+                // Zusätzlich zum Wrapper das standardisierte Quality ADE-Issue (klassifizierter
+                // Fehlercode + fallspezifische Parameter wie Kantenposition/Overlap-Muster).
+                return validationFailure.AdeIssue is { } adeIssue
+                    ? result.WithAdditionalIssues(adeIssue)
+                    : result;
+            }
 
             return HealingResult.Success(healedBuildingParts);
         }
@@ -286,6 +279,42 @@ public static class Healer
 
     private static string Invariant(int value)
         => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Gemeinsamer Fehleraufbau für beide <see cref="Healing.Stitching.TryStitchAll"/>-Aufrufstellen:
+    /// generisches <c>GE_BP_HEALING_FAILED</c>-Wrapper-Issue (Phase + interner reason, wie bisher) plus
+    /// -- wo eine standardisierte Entsprechung existiert -- ein zusätzliches Quality ADE-Issue:
+    /// <c>orientation-conflict</c> (echter ungerader Paritätszyklus) wird als val3dity 307
+    /// <see cref="QualityCodes.ShellPolygonWrongOrientation"/> mit den betroffenen Flächen-`GmlId`s
+    /// klassifiziert, <c>ambiguous-edge-owners</c> als val3dity 303
+    /// <see cref="QualityCodes.ShellNonManifoldEdge"/>.
+    /// </summary>
+    private static HealingResult BuildStitchingFailure(
+        Building building, int[] surfaceOffsets, Mesh.SolidMesh mesh,
+        HealingPhase phase, Healing.Stitching.StitchingFailure failure)
+    {
+        var conflictParameters =
+            DescribeOrientationConflicts(building, surfaceOffsets, mesh, failure).ToArray();
+        var result = HealingResult.FailureForBuilding(building, HealingStatus.Failed,
+            phase, failure.Reason,
+            [
+                new QualityParameter("block", Invariant(failure.Block)),
+                new QualityParameter("edge", Invariant(failure.Edge)),
+                .. conflictParameters,
+            ]);
+        QualityIssue? adeIssue = failure.Reason switch
+        {
+            "orientation-conflict" => new QualityIssue(QualityCodes.ShellPolygonWrongOrientation,
+                QualitySeverity.Error, QualityStage.Healing,
+                new GeometryTarget(GeometryTargetKind.Building, building.GmlId), conflictParameters),
+            "ambiguous-edge-owners" => new QualityIssue(QualityCodes.ShellNonManifoldEdge,
+                QualitySeverity.Error, QualityStage.Healing,
+                new GeometryTarget(GeometryTargetKind.Edge, building.GmlId, ElementIndex: failure.Edge),
+                []),
+            _ => null,
+        };
+        return adeIssue is null ? result : result.WithAdditionalIssues(adeIssue);
+    }
 
     /// <summary>
     /// Baut aus <see cref="Healing.Stitching.StitchingFailure.OrientationConflicts"/> einen

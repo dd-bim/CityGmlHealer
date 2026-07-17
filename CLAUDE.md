@@ -22,7 +22,7 @@ dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-thresh
 
 - Argumente: Ordner mit `*.gml`-Dateien (Pflicht), `--decimals`, `--point-threshold`, `--plane-threshold`, `--functions` (optional; kommagetrennte CityGML-Gebäudefunktions-Codes, z. B. `1000,1100`; wird `--functions` weggelassen, werden alle enthaltenen Gebäude eingelesen und repariert), `--verify` (SQLite-Integrität nach dem Lauf prüfen), `--metrics[=<pfad>]` (Timing-/Allokations-/Workload-Metriken schreiben).
 - `--obj` (Default **aus**): schreibt Source-/Healed-Wavefront-OBJ-Analysedateien neben die GML-Eingabe. Ohne dieses Flag entfällt diese Ausgabe auch im Release-Batch (`DDn`) komplett — spürbar schneller bei großen Läufen. `tools/Test-CityGmlHealer.ps1` setzt `--obj` immer, weil es die OBJ-Anzahl gegen die BuildingPart-Anzahl prüft.
-- Das Testprojekt `CityGmlHealer.Tests` enthält 29 MSTest-Regressionsprüfungen (Debug und Release, x64).
+- Das Testprojekt `CityGmlHealer.Tests` enthält 30 MSTest-Regressionsprüfungen (Debug und Release, x64).
 - Zielframework ist **net10.0** (CityGmlGeometry) bzw. **net10.0-windows** (übrige Projekte, wegen `SQLitePCLRaw.bundle_winsqlite3`). Nur x64.
 - Reale Startargumente für das Debugging stehen in `citygml2sqlite/Properties/launchSettings.json` (verweist auf lokale Testdaten unter `E:\Arbeit\...`).
 
@@ -171,8 +171,8 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 
 - Fehlerpfade verwenden `Try...(..., out ...)` und strukturierte Gründe statt Exceptions als regulären Kontrollfluss.
 - Healing-Ergebnisse enthalten Phase, Grund, Geometrieziel und Parameter. Stitching, Boundary-Alignment und SurfaceExport geben bereits granulare interne Fehlerursachen aus.
-- Das Quality-Modell in `CityGmlElements/Quality` ist versionsneutral und an die CityGML Quality ADE angelehnt, aber die vollständige Übernahme der ADE-Fehler- und Reparaturtaxonomie ist noch offen.
-- Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler, nutzen ihr Potenzial für detaillierte geometrische Diagnose aber noch nicht vollständig.
+- **Standardisierte Quality ADE-/val3dity-Fehlercodes (Stufe A, 17. Juli 2026):** Bei Healing-Fehlschlägen mit standardisierter Entsprechung emittiert die Pipeline ZUSÄTZLICH zum generischen `GE_BP_HEALING_FAILED`-Wrapper (dessen `reason`-Parameter für Konsole/Metrics maßgeblich bleibt) ein zweites, maschinell klassifizierbares Issue mit ADE-Code und fallspezifischen Parametern: `GE_S_NOT_CLOSED` (302, mit Kantenkoordinaten), `GE_S_NON_MANIFOLD_EDGE` (303, Kante mit >2 Flächen -- wird von der Watertight-Prüfung automatisch von einer echten offenen Kante unterschieden), `GE_S_POLYGON_WRONG_ORIENTATION` (307, mit den `GmlId`s der widersprüchlichen Flächenpaare), `GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE` (203, mit `distance`/`maxDistance`) und `GE_SO_BUILDINGPARTS_OVERLAP` (601). Overlap-Issues tragen eine **automatische Musterklassifikation** (`pattern`-Parameter): `embedded-appendage` (Grundriss vollständig im anderen Teil UND gleiche Sockelhöhe -- das Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar), `contained-overlap` (Grundriss enthalten, Sockel abweichend) oder `partial-overlap`; dazu `containedPart`/`otherPart`/`baseHeightDelta`. Grundriss-Containment wird bewusst BEIDSEITIG geprüft, da beim Schornstein-Muster typischerweise ein Dach-Schwerpunkt des TRÄGERS im Schornstein-Volumen liegt, nicht umgekehrt. Die Ring-Import-Codes wurden auf die ADE-Namen umgestellt (`GE_R_TOO_FEW_POINTS`, `GE_R_NOT_CLOSED`, vorher `GE_PL_*`).
+- Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler samt ADE-Codes; die Dokumentation der auf dem ERFOLGSPFAD tatsächlich ausgeführten Reparaturen (`RepairAction`s je Operation statt des einen pauschalen `RE_BP_SURFACES_CHANGED`) ist die noch offene Stufe B, Lauf-Metadaten (Toleranzen/Version je Lauf, ADE-„Validation"-Objekt) die noch offene Stufe C.
 
 ## TestFehler — kuratierter Analyse-Datensatz für offene Fehlerursachen
 
@@ -217,20 +217,24 @@ git diff --check
 **TestKlein (Korrektheitsbenchmark), letzter bekannter Stand:** 9/14 Buildings, 9/19 BuildingParts,
 9 Ausgabe-Solids geheilt; 5 verbleibende Fehler sind allesamt verifizierte echte Datenfehler (1x
 `orientation-conflict`, 4x `solid-components-overlap` seit der Umstellung von Invariante 5 auf exakte
-Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 29/29 MSTest-Regressionsprüfungen
+Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 30/30 MSTest-Regressionsprüfungen
 erfolgreich (Debug und Release, x64) -- `SolidValidation` läuft seit demselben Tag in beiden
 Konfigurationen (siehe Abschnitt „Solid-Validierungs-Invarianten"), daher keine Konfigurationsdifferenz
 mehr bei der Testanzahl.
 
-**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand:** 6.736 von 82.937 Buildings
-fehlgeschlagen (8,12 %) im jetzt maßgeblichen Release-Build (vorher unbemerkt, da `SolidValidation` dort
+**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand:** 5.065 von 82.937 Buildings
+fehlgeschlagen (6,11 %) im jetzt maßgeblichen Release-Build (vorher unbemerkt, da `SolidValidation` dort
 nicht lief -- der reine Pipeline-Fehleranteil ohne diese Invarianten liegt bei 526/82.937, 0,63 %,
-identisch zum alten `DEBUG`-Build-Wert vor Punkt 26 in `doc/DevelopmentLog.md`). Der Anstieg wurde per
-Stichprobe verifiziert: er deckt überwiegend echte, vorher durch andere Fehler verdeckte
-Geometriedefekte in den Rohdaten auf (siehe `doc/DevelopmentLog.md`) und ist kein neuer Pipeline-Bug.
-Größte Fehlerkategorie seit der Int128-Umstellung von Invariante 5 (17. Juli 2026): `solid-components-
-overlap` (6.154, vorher ~867 mit der alten `double`-Konsens-Heuristik -- Faktor ~7, siehe
-`doc/DevelopmentLog.md`), danach `orientation-conflict` (217, nur Diagnose verbessert, siehe unten).
+identisch zum alten `DEBUG`-Build-Wert vor Punkt 26 in `doc/DevelopmentLog.md`). Der Anstieg gegenüber
+0,63 % deckt echte, vorher unentdeckte Geometriedefekte in den Rohdaten auf und ist kein Pipeline-Bug.
+Größte Fehlerkategorie: `solid-components-overlap` (4.483 Buildings; ein zwischenzeitlich gemessener
+Wert von 6.154 enthielt 1.671 Fehlalarme durch einen invertierten Y-Flip im Ohrabschneiden der
+Overlap-Prüfung, siehe `doc/DevelopmentLog.md` Punkt 30), danach `orientation-conflict` (217, nur
+Diagnose verbessert, siehe unten). Die automatische Overlap-Musterklassifikation (siehe „Fehler- und
+Qualitätsmodell") verteilt die 4.483 Fälle auf 3.493× `partial-overlap`, **978× `embedded-appendage`**
+(Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle
+56 `solid-not-watertight`-Fälle klassifizieren sich als `GE_S_NON_MANIFOLD_EDGE` (Kante mit >2
+Flächen), kein einziger als echte offene Kante -- bestätigt die frühere manuelle Stichprobe.
 Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde seit der
 Building-weiten Heilung noch nicht formell neu gemessen; der isolierte Zusatzkosten von
 `SolidValidation` im Release-Build wurde separat gemessen (+4,7 % Laufzeit, +2,2 % Allokationen auf dem
@@ -271,27 +275,28 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
 - `TestFehler/README.md`s Fehlertabelle ist veraltet; ein vollständiger Refresh steht noch aus.
 - Release-Performance-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` seit der
   Building-weiten Heilung steht noch aus.
-- `solid-components-overlap` ist seit der Int128-Umstellung und der Aktivierung von `SolidValidation`
-  im Release-Build mit 6.154 von 6.736 DDn-Fehlern (91 %) die mit Abstand größte Einzelursache. Root-
-  Cause-Fixes dafür (echte Datenfehler in den Rohdaten, siehe `doc/DevelopmentLog.md`) sind bewusst
-  noch nicht angegangen -- bisherige Stichproben zeigen ausnahmslos echte, substantielle
-  Volumenüberlappungen, kein Validator-Fehlalarm. Die 4 TestKlein-Fälle (17. Juli 2026) zeigen dabei
-  mindestens ZWEI unterscheidbare Muster: (a) ein kleines, für sich geschlossenes BuildingPart mit
-  Grundriss komplett innerhalb eines großen Nachbarteils UND identischer Sockelhöhe -- typisch für
-  einen Schornstein/Turmaufsatz, der in den Rohdaten fälschlich vom Erdgeschoss statt ab Dachhöhe
-  modelliert wurde (`DESNALK0pF001gmt`, `DESNALK0pF001hmm`); (b) ein einzelnes BuildingPart, dessen
-  Flächen bereits über Kantenadjazenz in mehrere vergleichbar große, sich überschneidende Teilvolumen
-  zerfallen -- deutet auf doppelt/inkonsistent erfasste Gebäudemasse hin (`DESNALK0pF001iMM`,
-  `DESNALK0pF001iaq`). **Perspektivischer nächster Schritt (Nutzer-Notiz, noch nicht beauftragt):**
-  Muster (a) wäre potenziell durch die bereits oben angedachte spätere Solid-Vereinigung lösbar (siehe
-  „Wichtigster offener Punkt" oben) -- ein Schornstein UND sein Trägergebäude würden dann bewusst zu
-  einem gemeinsamen Solid verschmolzen statt als Überlappung abgelehnt. Der eigentlich interessante,
-  daraus ableitbare nächste Schritt ist aber allgemeiner: die Fehleranalyse/-klassifikation sollte
-  robust und selbstständig genug werden, um solche Muster STANDARDMÄSSIG automatisch zu erkennen und zu
-  benennen, statt sie nur per manueller Ad-hoc-Untersuchung (wie hier) zu identifizieren -- vermutlich
-  am ehesten im Zuge der vollständigen (oder zumindest bedarfsgerecht erweiterten) Übernahme der
-  CityGML Quality ADE-Taxonomie (siehe Punkt oben), die genau für strukturierte, klassifizierte
-  Fehler-/Reparaturdiagnosen gedacht ist.
+- `solid-components-overlap` ist mit 4.483 von 5.065 DDn-Fehlern (88 %) die mit Abstand größte
+  Einzelursache. Root-Cause-Fixes dafür (echte Datenfehler in den Rohdaten, siehe
+  `doc/DevelopmentLog.md`) sind bewusst noch nicht angegangen. Die früher manuell identifizierten
+  Muster werden seit Stufe A der Quality ADE-Integration (17. Juli 2026) **standardmäßig automatisch
+  klassifiziert** (`pattern`-Parameter am `GE_SO_BUILDINGPARTS_OVERLAP`-Issue, siehe „Fehler- und
+  Qualitätsmodell"): `embedded-appendage` = Schornstein-/Turmaufsatz fälschlich vom Erdgeschoss statt
+  ab Dachhöhe modelliert (TestKlein: `DESNALK0pF001gmt`; DDn: 978 Buildings), `contained-overlap` =
+  Grundriss enthalten bei abweichender Sockelhöhe (`DESNALK0pF001iaq`), `partial-overlap` =
+  doppelt/inkonsistent erfasste Gebäudemasse (`DESNALK0pF001iMM`, `DESNALK0pF001hmm`; DDn: 3.493).
+  **Perspektive (Nutzer-Notiz, noch nicht beauftragt):** `embedded-appendage` wäre potenziell durch
+  die bereits oben angedachte spätere Solid-Vereinigung lösbar (siehe „Wichtigster offener Punkt"
+  oben) -- ein Schornstein UND sein Trägergebäude würden dann bewusst zu einem gemeinsamen Solid
+  verschmolzen statt als Überlappung abgelehnt; die automatische Klassifikation liefert dafür jetzt
+  die Kandidatenliste frei Haus.
+- Quality ADE-Integration, offene Stufen (Stufe A -- Fehlerklassifikation -- ist umgesetzt, siehe
+  „Fehler- und Qualitätsmodell"): **Stufe B** = Heilungsdokumentation auf dem Erfolgspfad
+  (`HealingLog` durch die Pipelinephasen reichen; surface-identitätsrelevante Ereignisse wie Merge/
+  Ebenenlockerung/Dreiecks-Export/Lochschluss als einzelne `RepairAction`s, Massenoperationen wie
+  Dedup/Kollinearbereinigung/Koordinatenkorrektur nur als aggregierte Zähler je Part -- sonst
+  explodiert die DB); **Stufe C** = Lauf-Metadaten-Tabelle (`Validations`: Tool-Version, Datum,
+  `decimals`/Thresholds/Funktionsfilter je Lauf, das ADE-„Validation"-Objekt -- ohne sie sind
+  archivierte Ergebnisse nicht interpretierbar).
 
 ## Relevante Einstiegspunkte
 

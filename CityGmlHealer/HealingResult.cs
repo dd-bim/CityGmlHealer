@@ -72,6 +72,12 @@ public sealed record HealingResult(
         params QualityParameter[] details)
         => new(status, phase, building.BuildingParts, [BuildIssue(target, phase, reason, details)]);
 
+    /// <summary>Hängt zusätzliche, spezifischere Issues (z. B. standardisierte Quality ADE-Fehlercodes)
+    /// hinter das generische Wrapper-Issue. Das Wrapper-Issue bleibt an erster Stelle -- Konsumenten,
+    /// die den ersten "reason"-Parameter lesen (Metrics, Konsole), bleiben unbeeinflusst.</summary>
+    internal HealingResult WithAdditionalIssues(params QualityIssue[] additionalIssues)
+        => additionalIssues.Length == 0 ? this : this with { Issues = [.. Issues, .. additionalIssues] };
+
     private static QualityIssue BuildIssue(
         GeometryTarget target, HealingPhase? phase, string reason, QualityParameter[] details)
     {

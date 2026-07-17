@@ -38,7 +38,40 @@ public sealed class SolidValidationTests
 
         Assert.IsFalse(result.Succeeded);
         Assert.AreEqual(HealingPhase.SolidValidation, result.FailedPhase);
-        StringAssert.Contains(result.ToLogString(), "reason=solid-components-overlap");
+        string log = result.ToLogString();
+        StringAssert.Contains(log, "reason=solid-components-overlap");
+        // Zusaetzlich zum Wrapper das standardisierte Quality ADE-Issue (val3dity 601) mit
+        // Musterklassifikation: Grundriss vollstaendig enthalten, aber Sockelhoehe 5 vs. 0 -> kein
+        // Schornstein-Kandidat, sondern generisch eingebettetes Volumen.
+        StringAssert.Contains(log, "GE_SO_BUILDINGPARTS_OVERLAP");
+        StringAssert.Contains(log, "pattern=contained-overlap");
+        StringAssert.Contains(log, "containedPart=part-b");
+    }
+
+    [TestMethod]
+    public void ChimneyModeledFromGroundLevelIsClassifiedAsEmbeddedAppendage()
+    {
+        // Das reale TestKlein-Muster (DESNALK0pF001gmt/hmm): ein "Schornstein" mit Grundriss komplett
+        // im Traegergebaeude UND identischer Sockelhoehe, der weit ueber das Dach hinausragt. Die
+        // Abbruchanalyse soll dieses Muster STANDARDMAESSIG selbst klassifizieren
+        // (pattern=embedded-appendage) -- vorher war dafuer eine manuelle Analyse noetig. Der
+        // ausloesende Schwerpunkt ist hier uebrigens der DACH-Schwerpunkt des TRAEGERS (10,10,10), der
+        // strikt im Schornstein-Volumen liegt -- die Schornstein-Schwerpunkte selbst liegen alle
+        // oberhalb des Traegerdachs oder exakt in dessen Grundflaechenebene (entartet, konservativ
+        // "nicht innen"); deshalb prueft ClassifyOverlap das Grundriss-Containment BEIDSEITIG.
+        string carrier = Cube(0, 20, 0, 20, 0, 10, "carrier");
+        string chimney = Cube(8, 12, 8, 12, 0, 25, "chimney");
+
+        HealingResult result = HealTwoPartBuilding(carrier, chimney);
+
+        Assert.IsFalse(result.Succeeded);
+        Assert.AreEqual(HealingPhase.SolidValidation, result.FailedPhase);
+        string log = result.ToLogString();
+        StringAssert.Contains(log, "reason=solid-components-overlap");
+        StringAssert.Contains(log, "GE_SO_BUILDINGPARTS_OVERLAP");
+        StringAssert.Contains(log, "pattern=embedded-appendage");
+        StringAssert.Contains(log, "containedPart=part-b");
+        StringAssert.Contains(log, "baseHeightDelta=0");
     }
 
     [TestMethod]
