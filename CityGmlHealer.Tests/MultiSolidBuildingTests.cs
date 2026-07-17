@@ -63,6 +63,12 @@ public sealed class MultiSolidBuildingTests
             Assert.IsTrue(part.IsValid);
             Assert.IsTrue(part.HasValidLayout());
         }
+        // Nutzer-Vorgabe (GmlId-Schema, 17. Juli 2026): jeder Ausgabe-Teil entspricht hier 1:1 einem
+        // unveränderten Original-BuildingPart (kein Merge, keine Aufspaltung) -- beide behalten daher
+        // ihre ORIGINALE PartGmlId, obwohl das Building insgesamt mehrere Ausgabe-Teile hat.
+        CollectionAssert.AreEquivalent(
+            new[] { "part-a", "part-b" },
+            result.BuildingParts.Select(static part => part.PartGmlId).ToArray());
         // Im DEBUG-Build prüft Healer.Heal bereits selbst alle Solid-Validierungsinvarianten
         // (water-tight, Orientierung, Planarität, keine Überlappung) vor der Rückgabe -- ein
         // erfolgreiches Ergebnis hier schließt insbesondere "solid-components-overlap" zwischen den
@@ -114,6 +120,13 @@ public sealed class MultiSolidBuildingTests
             Assert.IsTrue(part.IsValid);
             Assert.IsTrue(part.HasValidLayout());
         }
+        // Nutzer-Vorgabe (GmlId-Schema, 17. Juli 2026): das einzige Original-BuildingPart ("part-a")
+        // zerfällt hier in ZWEI Solids -- keines der beiden Ergebnisse beansprucht dessen Original-Id
+        // mehr exklusiv, beide sind neu erzeugte Elemente und bekommen die eigene, von der Building-Id
+        // abgeleitete Id "{BuildingGmlId}_{Index}_Part".
+        CollectionAssert.AreEquivalent(
+            new[] { "two-solids-one-part-building_0_Part", "two-solids-one-part-building_1_Part" },
+            result.BuildingParts.Select(static part => part.PartGmlId).ToArray());
     }
 
     private static Building ReadBuilding(string path)

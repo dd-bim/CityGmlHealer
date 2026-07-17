@@ -25,8 +25,8 @@ namespace CityGmlHealer.Export;
 /// massiv Ausgabegröße). Erzeugt ein Block mehrere unabhängige Außenringe (mehrere getrennte Ränder
 /// EINES Winding-Blocks) oder erzeugt eine Ursprungs-Surface mehrere unabhängige Blöcke im selben
 /// Solid, wird jede Komponente eine EIGENE Surface: die erste behält GmlId/Typ/Attribute der Ursprungs-
-/// Surface, weitere bekommen eine abgeleitete <c>__component_n</c>-GmlId und denselben Typ (Attribute
-/// gehören nur der ersten Komponente).
+/// Surface, weitere bekommen eine neu erzeugte GmlId (siehe <see cref="ResolveComponentIdentity"/>)
+/// und denselben Typ (Attribute gehören nur der ersten Komponente).
 /// </summary>
 public static class SurfaceExport
 {
@@ -38,9 +38,13 @@ public static class SurfaceExport
 
     /// <summary>
     /// Liefert bei Erfolg ein Element je Zusammenhangskomponente (Solid) in <paramref name="mesh"/>
-    /// -- über ALLE BuildingParts von <paramref name="building"/> hinweg (Building-weite Heilung).
-    /// Mehr als ein Ergebnis-Teil bekommt einen abgeleiteten <c>PartGmlId</c>-Suffix ("_solid1",
-    /// "_solid2", ...), damit die Teile in der Datenbank eindeutig bleiben.
+    /// -- über ALLE BuildingParts von <paramref name="building"/> hinweg (Building-weite Heilung). Ein
+    /// Ausgabe-Teil, der 1:1 unverändert einem einzigen Original-BuildingPart entspricht (kein Party-
+    /// Wall-Merge mehrerer Teile, keine Aufspaltung des Original-Teils in mehrere Solids), behält
+    /// dessen <c>PartGmlId</c> unverändert (Nutzer-Vorgabe: alte IDs bleiben). Jeder andere, durch die
+    /// Heilung tatsächlich NEU entstandene Ausgabe-Teil bekommt <c>{Building.GmlId}_{PartIndex}_Part</c>
+    /// (0-basierter Ausgabe-Index) -- ein eigenes, von der Building-Id abgeleitetes Schema statt eines
+    /// bloßen Suffixes auf einer möglicherweise wiederverwendeten Original-Id, siehe CLAUDE.md.
     /// </summary>
     public static bool TryCreateHealedBuildingParts(
         in Precision precision,
@@ -79,26 +83,41 @@ public static class SurfaceExport
             return false;
         }
 
-        var results = new List<BuildingPart>(byComponent.Count);
-        int solidNumber = 0;
-        foreach (var blocks in byComponent.Values)
+        // Erste Runde: pro Solid Basis-Teil und Mehr-Teile-Zugehörigkeit bestimmen -- noetig, um zu
+        // entscheiden, ob ein Ausgabe-Teil ein unveraenderter 1:1-Nachfolger EINES Original-
+        // BuildingParts ist (dessen Original-Id bleibt, Nutzer-Vorgabe: alte Ids bleiben) oder ein
+        // durch die Heilung NEU entstandenes Ergebnis ist (Party-Wall-Verschmelzung mehrerer Teile,
+        // ODER Aufspaltung EINES Teils in mehrere Solids -- dann beansprucht keines der Ergebnisse
+        // mehr exklusiv die Original-Id, siehe <see cref="ResolveComponentIdentity"/> fuer das Schema
+        // neu erzeugter Elemente).
+        var componentBlocks = new List<List<SurfaceBlock>>(byComponent.Values);
+        var primaryPartIndices = new int[componentBlocks.Count];
+        var spansMultipleParts = new bool[componentBlocks.Count];
+        for (int i = 0; i < componentBlocks.Count; i++)
         {
-            solidNumber++;
-            int primaryPartIndex = ResolvePrimaryPartIndex(surfaceOffsets, blocks);
-            var primaryPart = building.BuildingParts[primaryPartIndex];
-            // Eine Solid-Komponente kann durch Stitching aus mehreren URSPRÜNGLICH getrennten
-            // BuildingParts entstanden sein (das ist ein gewuenschtes Ergebnis der Building-weiten
-            // Heilung, kein Fehler) -- dann gibt es keine einzelne sinnvolle Ursprungs-PartGmlId mehr,
-            // und der Name faellt auf ein rein synthetisches "solidN" unter der Building-Id zurueck.
-            bool spansMultipleParts = BlocksSpanMultipleParts(surfaceOffsets, blocks, primaryPartIndex);
-            string? partGmlId = spansMultipleParts
-                ? $"solid{solidNumber}"
-                : byComponent.Count > 1
-                    ? (string.IsNullOrEmpty(primaryPart.PartGmlId) ? $"solid{solidNumber}" : $"{primaryPart.PartGmlId}_solid{solidNumber}")
-                    : primaryPart.PartGmlId;
+            primaryPartIndices[i] = ResolvePrimaryPartIndex(surfaceOffsets, componentBlocks[i]);
+            spansMultipleParts[i] = BlocksSpanMultipleParts(
+                surfaceOffsets, componentBlocks[i], primaryPartIndices[i]);
+        }
+        var exclusiveSolidCountPerPart = new Dictionary<int, int>();
+        for (int i = 0; i < componentBlocks.Count; i++)
+        {
+            if (spansMultipleParts[i]) continue;
+            exclusiveSolidCountPerPart.TryGetValue(primaryPartIndices[i], out int count);
+            exclusiveSolidCountPerPart[primaryPartIndices[i]] = count + 1;
+        }
+
+        var results = new List<BuildingPart>(componentBlocks.Count);
+        for (int i = 0; i < componentBlocks.Count; i++)
+        {
+            var blocks = componentBlocks[i];
+            var primaryPart = building.BuildingParts[primaryPartIndices[i]];
+            bool isNewPart = spansMultipleParts[i] || exclusiveSolidCountPerPart[primaryPartIndices[i]] > 1;
+            string? partGmlId = isNewPart ? $"{building.GmlId}_{i}_Part" : primaryPart.PartGmlId;
 
             if (!TryBuildOnePart(
-                in precision, mesh, building, surfaceOffsets, primaryPart, blocks, partGmlId, out var part, out failure))
+                in precision, mesh, building, surfaceOffsets, primaryPart, blocks, partGmlId, i,
+                out var part, out failure))
                 return false;
             results.Add(part);
         }
@@ -153,6 +172,7 @@ public static class SurfaceExport
         BuildingPart primaryPart,
         List<SurfaceBlock> blocks,
         string? partGmlId,
+        int outputPartIndex,
         out BuildingPart part,
         out SurfaceExportFailure failure)
     {
@@ -183,9 +203,11 @@ public static class SurfaceExport
 
             bool added = block.ExportAsTriangles
                 ? TryAddTriangulatedSurface(in precision, mesh, block, sourceSurface, componentCounters,
-                    surfaces, points, ringPointOffsets, ref min, ref max, out failure)
+                    building.GmlId, outputPartIndex, surfaces, points, ringPointOffsets,
+                    ref min, ref max, out failure)
                 : TryAddPolygonSurfaces(in precision, mesh, block, sourceSurface, componentCounters,
-                    surfaces, points, ringPointOffsets, ref min, ref max, out failure);
+                    building.GmlId, outputPartIndex, surfaces, points, ringPointOffsets,
+                    ref min, ref max, out failure);
             if (!added)
                 return false;
         }
@@ -222,7 +244,8 @@ public static class SurfaceExport
     /// </summary>
     private static bool TryAddTriangulatedSurface(
         in Precision precision, SolidMesh mesh, SurfaceBlock block, Surface? sourceSurface,
-        Dictionary<int, int> componentCounters, List<Surface> surfaces, List<Vector256<double>> points,
+        Dictionary<int, int> componentCounters, string buildingGmlId, int outputPartIndex,
+        List<Surface> surfaces, List<Vector256<double>> points,
         List<int> ringPointOffsets, ref Vector256<double> min, ref Vector256<double> max,
         out SurfaceExportFailure failure)
     {
@@ -274,8 +297,9 @@ public static class SurfaceExport
             return false;
         }
 
-        ResolveComponentIdentity(block, sourceSurface, componentCounters, localIndexInBlock: 0,
-            triangulated: true, out string surfaceGmlId, out string geometryGmlId, out var attributes);
+        ResolveComponentIdentity(buildingGmlId, outputPartIndex, surfaces.Count, block, sourceSurface,
+            componentCounters, triangulated: true, out string surfaceGmlId, out string geometryGmlId,
+            out var attributes);
         surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, QualityResult.Valid,
             new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.TriangulatedSurface, [.. posLists])));
         return true;
@@ -290,7 +314,8 @@ public static class SurfaceExport
     /// </summary>
     private static bool TryAddPolygonSurfaces(
         in Precision precision, SolidMesh mesh, SurfaceBlock block, Surface? sourceSurface,
-        Dictionary<int, int> componentCounters, List<Surface> surfaces, List<Vector256<double>> points,
+        Dictionary<int, int> componentCounters, string buildingGmlId, int outputPartIndex,
+        List<Surface> surfaces, List<Vector256<double>> points,
         List<int> ringPointOffsets, ref Vector256<double> min, ref Vector256<double> max,
         out SurfaceExportFailure failure)
     {
@@ -356,8 +381,9 @@ public static class SurfaceExport
                 posLists[holeIndex + 1] = new PosList(QualityResult.Valid);
             }
 
-            ResolveComponentIdentity(block, sourceSurface, componentCounters, exteriorIndex,
-                triangulated: false, out string surfaceGmlId, out string geometryGmlId, out var attributes);
+            ResolveComponentIdentity(buildingGmlId, outputPartIndex, surfaces.Count, block, sourceSurface,
+                componentCounters, triangulated: false, out string surfaceGmlId, out string geometryGmlId,
+                out var attributes);
             surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, QualityResult.Valid,
                 new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.Polygon, posLists)));
         }
@@ -366,49 +392,46 @@ public static class SurfaceExport
 
     /// <summary>
     /// Bestimmt GmlId/Attribute der nächsten exportierten Komponente einer Ursprungs-Surface
-    /// (Invariante 4). Für echte Ursprungs-Surfaces (<see cref="SurfaceBlock.SourceSurfaceIndex"/>
-    /// &gt;= 0) laufen sowohl mehrere Blöcke als auch mehrere Außenringe INNERHALB eines Blocks über
-    /// denselben, im Ursprungs-Surface-Index verankerten Zähler: die erste Komponente behält
-    /// GmlId/Attribute, jede weitere bekommt eine abgeleitete <c>__component_n</c>-Id ohne Attribute.
-    /// Synthetische Lochflächen (kein Ursprungs-Surface) brauchen keinen geteilten Zähler -- der
-    /// Blockindex macht sie bereits eindeutig, nur mehrere Außenringe DESSELBEN Blocks bekommen den
-    /// lokalen Index angehängt.
+    /// (Invariante 4). Nutzer-Vorgabe (17. Juli 2026): alte, unveränderte IDs bleiben unangetastet --
+    /// nur tatsächlich NEU ENTSTANDENE Elemente bekommen ein eigenes, von der Building-Id abgeleitetes
+    /// Schema (<c>{BuildingGmlId}_{PartIndex}_{SurfaceIndex}_Face|Poly|TIN</c>, siehe
+    /// <see cref="TryCreateHealedBuildingParts"/> für das analoge BuildingPart-Schema
+    /// <c>{BuildingGmlId}_{PartIndex}_Part</c>) statt der bisherigen Ad-hoc-Suffixe
+    /// (<c>__component_n</c>, <c>TIN_</c>-Präfix, <c>healed_{block.Index}</c>) -- eigenständig und
+    /// unabhängig vom (möglicherweise abweichenden) Original-Namensschema, siehe CLAUDE.md.
     ///
-    /// <paramref name="triangulated"/>: Die Ursprungs-Geometrie-Id stammt bei einer gelockerten
-    /// Surface (<see cref="SurfaceBlock.ExportAsTriangles"/>) meist aus einem ursprünglichen
-    /// <c>gml:Polygon</c> (reale Ids beginnen oft mit "Poly_..."). Unverändert übernommen wäre das
-    /// irreführend, sobald daraus ein TriangulatedSurface (TIN) exportiert wird -- deshalb bekommt
-    /// die Geometrie-Id in diesem Fall ein eigenes <c>TIN_</c>-Präfix statt der rohen Polygon-Id.
+    /// "Neu" bedeutet hier: (a) jede Komponente AB DER ZWEITEN einer Ursprungs-Surface (mehrere Blöcke
+    /// oder mehrere Außenringe innerhalb eines Blocks teilen sich einen gemeinsamen, im Ursprungs-
+    /// Surface-Index verankerten Zähler -- nur die ERSTE behält Surface-Id UND Attribute), (b) jede
+    /// synthetische Lochfläche ohne Ursprungs-Surface, und (c) bei einer gelockerten, als Dreiecke statt
+    /// Polygon exportierten Fläche (<paramref name="triangulated"/>) IMMER die GEOMETRIE-Id (nicht die
+    /// Surface-Id -- die Fläche selbst bleibt identitätsgleich mit dem Original, nur ihre
+    /// Repräsentation ändert sich strukturell von <c>gml:Polygon</c> zu <c>gml:TriangulatedSurface</c>).
     /// </summary>
     private static void ResolveComponentIdentity(
+        string buildingGmlId, int partIndex, int surfaceIndex,
         SurfaceBlock block, Surface? sourceSurface, Dictionary<int, int> componentCounters,
-        int localIndexInBlock, bool triangulated, out string surfaceGmlId, out string geometryGmlId,
+        bool triangulated, out string surfaceGmlId, out string geometryGmlId,
         out Dictionary<string, string> attributes)
     {
+        string newFaceId = $"{buildingGmlId}_{partIndex}_{surfaceIndex}_Face";
+        string newGeometryId = $"{buildingGmlId}_{partIndex}_{surfaceIndex}_{(triangulated ? "TIN" : "Poly")}";
+
         if (sourceSurface is not null)
         {
             int n = componentCounters.TryGetValue(block.SourceSurfaceIndex, out int c) ? c : 0;
             componentCounters[block.SourceSurfaceIndex] = n + 1;
-            string baseGeometryId = triangulated
-                ? $"TIN_{sourceSurface.Geometry.GmlId}"
-                : sourceSurface.Geometry.GmlId;
-            if (n == 0)
-            {
-                surfaceGmlId = sourceSurface.GmlId;
-                geometryGmlId = baseGeometryId;
-                attributes = new Dictionary<string, string>(sourceSurface.Attributes, StringComparer.Ordinal);
-                return;
-            }
-            surfaceGmlId = $"{sourceSurface.GmlId}__component_{n + 1}";
-            geometryGmlId = $"{baseGeometryId}__component_{n + 1}";
-            attributes = [];
+            attributes = n == 0
+                ? new Dictionary<string, string>(sourceSurface.Attributes, StringComparer.Ordinal)
+                : [];
+            surfaceGmlId = n == 0 ? sourceSurface.GmlId : newFaceId;
+            geometryGmlId = n == 0 && !triangulated ? sourceSurface.Geometry.GmlId : newGeometryId;
             return;
         }
 
-        string baseId = $"healed_{block.Index}";
-        surfaceGmlId = localIndexInBlock == 0 ? baseId : $"{baseId}__component_{localIndexInBlock + 1}";
-        geometryGmlId = triangulated ? $"TIN_{surfaceGmlId}" : surfaceGmlId;
         attributes = [];
+        surfaceGmlId = newFaceId;
+        geometryGmlId = newGeometryId;
     }
 
     private static bool TryCollectExportRing(

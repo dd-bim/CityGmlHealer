@@ -20,7 +20,9 @@ public sealed class SurfaceExportTests
         // Solid-Validierungs-Invariante 4: zwei nicht zusammenhängende Winding-Komponenten derselben
         // Ursprungs-Surface im selben Solid dürfen NICHT als ein Surface mit zwei Polygonen exportiert
         // werden. Jede Komponente wird eine eigene Surface; die erste behält GmlId/Attribute, die
-        // zweite bekommt eine abgeleitete "__component_2"-Id ohne Attribute.
+        // zweite ist ein neu erzeugtes Element und bekommt die eigene Id
+        // "{BuildingGmlId}_{PartIndex}_{SurfaceIndex}_Face" ohne Attribute (siehe
+        // SurfaceExport.ResolveComponentIdentity).
         // Zwei disjunkte Dreiecke EINER TriangulatedSurface -- unter dem neuen Importmodell (eine
         // Geometrie je Surface) ist das der einzige realistische GML-Weg zu zwei nicht zusammen-
         // hängenden Winding-Komponenten derselben Ursprungs-Surface: mehrere gml:Polygon-Elemente
@@ -62,7 +64,7 @@ public sealed class SurfaceExportTests
         var componentSurface = exported[0].Surfaces[1];
         Assert.AreEqual("multi-roof", first.GmlId);
         Assert.AreEqual("keep-me", first.Attributes["surface-class"]);
-        Assert.AreEqual("multi-roof__component_2", componentSurface.GmlId);
+        Assert.AreEqual("multi-export_0_1_Face", componentSurface.GmlId);
         Assert.HasCount(0, componentSurface.Attributes);
         Assert.AreEqual(GeometryType.Polygon, first.Geometry.GeometryType);
         Assert.AreEqual(GeometryType.Polygon, componentSurface.Geometry.GeometryType);
