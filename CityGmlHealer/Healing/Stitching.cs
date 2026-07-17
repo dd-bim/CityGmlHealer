@@ -44,7 +44,9 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 public static class Stitching
 {
-    internal readonly record struct StitchingFailure(string Reason, int Block = -1, int Edge = -1);
+    internal readonly record struct StitchingFailure(
+        string Reason, int Block = -1, int Edge = -1,
+        IReadOnlyList<(int BlockA, int BlockB)>? OrientationConflicts = null);
     private readonly record struct EdgeOwner(int Block, int HalfEdge);
     private readonly record struct SurfacePair(EdgeOwner First, EdgeOwner Second, bool SameDirection);
 
@@ -166,6 +168,13 @@ public static class Stitching
         Array.Fill(componentOf, -1);
         int componentId = 0;
         var componentMembers = new List<int>();
+        // Sammelt ALLE widersprüchlichen Flächenpaare über ALLE Komponenten hinweg, statt beim
+        // ersten Fund abzubrechen (siehe PropagateOrientation-Doku für die Begründung: ein
+        // ungerader Zyklus ist eine strukturelle, algorithmusunabhängige Eigenschaft des
+        // Paritätsgraphen -- kein anderer Wurzel-/Reihenfolge-Versuch könnte ihn auflösen. Das
+        // Sammeln dient ausschließlich einer aussagekräftigeren Diagnose, ändert aber nicht, OB
+        // dieser Aufruf am Ende erfolgreich ist).
+        var conflicts = new List<(int BlockA, int BlockB)>();
 
         // Zuerst ausschließlich Ground-Komponenten verankern. Eine kombinierte Schleife würde bei
         // kleinerem Blockindex versehentlich ein Roof wählen, obwohl dieselbe Shell einen eindeutig
@@ -175,11 +184,7 @@ public static class Stitching
             if (visited[bi] || mesh.Blocks[bi].SurfaceType != SurfaceType.Ground)
                 continue;
             componentMembers.Clear();
-            if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
-            {
-                failure = new("orientation-conflict", bi);
-                return false;
-            }
+            PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers, conflicts);
             foreach (int m in componentMembers)
                 componentOf[m] = componentId;
             componentId++;
@@ -192,11 +197,7 @@ public static class Stitching
             if (visited[bi] || !IsUpwardRoof(mesh.Blocks[bi]))
                 continue;
             componentMembers.Clear();
-            if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
-            {
-                failure = new("orientation-conflict", bi);
-                return false;
-            }
+            PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers, conflicts);
             foreach (int m in componentMembers)
                 componentOf[m] = componentId;
             componentId++;
@@ -206,14 +207,24 @@ public static class Stitching
             if (visited[bi])
                 continue;
             componentMembers.Clear();
-            if (!PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers))
-            {
-                failure = new("orientation-conflict", bi);
-                return false;
-            }
+            PropagateOrientation(bi, adjacency, mesh, visited, flip, componentMembers, conflicts);
             foreach (int m in componentMembers)
                 componentOf[m] = componentId;
             componentId++;
+        }
+
+        if (conflicts.Count > 0)
+        {
+            // Ein widersprüchliches Paar wird bei der symmetrischen Adjazenzliste von BEIDEN Seiten
+            // erkannt (einmal beim Dequeue von A, einmal beim Dequeue von B) -- als ungeordnetes Paar
+            // deduplizieren, damit die Diagnose jeden Widerspruch nur einmal nennt.
+            var distinctConflicts = conflicts
+                .Select(c => c.BlockA < c.BlockB ? c : (c.BlockB, c.BlockA))
+                .Distinct()
+                .ToList();
+            failure = new("orientation-conflict", distinctConflicts[0].Item1,
+                OrientationConflicts: distinctConflicts);
+            return false;
         }
 
         // 5. Ergebnis vollständig im Scratch-Zustand fertigstellen, danach gemeinsam anwenden.
@@ -396,16 +407,31 @@ public static class Stitching
     /// ENTGEGENGESETZTEN Flip-Status wie die aktuelle Fläche haben (beide Flächen traversieren die
     /// gemeinsame physische Kante in gleicher Richtung -- bei konsistent orientierten Rohdaten
     /// traversieren benachbarte Flächen sie eigentlich entgegengesetzt), bei
-    /// <c>sameDirection=false</c> denselben. Konflikt (Ground müsste gespiegelt werden, oder
-    /// widersprüchliche Paritätsforderung von zwei Seiten) -> <c>false</c>.
+    /// <c>sameDirection=false</c> denselben.
+    ///
+    /// Ein Widerspruch (Ground müsste gespiegelt werden, oder zwei bereits besuchte Flächen fordern
+    /// widersprüchliche Paritäten voneinander) ist ein ECHTER ungerader Zyklus im Paritätsgraphen --
+    /// eine strukturelle, algorithmusunabhängige Eigenschaft (2-Färbbarkeit eines Zyklus hängt nur
+    /// von der Parität der Anzahl „muss-differieren"-Kanten ab, niemals von Traversierungsreihenfolge
+    /// oder Wurzelwahl; ein einzelnes falsch gewickeltes Flächenelement kann nachweislich nie einen
+    /// ungeraden Zyklus in einem vorher widerspruchsfreien Graphen erzeugen, da das Spiegeln EINER
+    /// Fläche die Anzahl widersprüchlicher Kanten immer um eine GERADE Zahl ändert). Eine
+    /// vollständig widerspruchsfreie automatische Auflösung ist deshalb ohne Raten, welche Fläche in
+    /// den Rohdaten falsch ist, unmöglich (Nutzer-Entscheidung 17. Juli 2026: nur die Diagnose
+    /// verbessern, nicht versuchen „aufzulösen"). Statt beim ERSTEN Widerspruch abzubrechen, wird er
+    /// in <paramref name="conflicts"/> vermerkt und die BFS läuft unverändert weiter -- Ground bleibt
+    /// dabei immer bei <c>flip=false</c> (nie gespiegelt), ein bereits besuchter Nachbar behält seine
+    /// zuerst zugewiesene Parität. Ob <paramref name="conflicts"/> am Ende leer ist, entscheidet der
+    /// Aufrufer über Erfolg/Fehlschlag der gesamten Komponente.
     /// </summary>
-    private static bool PropagateOrientation(
+    private static void PropagateOrientation(
         int root,
         List<(int neighbor, bool sameDirection)>[] adjacency,
         SolidMesh mesh,
         bool[] visited,
         bool[] flip,
-        List<int> componentMembers)
+        List<int> componentMembers,
+        List<(int BlockA, int BlockB)> conflicts)
     {
         visited[root] = true;
         flip[root] = false;
@@ -424,7 +450,17 @@ public static class Stitching
                 if (!visited[neighbor])
                 {
                     if (expectedFlip && mesh.Blocks[neighbor].SurfaceType == SurfaceType.Ground)
-                        return false; // Ground ist konstruktiv nach unten orientiert und gesperrt.
+                    {
+                        // Ground ist konstruktiv nach unten orientiert und gesperrt -- trotzdem mit
+                        // dem erzwungenen flip=false in den Baum aufnehmen, damit die BFS über den
+                        // Rest der Komponente vollständig weiterlaufen kann.
+                        conflicts.Add((current, neighbor));
+                        visited[neighbor] = true;
+                        flip[neighbor] = false;
+                        componentMembers.Add(neighbor);
+                        queue.Enqueue(neighbor);
+                        continue;
+                    }
 
                     visited[neighbor] = true;
                     flip[neighbor] = expectedFlip;
@@ -432,11 +468,9 @@ public static class Stitching
                     queue.Enqueue(neighbor);
                 }
                 else if (flip[neighbor] != expectedFlip)
-                    return false; // Paritaetswiderspruch zwischen zwei bereits besuchten Flaechen
+                    conflicts.Add((current, neighbor)); // Paritaetswiderspruch, siehe Typ-Doku oben.
             }
         }
-
-        return true;
     }
 
     /// <summary>

@@ -147,10 +147,13 @@ public static class Healer
                     if (!Stitching.TryStitchAll(mesh, out openHalfEdges, out var stitchingFailure))
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, stitchingFailure.Reason,
-                            new QualityParameter("block", stitchingFailure.Block.ToString(
-                                System.Globalization.CultureInfo.InvariantCulture)),
-                            new QualityParameter("edge", stitchingFailure.Edge.ToString(
-                                System.Globalization.CultureInfo.InvariantCulture)));
+                            [
+                                new QualityParameter("block", stitchingFailure.Block.ToString(
+                                    System.Globalization.CultureInfo.InvariantCulture)),
+                                new QualityParameter("edge", stitchingFailure.Edge.ToString(
+                                    System.Globalization.CultureInfo.InvariantCulture)),
+                                .. DescribeOrientationConflicts(building, surfaceOffsets, mesh, stitchingFailure),
+                            ]);
                     if (!HoleClosing.TryAlignOpenBoundaries(
                         in precision, mesh, openHalfEdges, out bool changed,
                         out var alignmentFailure))
@@ -190,10 +193,13 @@ public static class Healer
                     if (!Stitching.TryStitchAll(mesh, out var remainingOpen, out var stitchingFailure))
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, stitchingFailure.Reason,
-                            new QualityParameter("block", stitchingFailure.Block.ToString(
-                                System.Globalization.CultureInfo.InvariantCulture)),
-                            new QualityParameter("edge", stitchingFailure.Edge.ToString(
-                                System.Globalization.CultureInfo.InvariantCulture)));
+                            [
+                                new QualityParameter("block", stitchingFailure.Block.ToString(
+                                    System.Globalization.CultureInfo.InvariantCulture)),
+                                new QualityParameter("edge", stitchingFailure.Edge.ToString(
+                                    System.Globalization.CultureInfo.InvariantCulture)),
+                                .. DescribeOrientationConflicts(building, surfaceOffsets, mesh, stitchingFailure),
+                            ]);
                     if (remainingOpen.Count != 0)
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, "open-boundaries-remain",
@@ -275,6 +281,40 @@ public static class Healer
 
     private static string Invariant(int value)
         => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Baut aus <see cref="Healing.Stitching.StitchingFailure.OrientationConflicts"/> einen
+    /// zusätzlichen, lesbaren <see cref="QualityParameter"/> mit den tatsächlichen CityGML-`GmlId`s
+    /// der widersprüchlichen Flächenpaare (statt nur eines internen Blockindex) -- macht einen
+    /// `orientation-conflict` direkt für gezielte Datenkorrektur auswertbar. Liefert eine leere Liste,
+    /// wenn keine Konflikte vorliegen (z. B. bei jeder anderen Stitching-Fehlerursache).
+    /// </summary>
+    private static IEnumerable<QualityParameter> DescribeOrientationConflicts(
+        Building building, int[] surfaceOffsets, Mesh.SolidMesh mesh,
+        Healing.Stitching.StitchingFailure failure)
+    {
+        if (failure.OrientationConflicts is not { Count: > 0 } conflicts)
+            yield break;
+
+        string joined = string.Join(", ", conflicts.Select(pair =>
+            $"{DescribeConflictBlock(building, surfaceOffsets, mesh, pair.BlockA)}" +
+            $"<->{DescribeConflictBlock(building, surfaceOffsets, mesh, pair.BlockB)}"));
+        yield return new QualityParameter("conflicts", joined);
+    }
+
+    private static string DescribeConflictBlock(
+        Building building, int[] surfaceOffsets, Mesh.SolidMesh mesh, int blockIndex)
+    {
+        int sourceSurfaceIndex = mesh.Blocks[blockIndex].SourceSurfaceIndex;
+        if (sourceSurfaceIndex < 0)
+            return $"block{blockIndex}(synthetic)";
+        if (!Building.TryResolveSurface(surfaceOffsets, sourceSurfaceIndex, out int partIndex, out int localIndex))
+            return $"block{blockIndex}(unresolved)";
+        var surfaces = building.BuildingParts[partIndex].Surfaces;
+        return (uint)localIndex < (uint)surfaces.Length
+            ? surfaces[localIndex].GmlId
+            : $"block{blockIndex}(unresolved)";
+    }
 
     /// <summary>Kompatibler bool-Adapter. Neue Aufrufer sollten <see cref="Heal"/> verwenden, damit
     /// die strukturierte Fehlerphase und die QualityIssues nicht verloren gehen.</summary>
