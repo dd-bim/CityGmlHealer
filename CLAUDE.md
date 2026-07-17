@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Projektüberblick
 
-CityGmlHealer liest CityGML-Dateien (LOD2-Gebäudemodelle, getestete Versionen 1.0, 2.0 und 3.0), „heilt" fehlerhafte Gebäudegeometrien (Lücken, doppelte Punkte, degenerierte Polygone, nicht-planare Flächen) zu **validen, geschlossenen Solids** und schreibt die Ergebnisse in eine SQLite-Datenbank (`BuildingParts.db` im Eingabeordner). Seit 17. Juli 2026 heilt der Healer **Building-weit** -- alle BuildingParts eines Gebäudes gemeinsam in einem Durchlauf, nicht mehr jedes Teil einzeln (siehe Architekturabschnitt zu `CityGmlHealer`).
+CityGmlHealer liest CityGML-Dateien (LOD2-Gebäudemodelle, getestete Versionen 1.0, 2.0 und 3.0), „heilt" fehlerhafte Gebäudegeometrien (Lücken, doppelte Punkte, degenerierte Polygone, nicht-planare Flächen) zu **validen, geschlossenen Solids** und schreibt die Ergebnisse in eine SQLite-Datenbank (`BuildingParts.db` im Eingabeordner). Der Healer heilt **Building-weit**: alle BuildingParts eines Gebäudes gemeinsam in einem Durchlauf (siehe Architekturabschnitt zu `CityGmlHealer`).
 
 Die detaillierte, chronologische Historie aller Fixes, Root-Cause-Analysen und Messläufe steht in
 `doc/DevelopmentLog.md`. Dieses Dokument hier beschreibt nur den aktuellen Soll-Zustand der Pipeline
@@ -48,6 +48,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
      **Ziel: jedes eingelesene BuildingPart soll zu genau einem eigenen Solid heilen** — auch dann, wenn es ein Nachbarteil desselben Buildings echt berührt (z. B. eine gemeinsame Trennwand). Zwei ursprünglich getrennte BuildingParts dürfen vom Stitching nur dann zu einem gemeinsamen Solid zusammengefasst werden, wenn ihre Flächen tatsächlich dasselbe Solid bilden sollen — reine räumliche Berührung allein ist dafür **kein** hinreichender Grund. Das ist aktuell noch nicht in jedem Fall zuverlässig so; siehe „Offene Punkte" unten. Eine bewusste, spätere Vereinigung mehrerer korrekt geheilter, einander berührender Solids zu einem gemeinsamen Solid ist als eigenständige Zukunftserweiterung denkbar, aber vom Kernalgorithmus unabhängig und **nicht** das aktuelle Ziel — Änderungen in diese Richtung nur nach expliziter Rücksprache.
      `SurfaceBlock.SourceSurfaceIndex` ist ein GLOBALER, Building-weiter Flächenindex (`Building.BuildingPartSurfaceOffsets`/`TryResolveSurface` übersetzen zwischen global und (Teil, lokal)). Ein Building heilt als Ganzes oder scheitert als Ganzes -- passend zur Alles-oder-nichts-Ausgabesemantik in `citygml2sqlite/Program.cs`.
    - `Mesh/SolidMesh*`: ein gemeinsames, indexbasiertes Dreiecksnetz für das gesamte Building. Alle Flächen verwenden globale Punktindizes; constrained Delaunay-Operationen arbeiten auf flachen `int`-Arrays mit Ghost-Dreiecken und Integer-Raster.
+   - `HealingLog` (je `Heal`-Aufruf) sammelt die tatsächlich ausgeführten Reparaturen für die Heilungsdokumentation; `HealingResult` trägt die Building-weiten Aggregate als `BuildingRepairs` (siehe „Fehler- und Qualitätsmodell“).
    - `Healing/`: getrennte Pipelinephasen -- nur `InitialGeometry` und `SurfaceIngest` sind Building-bewusst (iterieren über alle BuildingParts); `Stitching`, `HoleClosing`, `SurfaceMerge`, `CollinearCleanup`, `CoordinateRepair` arbeiten ausschließlich auf `SolidMesh`. `Export/SurfaceExport` erzeugt je Solid-Komponente ein Ausgabe-BuildingPart; nur wenn Stitching mehrere ursprüngliche BuildingParts tatsächlich zu einer gemeinsamen Solid-Komponente verbunden hat, fasst der Export sie entsprechend zusammen — im Regelfall bleibt jedes Teil sein eigenes Ausgabe-BuildingPart.
 
 4. **citygml2sqlite** — CLI (`Program.cs`): Argument-Parsing, Datei-Schleife, Fortschrittsausgabe, Erfolgs-/Fehlerstatistik.
@@ -69,16 +70,11 @@ Der Code ist bewusst auf Performance getrimmt — beim Bearbeiten diesen Stil be
 Das Ziel jeder Heilung ist ein **geometrisch valides Solid**. Folgende Bedingungen sind nicht verhandelbar und werden verifiziert und protokolliert.
 
 Invarianten 1, 2, 3 und 5 werden geprüft in `CityGmlHealer/Export/SolidValidation.cs`, eingehängt in
-`Healer.Heal` direkt nach erfolgreichem `SurfaceExport`. Seit 17. Juli 2026 läuft dieser Aufruf in
-**jeder Konfiguration** (nicht mehr nur DEBUG): der dokumentierte Produktionspfad ist der getrimmte
-Release/ReadyToRun-Build (siehe `doc/PerformanceBaseline.md`), und ein als erfolgreich gemeldetes
-BuildingPart muss auch DORT tatsächlich korrekt sein, nicht nur bei einem manuellen DEBUG-
-Verifikationslauf. `SolidValidation.cs` selbst war nie `#if DEBUG`-gated -- nur der Aufruf in
-`Healer.cs` war es, vermischt mit den (weiterhin `#if DEBUG`-only) `HealerDiagnostics`-Zählern; beide
-sind jetzt sauber getrennt. Kostenpunkt gegen den vollen `DDn`-Datensatz im Release-Build: +4,7 %
-Laufzeit, +2,2 % Allokationen (siehe `doc/DevelopmentLog.md`) -- dafür werden 6.210 vorher unentdeckt
-als "gültig" in die SQLite-Datenbank geschriebene, tatsächlich invalide Buildings jetzt korrekt
-zurückgewiesen. Ein Verstoß lässt den Heal-Vorgang hart scheitern (`HealingPhase.SolidValidation`,
+`Healer.Heal` direkt nach erfolgreichem `SurfaceExport`. Der Aufruf läuft in **jeder Konfiguration**
+(auch im getrimmten Release/ReadyToRun-Produktionspfad, siehe `doc/PerformanceBaseline.md`) -- ein als
+erfolgreich gemeldetes BuildingPart muss auch dort tatsächlich korrekt sein; gemessener Zusatzaufwand
+auf `DDn` +4,7 % Laufzeit (siehe `doc/DevelopmentLog.md`). Die `HealerDiagnostics`-Batchzähler bleiben
+davon getrennt `#if DEBUG`-only. Ein Verstoß lässt den Heal-Vorgang hart scheitern (`HealingPhase.SolidValidation`,
 Gründe `solid-not-watertight`, `solid-orientation-conflict`, `solid-surface-not-planar`,
 `solid-components-overlap`) statt nur gezählt zu werden, damit ein als erfolgreich gemeldetes
 BuildingPart tatsächlich korrekt ist. Geprüft wird immer das EXPORTIERTE `BuildingPart[]`-Ergebnis,
@@ -90,7 +86,7 @@ selbst erzwungen.
 2. **Konsistente Orientierung:** Alle Flächennormalen müssen konsistent nach außen zeigen (outward-facing). Verstöße zeigen sich im selben Kantendurchlauf, wenn beide Vorkommen einer Kante in dieselbe statt in entgegengesetzte Richtungen zeigen.
 3. **Planarität der Polygon-Surfaces:** Jede Surface mit `SurfaceGeometry.GeometryType == GeometryType.Polygon` muss eben sein. Der maximal zulässige Abstand eines Punktes von der Regressionsebene beträgt `maxRoundingOffset = sqrt(3) / 2 * Precision.DecimalsThreshold`. Surfaces mit `GeometryType.TriangulatedSurface` dürfen je `PosList` (= Dreieck) eine eigene Ebene haben — diese wird bei Bedarf aus den drei Eckpunkten berechnet; dieselbe Ausnahme gilt für dreieckige Polygon-Außenringe ohne Löcher. Die Regressionsebene wird über `PlaneFit.TryGeneral` (Kleinste-Quadrate) bestimmt und per Pattern-Search zur tatsächlich erreichbaren Minimax-Ebene (`SolidValidation.RefineToMinimaxPlane`) verfeinert, da die Toleranz ein Maximalabstand (L∞) ist. Details zur Herleitung in `doc/DevelopmentLog.md`.
 4. **Zusammenhängende Surface-Komponenten (Export-Pflicht):** Eine Surface im Ausgabe-BuildingPart darf beim Export **nur aus einer einzigen zusammenhängenden Komponente** bestehen — entweder einem `SurfaceGeometry` mit `GeometryType.Polygon` (ein Außenring + ggf. Löcher) oder einem `SurfaceGeometry` mit `GeometryType.TriangulatedSurface` (alle realen CDT-Dreiecke EINES `SurfaceBlock`s als PosList-Liste, nicht als einzelne Polygone). Sind nach der Heilung mehrere nicht zusammenhängende Komponenten einer semantischen Surface vorhanden (mehrere `SurfaceBlock`s mit demselben `SourceSurfaceIndex`, oder mehrere unabhängige Außenringe innerhalb eines Blocks), **erzeugt `SurfaceExport` eine neue eigenständige Surface je Komponente**. Surface-/Geometrie-ID und Attribute der Ursprungs-Surface werden auf die erste Komponente übertragen; weitere Surfaces erhalten eine abgeleitete Id (siehe „CoordinateRepair und Export"), denselben Typ und **keine** Attribute.
-5. **Keine räumliche Überlappung zwischen Solid-Komponenten:** Zerfällt ein eingelesenes BuildingPart in mehrere getrennte Solid-Komponenten, **dürfen sich diese räumlich nicht überlappen**. Zwei Solids dürfen sich Randflächen (gemeinsame Grenzflächen) teilen, aber kein Volumen des einen darf im Inneren des anderen liegen. Testpunkte je Solid (Flächenschwerpunkte; Polygon-Außenringe per Ohrabschneiden trianguliert, Löcher ignoriert -- reine Auswahl von Testpunkten, keine Genauigkeitsfrage) werden per Ray-Casting-Parität gegen alle Dreiecke des jeweils anderen Solids geprüft. Da alle Koordinaten nach `CoordinateRepair` exakt auf dem `Precision.Decimals`-Raster liegen, läuft der Containment-Test selbst vollständig in exakter `Int128`-Ganzzahlarithmetik (kein `double` mehr): jede Orientierungs-Determinante ist entweder exakt 0 (echte Entartung -- Strahl trifft Kante/Ecke exakt) oder eindeutig positiv/negativ, kein "nahe Null"-Rauschen. Eine frühere Fassung nutzte einen 5-Strahl-Konsens in `double` (nur wenn ALLE Richtungen übereinstimmend eine ungerade Kreuzungszahl lieferten, galt ein Punkt als innen) -- dieser Konsens war bewusst konservativ gegen Fehlalarme bei bloß berührenden Solids, verschluckte dadurch aber echte Überlappungen mit vielen randnahen Testpunkten (z. B. ein Solid, das ein anderes berührt UND zugleich teilweise durchdringt). Die exakte Fassung erkennt Entartungen jetzt eindeutig statt sie zu erraten: die erste von acht fest verdrahteten Kandidatenrichtungen, die für KEIN Dreieck exakt entartet, liefert das Ergebnis (Fallback-Kette statt Mehrheitsvotum). An `TestKlein` deckte die Umstellung vier vorher unentdeckte, aber echte Überlappungen auf (`DESNALK0pF001iMM`, `DESNALK0pF001iaq`, `DESNALK0pF001gmt`, `DESNALK0pF001hmm`), siehe `doc/DevelopmentLog.md`.
+5. **Keine räumliche Überlappung zwischen Solid-Komponenten:** Zerfällt ein eingelesenes BuildingPart in mehrere getrennte Solid-Komponenten, **dürfen sich diese räumlich nicht überlappen**. Zwei Solids dürfen sich Randflächen (gemeinsame Grenzflächen) teilen, aber kein Volumen des einen darf im Inneren des anderen liegen. Testpunkte je Solid (Flächenschwerpunkte; Polygon-Außenringe per Ohrabschneiden trianguliert, Löcher ignoriert -- reine Auswahl von Testpunkten, keine Genauigkeitsfrage) werden per Ray-Casting-Parität gegen alle Dreiecke des jeweils anderen Solids geprüft. Da alle Koordinaten nach `CoordinateRepair` exakt auf dem `Precision.Decimals`-Raster liegen, läuft der Containment-Test vollständig in exakter `Int128`-Ganzzahlarithmetik: jede Orientierungs-Determinante ist entweder exakt 0 (echte Entartung -- Strahl trifft Kante/Ecke exakt) oder eindeutig positiv/negativ, kein "nahe Null"-Rauschen. Entartungen werden eindeutig erkannt statt erraten: die erste von acht fest verdrahteten Kandidatenrichtungen, die für KEIN Dreieck exakt entartet, liefert das Ergebnis (Fallback-Kette, kein Mehrheitsvotum). Ein erkannter Overlap wird zusätzlich automatisch klassifiziert (siehe „Fehler- und Qualitätsmodell"). Herleitung und Historie (frühere `double`-Konsens-Heuristik, Y-Flip-Bugfund im Ohrabschneiden) in `doc/DevelopmentLog.md`.
 
 ## Verbindliche Pipeline (`Healer.Heal`)
 
@@ -171,9 +167,9 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 
 - Fehlerpfade verwenden `Try...(..., out ...)` und strukturierte Gründe statt Exceptions als regulären Kontrollfluss.
 - Healing-Ergebnisse enthalten Phase, Grund, Geometrieziel und Parameter. Stitching, Boundary-Alignment und SurfaceExport geben bereits granulare interne Fehlerursachen aus.
-- **Standardisierte Quality ADE-/val3dity-Fehlercodes (Stufe A, 17. Juli 2026):** Bei Healing-Fehlschlägen mit standardisierter Entsprechung emittiert die Pipeline ZUSÄTZLICH zum generischen `GE_BP_HEALING_FAILED`-Wrapper (dessen `reason`-Parameter für Konsole/Metrics maßgeblich bleibt) ein zweites, maschinell klassifizierbares Issue mit ADE-Code und fallspezifischen Parametern: `GE_S_NOT_CLOSED` (302, mit Kantenkoordinaten), `GE_S_NON_MANIFOLD_EDGE` (303, Kante mit >2 Flächen -- wird von der Watertight-Prüfung automatisch von einer echten offenen Kante unterschieden), `GE_S_POLYGON_WRONG_ORIENTATION` (307, mit den `GmlId`s der widersprüchlichen Flächenpaare), `GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE` (203, mit `distance`/`maxDistance`) und `GE_SO_BUILDINGPARTS_OVERLAP` (601). Overlap-Issues tragen eine **automatische Musterklassifikation** (`pattern`-Parameter): `embedded-appendage` (Grundriss vollständig im anderen Teil UND gleiche Sockelhöhe -- das Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar), `contained-overlap` (Grundriss enthalten, Sockel abweichend) oder `partial-overlap`; dazu `containedPart`/`otherPart`/`baseHeightDelta`. Grundriss-Containment wird bewusst BEIDSEITIG geprüft, da beim Schornstein-Muster typischerweise ein Dach-Schwerpunkt des TRÄGERS im Schornstein-Volumen liegt, nicht umgekehrt. Die Ring-Import-Codes wurden auf die ADE-Namen umgestellt (`GE_R_TOO_FEW_POINTS`, `GE_R_NOT_CLOSED`, vorher `GE_PL_*`).
-- **Lauf-Metadaten (Stufe C, 17. Juli 2026):** Jede Datenbank trägt genau EINE `Validations`-Zeile (das ADE-„Validation"-Objekt): Tool, Version, Build-Konfiguration, ISO-8601-Zeitstempel, `Decimals`/`PointThreshold`/`PlaneThreshold`, Funktionsfilter (`NULL` = alle Gebäude) und Eingabeordner. Geschrieben von `WriteSqlite.WriteValidationMetadata` direkt nach der DB-Erzeugung; `ValidateSqlite` (`--verify`) erzwingt ihre Existenz als eigene Invariante (`MissingValidationMetadata`) -- ohne die Toleranzen des Laufs sind archivierte Quality-Ergebnisse nicht interpretierbar.
-- **Heilungsdokumentation auf dem Erfolgspfad (Stufe B, 17. Juli 2026):** Ein `HealingLog` je `Healer.Heal`-Aufruf sammelt die tatsächlich ausgeführten Reparaturen (läuft in jeder Konfiguration; die DEBUG-only `HealerDiagnostics`-Batchzähler bleiben daneben bestehen). Granularitätsregel: **surface-identitätsrelevante Ereignisse** als einzelne `RepairAction`s direkt an der betroffenen Ausgabe-Surface (`RE_S_MERGED` mit den aufgegangenen Flächen -- transitiv über Kettenmerges aufgelöst, `RE_S_PLANE_RELAXED` mit `exportedAsTriangles` -- fachlich wichtig, die Fläche ist danach nicht mehr als planar garantiert, `RE_S_SPLIT_COMPONENT`, `RE_S_HOLE_FILLED` mit `method=plane|ear-clip`); **Massenoperationen** nur Building-weit aggregiert in `HealingResult.BuildingRepairs` (`RE_B_POINTS_DEDUPLICATED` -- zählt NUR Vertices, deren Mitgliedspunkte echten Abstand > 0 hatten, also geschlossene Lücken, keine bitidentischen Ring-Eckduplikate; `RE_B_BOUNDARY_ALIGNED`, `RE_B_HOLES_FILLED`, `RE_B_EDGES_SIMPLIFIED`, `RE_B_COORDINATES_SNAPPED` mit `maxShift`), von `Program.cs` vor dem Schreiben an die Building-Quality gehängt. Eine bereits saubere Eingabe erzeugt KEINE Reparaturen (kein Grundrauschen, per Test abgesichert). Der generische `RE_BP_SURFACES_CHANGED`-Marker je Ausgabe-Teil bleibt aus Kompatibilität bestehen. DDn-Kosten: +2,0 % Laufzeit, +5,4 % Datenbankgröße für ~175k dokumentierende Zusatzzeilen, Heilungsergebnis exakt unverändert.
+- **Standardisierte Quality ADE-/val3dity-Fehlercodes:** Bei Healing-Fehlschlägen mit standardisierter Entsprechung emittiert die Pipeline ZUSÄTZLICH zum generischen `GE_BP_HEALING_FAILED`-Wrapper (dessen `reason`-Parameter für Konsole/Metrics maßgeblich bleibt) ein zweites, maschinell klassifizierbares Issue mit ADE-Code und fallspezifischen Parametern: `GE_S_NOT_CLOSED` (302, mit Kantenkoordinaten), `GE_S_NON_MANIFOLD_EDGE` (303, Kante mit >2 Flächen -- wird von der Watertight-Prüfung automatisch von einer echten offenen Kante unterschieden), `GE_S_POLYGON_WRONG_ORIENTATION` (307, mit den `GmlId`s der widersprüchlichen Flächenpaare), `GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE` (203, mit `distance`/`maxDistance`) und `GE_SO_BUILDINGPARTS_OVERLAP` (601). Overlap-Issues tragen eine **automatische Musterklassifikation** (`pattern`-Parameter): `embedded-appendage` (Grundriss vollständig im anderen Teil UND gleiche Sockelhöhe -- das Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar), `contained-overlap` (Grundriss enthalten, Sockel abweichend) oder `partial-overlap`; dazu `containedPart`/`otherPart`/`baseHeightDelta`. Grundriss-Containment wird bewusst BEIDSEITIG geprüft, da beim Schornstein-Muster typischerweise ein Dach-Schwerpunkt des TRÄGERS im Schornstein-Volumen liegt, nicht umgekehrt. Auch die Ring-Import-Codes folgen den ADE-Namen (`GE_R_TOO_FEW_POINTS`, `GE_R_NOT_CLOSED`).
+- **Lauf-Metadaten:** Jede Datenbank trägt genau EINE `Validations`-Zeile (das ADE-„Validation"-Objekt): Tool, Version, Build-Konfiguration, ISO-8601-Zeitstempel, `Decimals`/`PointThreshold`/`PlaneThreshold`, Funktionsfilter (`NULL` = alle Gebäude) und Eingabeordner. Geschrieben von `WriteSqlite.WriteValidationMetadata` direkt nach der DB-Erzeugung; `ValidateSqlite` (`--verify`) erzwingt ihre Existenz als eigene Invariante (`MissingValidationMetadata`) -- ohne die Toleranzen des Laufs sind archivierte Quality-Ergebnisse nicht interpretierbar.
+- **Heilungsdokumentation auf dem Erfolgspfad:** Ein `HealingLog` je `Healer.Heal`-Aufruf sammelt die tatsächlich ausgeführten Reparaturen (läuft in jeder Konfiguration; die DEBUG-only `HealerDiagnostics`-Batchzähler bleiben daneben bestehen). Granularitätsregel: **surface-identitätsrelevante Ereignisse** als einzelne `RepairAction`s direkt an der betroffenen Ausgabe-Surface (`RE_S_MERGED` mit den aufgegangenen Flächen -- transitiv über Kettenmerges aufgelöst, `RE_S_PLANE_RELAXED` mit `exportedAsTriangles` -- fachlich wichtig, die Fläche ist danach nicht mehr als planar garantiert, `RE_S_SPLIT_COMPONENT`, `RE_S_HOLE_FILLED` mit `method=plane|ear-clip`); **Massenoperationen** nur Building-weit aggregiert in `HealingResult.BuildingRepairs` (`RE_B_POINTS_DEDUPLICATED` -- zählt NUR Vertices, deren Mitgliedspunkte echten Abstand > 0 hatten, also geschlossene Lücken, keine bitidentischen Ring-Eckduplikate; `RE_B_BOUNDARY_ALIGNED`, `RE_B_HOLES_FILLED`, `RE_B_EDGES_SIMPLIFIED`, `RE_B_COORDINATES_SNAPPED` mit `maxShift`), von `Program.cs` vor dem Schreiben an die Building-Quality gehängt. Eine bereits saubere Eingabe erzeugt KEINE Reparaturen (kein Grundrauschen, per Test abgesichert). Der generische `RE_BP_SURFACES_CHANGED`-Marker je Ausgabe-Teil bleibt aus Kompatibilität bestehen (Kosten auf `DDn`: +2,0 % Laufzeit, +5,4 % Datenbankgröße, siehe `doc/DevelopmentLog.md`).
 
 ## TestFehler — kuratierter Analyse-Datensatz für offene Fehlerursachen
 
@@ -216,30 +212,21 @@ git diff --check
 ## Aktueller Stand & offene Punkte
 
 **TestKlein (Korrektheitsbenchmark), letzter bekannter Stand:** 9/14 Buildings, 9/19 BuildingParts,
-9 Ausgabe-Solids geheilt; 5 verbleibende Fehler sind allesamt verifizierte echte Datenfehler (1x
-`orientation-conflict`, 4x `solid-components-overlap` seit der Umstellung von Invariante 5 auf exakte
-Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 35/35 MSTest-Regressionsprüfungen
-erfolgreich (Debug und Release, x64) -- `SolidValidation` läuft seit demselben Tag in beiden
-Konfigurationen (siehe Abschnitt „Solid-Validierungs-Invarianten"), daher keine Konfigurationsdifferenz
-mehr bei der Testanzahl.
+9 Ausgabe-Solids geheilt; die 5 verbleibenden Fehler sind allesamt verifizierte echte Datenfehler (1x
+`orientation-conflict`, 4x `solid-components-overlap`, siehe `doc/DevelopmentLog.md`). 35/35
+MSTest-Regressionsprüfungen erfolgreich (Debug und Release, x64).
 
-**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand:** 5.065 von 82.937 Buildings
-fehlgeschlagen (6,11 %) im jetzt maßgeblichen Release-Build (vorher unbemerkt, da `SolidValidation` dort
-nicht lief -- der reine Pipeline-Fehleranteil ohne diese Invarianten liegt bei 526/82.937, 0,63 %,
-identisch zum alten `DEBUG`-Build-Wert vor Punkt 26 in `doc/DevelopmentLog.md`). Der Anstieg gegenüber
-0,63 % deckt echte, vorher unentdeckte Geometriedefekte in den Rohdaten auf und ist kein Pipeline-Bug.
-Größte Fehlerkategorie: `solid-components-overlap` (4.483 Buildings; ein zwischenzeitlich gemessener
-Wert von 6.154 enthielt 1.671 Fehlalarme durch einen invertierten Y-Flip im Ohrabschneiden der
-Overlap-Prüfung, siehe `doc/DevelopmentLog.md` Punkt 30), danach `orientation-conflict` (217, nur
-Diagnose verbessert, siehe unten). Die automatische Overlap-Musterklassifikation (siehe „Fehler- und
-Qualitätsmodell") verteilt die 4.483 Fälle auf 3.493× `partial-overlap`, **978× `embedded-appendage`**
-(Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle
-56 `solid-not-watertight`-Fälle klassifizieren sich als `GE_S_NON_MANIFOLD_EDGE` (Kante mit >2
-Flächen), kein einziger als echte offene Kante -- bestätigt die frühere manuelle Stichprobe.
-Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde seit der
-Building-weiten Heilung noch nicht formell neu gemessen; der isolierte Zusatzkosten von
-`SolidValidation` im Release-Build wurde separat gemessen (+4,7 % Laufzeit, +2,2 % Allokationen auf dem
-vollen `DDn`-Datensatz, siehe `doc/DevelopmentLog.md`).
+**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand (Release-Build):** 5.065 von
+82.937 Buildings fehlgeschlagen (6,11 %); davon entfallen nur 526 (0,63 %) auf Pipeline-Phasen VOR den
+Solid-Validierungs-Invarianten -- der Rest sind von `SolidValidation` korrekt zurückgewiesene, echte
+Geometriedefekte in den Rohdaten, kein Pipeline-Bug (per Stichproben verifiziert, siehe
+`doc/DevelopmentLog.md`). Größte Fehlerkategorie: `solid-components-overlap` (4.483 Buildings), danach
+`orientation-conflict` (217). Die automatische Overlap-Musterklassifikation verteilt die 4.483 Fälle
+auf 3.493× `partial-overlap`, **978× `embedded-appendage`** (Schornstein-Muster, perspektivisch per
+Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle 56 `solid-not-watertight`-Fälle
+klassifizieren sich als `GE_S_NON_MANIFOLD_EDGE` (Kante mit >2 Flächen), kein einziger als echte
+offene Kante. Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde
+seit der Building-weiten Heilung noch nicht formell neu gemessen.
 
 **Wichtigster offener Punkt (Algorithmus-Lücke, keine Datenqualität):** Zwei BuildingParts desselben
 Buildings sollen nur dann vom Stitching zu einem gemeinsamen Solid zusammengefasst werden, wenn dies
@@ -256,9 +243,6 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   Paritäts-Constraint-Graphen), mathematisch nicht ohne Raten automatisch auflösbar. Diagnose wurde
   verbessert (betroffene `GmlId`s werden gemeldet), eine automatische Auflösung ist bewusst nicht
   vorgesehen.
-- `ambiguous-edge-owners` / `solid-not-watertight` / `solid-components-overlap`: bislang nur an
-  wenigen Stichproben untersucht, vermutlich überwiegend echte Datenqualität (überlappende/duplizierte
-  Wandflächen in den Rohdaten), aber nicht abschließend bewertet.
 - `rounded-triangle-collapsed`: ein Fixversuch wurde verworfen, da er 5 vorher valide Gebäude neu zum
   Scheitern brachte (falscher Prüfungsort). Bleibt ein offener, bislang nicht durch Ebenenlockerung
   behebbarer Grenzfall.
@@ -277,8 +261,7 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
 - `solid-components-overlap` ist mit 4.483 von 5.065 DDn-Fehlern (88 %) die mit Abstand größte
   Einzelursache. Root-Cause-Fixes dafür (echte Datenfehler in den Rohdaten, siehe
   `doc/DevelopmentLog.md`) sind bewusst noch nicht angegangen. Die früher manuell identifizierten
-  Muster werden seit Stufe A der Quality ADE-Integration (17. Juli 2026) **standardmäßig automatisch
-  klassifiziert** (`pattern`-Parameter am `GE_SO_BUILDINGPARTS_OVERLAP`-Issue, siehe „Fehler- und
+  Muster werden **standardmäßig automatisch klassifiziert** (`pattern`-Parameter am `GE_SO_BUILDINGPARTS_OVERLAP`-Issue, siehe „Fehler- und
   Qualitätsmodell"): `embedded-appendage` = Schornstein-/Turmaufsatz fälschlich vom Erdgeschoss statt
   ab Dachhöhe modelliert (TestKlein: `DESNALK0pF001gmt`; DDn: 978 Buildings), `contained-overlap` =
   Grundriss enthalten bei abweichender Sockelhöhe (`DESNALK0pF001iaq`), `partial-overlap` =
@@ -306,6 +289,7 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
 - Solidweite Vereinfachung: `CityGmlHealer/Healing/CollinearCleanup.cs`
 - Endkoordinaten: `CityGmlHealer/Healing/CoordinateRepair.cs`
 - DTO-Export: `CityGmlHealer/Export/SurfaceExport.cs`
+- Solid-Validierung (Invarianten 1/2/3/5): `CityGmlHealer/Export/SolidValidation.cs`
 - Gemeinsames Netz: `CityGmlHealer/Mesh/SolidMesh*.cs`
 - Benchmark: `tools/Test-CityGmlHealer.ps1`
 - Messhistorie (Performance): `doc/PerformanceBaseline.md`
