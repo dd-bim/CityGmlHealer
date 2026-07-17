@@ -22,7 +22,7 @@ dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-thresh
 
 - Argumente: Ordner mit `*.gml`-Dateien (Pflicht), `--decimals`, `--point-threshold`, `--plane-threshold`, `--functions` (optional; kommagetrennte CityGML-Gebäudefunktions-Codes, z. B. `1000,1100`; wird `--functions` weggelassen, werden alle enthaltenen Gebäude eingelesen und repariert), `--verify` (SQLite-Integrität nach dem Lauf prüfen), `--metrics[=<pfad>]` (Timing-/Allokations-/Workload-Metriken schreiben).
 - `--obj` (Default **aus**): schreibt Source-/Healed-Wavefront-OBJ-Analysedateien neben die GML-Eingabe. Ohne dieses Flag entfällt diese Ausgabe auch im Release-Batch (`DDn`) komplett — spürbar schneller bei großen Läufen. `tools/Test-CityGmlHealer.ps1` setzt `--obj` immer, weil es die OBJ-Anzahl gegen die BuildingPart-Anzahl prüft.
-- Das Testprojekt `CityGmlHealer.Tests` enthält 31 MSTest-Regressionsprüfungen (Debug und Release, x64).
+- Das Testprojekt `CityGmlHealer.Tests` enthält 35 MSTest-Regressionsprüfungen (Debug und Release, x64).
 - Zielframework ist **net10.0** (CityGmlGeometry) bzw. **net10.0-windows** (übrige Projekte, wegen `SQLitePCLRaw.bundle_winsqlite3`). Nur x64.
 - Reale Startargumente für das Debugging stehen in `citygml2sqlite/Properties/launchSettings.json` (verweist auf lokale Testdaten unter `E:\Arbeit\...`).
 
@@ -173,7 +173,7 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 - Healing-Ergebnisse enthalten Phase, Grund, Geometrieziel und Parameter. Stitching, Boundary-Alignment und SurfaceExport geben bereits granulare interne Fehlerursachen aus.
 - **Standardisierte Quality ADE-/val3dity-Fehlercodes (Stufe A, 17. Juli 2026):** Bei Healing-Fehlschlägen mit standardisierter Entsprechung emittiert die Pipeline ZUSÄTZLICH zum generischen `GE_BP_HEALING_FAILED`-Wrapper (dessen `reason`-Parameter für Konsole/Metrics maßgeblich bleibt) ein zweites, maschinell klassifizierbares Issue mit ADE-Code und fallspezifischen Parametern: `GE_S_NOT_CLOSED` (302, mit Kantenkoordinaten), `GE_S_NON_MANIFOLD_EDGE` (303, Kante mit >2 Flächen -- wird von der Watertight-Prüfung automatisch von einer echten offenen Kante unterschieden), `GE_S_POLYGON_WRONG_ORIENTATION` (307, mit den `GmlId`s der widersprüchlichen Flächenpaare), `GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE` (203, mit `distance`/`maxDistance`) und `GE_SO_BUILDINGPARTS_OVERLAP` (601). Overlap-Issues tragen eine **automatische Musterklassifikation** (`pattern`-Parameter): `embedded-appendage` (Grundriss vollständig im anderen Teil UND gleiche Sockelhöhe -- das Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar), `contained-overlap` (Grundriss enthalten, Sockel abweichend) oder `partial-overlap`; dazu `containedPart`/`otherPart`/`baseHeightDelta`. Grundriss-Containment wird bewusst BEIDSEITIG geprüft, da beim Schornstein-Muster typischerweise ein Dach-Schwerpunkt des TRÄGERS im Schornstein-Volumen liegt, nicht umgekehrt. Die Ring-Import-Codes wurden auf die ADE-Namen umgestellt (`GE_R_TOO_FEW_POINTS`, `GE_R_NOT_CLOSED`, vorher `GE_PL_*`).
 - **Lauf-Metadaten (Stufe C, 17. Juli 2026):** Jede Datenbank trägt genau EINE `Validations`-Zeile (das ADE-„Validation"-Objekt): Tool, Version, Build-Konfiguration, ISO-8601-Zeitstempel, `Decimals`/`PointThreshold`/`PlaneThreshold`, Funktionsfilter (`NULL` = alle Gebäude) und Eingabeordner. Geschrieben von `WriteSqlite.WriteValidationMetadata` direkt nach der DB-Erzeugung; `ValidateSqlite` (`--verify`) erzwingt ihre Existenz als eigene Invariante (`MissingValidationMetadata`) -- ohne die Toleranzen des Laufs sind archivierte Quality-Ergebnisse nicht interpretierbar.
-- Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler samt ADE-Codes und Lauf-Metadaten; die Dokumentation der auf dem ERFOLGSPFAD tatsächlich ausgeführten Reparaturen (`RepairAction`s je Operation statt des einen pauschalen `RE_BP_SURFACES_CHANGED`) ist die noch offene Stufe B.
+- **Heilungsdokumentation auf dem Erfolgspfad (Stufe B, 17. Juli 2026):** Ein `HealingLog` je `Healer.Heal`-Aufruf sammelt die tatsächlich ausgeführten Reparaturen (läuft in jeder Konfiguration; die DEBUG-only `HealerDiagnostics`-Batchzähler bleiben daneben bestehen). Granularitätsregel: **surface-identitätsrelevante Ereignisse** als einzelne `RepairAction`s direkt an der betroffenen Ausgabe-Surface (`RE_S_MERGED` mit den aufgegangenen Flächen -- transitiv über Kettenmerges aufgelöst, `RE_S_PLANE_RELAXED` mit `exportedAsTriangles` -- fachlich wichtig, die Fläche ist danach nicht mehr als planar garantiert, `RE_S_SPLIT_COMPONENT`, `RE_S_HOLE_FILLED` mit `method=plane|ear-clip`); **Massenoperationen** nur Building-weit aggregiert in `HealingResult.BuildingRepairs` (`RE_B_POINTS_DEDUPLICATED` -- zählt NUR Vertices, deren Mitgliedspunkte echten Abstand > 0 hatten, also geschlossene Lücken, keine bitidentischen Ring-Eckduplikate; `RE_B_BOUNDARY_ALIGNED`, `RE_B_HOLES_FILLED`, `RE_B_EDGES_SIMPLIFIED`, `RE_B_COORDINATES_SNAPPED` mit `maxShift`), von `Program.cs` vor dem Schreiben an die Building-Quality gehängt. Eine bereits saubere Eingabe erzeugt KEINE Reparaturen (kein Grundrauschen, per Test abgesichert). Der generische `RE_BP_SURFACES_CHANGED`-Marker je Ausgabe-Teil bleibt aus Kompatibilität bestehen. DDn-Kosten: +2,0 % Laufzeit, +5,4 % Datenbankgröße für ~175k dokumentierende Zusatzzeilen, Heilungsergebnis exakt unverändert.
 
 ## TestFehler — kuratierter Analyse-Datensatz für offene Fehlerursachen
 
@@ -218,7 +218,7 @@ git diff --check
 **TestKlein (Korrektheitsbenchmark), letzter bekannter Stand:** 9/14 Buildings, 9/19 BuildingParts,
 9 Ausgabe-Solids geheilt; 5 verbleibende Fehler sind allesamt verifizierte echte Datenfehler (1x
 `orientation-conflict`, 4x `solid-components-overlap` seit der Umstellung von Invariante 5 auf exakte
-Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 31/31 MSTest-Regressionsprüfungen
+Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 35/35 MSTest-Regressionsprüfungen
 erfolgreich (Debug und Release, x64) -- `SolidValidation` läuft seit demselben Tag in beiden
 Konfigurationen (siehe Abschnitt „Solid-Validierungs-Invarianten"), daher keine Konfigurationsdifferenz
 mehr bei der Testanzahl.
@@ -271,8 +271,6 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   fehlen noch (beide Zähler waren in TestKlein bisher immer null).
 - Surface-Attribute bei Merge/Split/Export werden nur über eine deterministische Survivor-Regel
   behandelt, nicht fachlich geometrieabhängig.
-- Quality-Codes, RepairActions und persistierte Diagnosedetails sind noch nicht vollständig an die
-  CityGML Quality ADE angeglichen.
 - `TestFehler/README.md`s Fehlertabelle ist veraltet; ein vollständiger Refresh steht noch aus.
 - Release-Performance-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` seit der
   Building-weiten Heilung steht noch aus.
@@ -290,12 +288,11 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   oben) -- ein Schornstein UND sein Trägergebäude würden dann bewusst zu einem gemeinsamen Solid
   verschmolzen statt als Überlappung abgelehnt; die automatische Klassifikation liefert dafür jetzt
   die Kandidatenliste frei Haus.
-- Quality ADE-Integration, letzte offene Stufe (Stufen A -- Fehlerklassifikation -- und C --
-  Lauf-Metadaten -- sind umgesetzt, siehe „Fehler- und Qualitätsmodell"): **Stufe B** =
-  Heilungsdokumentation auf dem Erfolgspfad (`HealingLog` durch die Pipelinephasen reichen;
-  surface-identitätsrelevante Ereignisse wie Merge/Ebenenlockerung/Dreiecks-Export/Lochschluss als
-  einzelne `RepairAction`s, Massenoperationen wie Dedup/Kollinearbereinigung/Koordinatenkorrektur nur
-  als aggregierte Zähler je Part -- sonst explodiert die DB).
+- Quality ADE-Integration: alle drei geplanten Stufen (A Fehlerklassifikation, B
+  Heilungsdokumentation, C Lauf-Metadaten) sind umgesetzt, siehe „Fehler- und Qualitätsmodell".
+  Restpunkte darüber hinaus: die Fehlercode-Abdeckung umfasst die aktuell tatsächlich erkennbare
+  Teilmenge der ADE-/val3dity-Taxonomie (weitere Codes bei Bedarf), und eine ADE-konforme
+  CityGML-XML-AUSGABE (statt SQLite) ist nicht Teil des Projekts.
 
 ## Relevante Einstiegspunkte
 

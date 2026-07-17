@@ -89,6 +89,14 @@ public sealed class SurfaceBlock
     public bool ExportAsTriangles;
 
     /// <summary>
+    /// Nur für synthetische Lochschluss-Blöcke (<see cref="SourceSurfaceIndex"/> &lt; 0) relevant:
+    /// entstand dieser Block über den Ear-Clipping-Fallback statt über eine gemeinsame Ebene?
+    /// Wird von <c>HoleClosing.TryFillHole</c> gesetzt und beim Export in die
+    /// Heilungsdokumentation (<c>RE_S_HOLE_FILLED</c>, Parameter <c>method</c>) übernommen.
+    /// </summary>
+    public bool HoleFilledViaEarClip;
+
+    /// <summary>
     /// Kompatible Gesamtsicht aller klassifizierten Surface-Ränder: zuerst Exterior-, danach
     /// Interior-Ringe. Jeder Wert adressiert EINE fixierte Halbkante auf der realen Seite der
     /// Real↔Ghost-Grenze (Dreieck*3+gegenüberliegende Ecke). Die semantisch eindeutigen Quellen sind

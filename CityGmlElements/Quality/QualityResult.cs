@@ -130,4 +130,28 @@ public static class QualityCodes
     public const string ShellPolygonWrongOrientation = "GE_S_POLYGON_WRONG_ORIENTATION";
     /// <summary>val3dity 601: zwei BuildingParts/Solid-Komponenten überlappen sich räumlich.</summary>
     public const string BuildingPartsOverlap = "GE_SO_BUILDINGPARTS_OVERLAP";
+
+    // Heilungsdokumentation auf dem Erfolgspfad (Quality ADE-Integration Stufe B). Die ADE selbst
+    // normiert keine Reparatur-Taxonomie -- diese RE_*-Codes sind die projekteigene, ADE-konsistente
+    // Erweiterung. Granularitätsregel (siehe CLAUDE.md): surface-identitätsrelevante Ereignisse als
+    // EINZELNE RepairActions an der betroffenen Surface (durch die Flächenanzahl beschränkt),
+    // Massenoperationen nur als AGGREGIERTE Zähler je Building -- sonst explodiert die Datenbank.
+    /// <summary>Surface entstand durch Verschmelzen koplanarer Nachbarn; Parameter `absorbed` nennt die aufgegangenen Flächen.</summary>
+    public const string SurfaceMergedNeighbors = "RE_S_MERGED";
+    /// <summary>Ebenen-Zwang der Surface wurde in `CoordinateRepair` gelockert -- sie ist NICHT mehr als planar garantiert; Parameter `exportedAsTriangles` sagt, ob sie deshalb als TIN exportiert wurde.</summary>
+    public const string SurfacePlaneRelaxed = "RE_S_PLANE_RELAXED";
+    /// <summary>Neu erzeugte Surface für eine weitere, nicht zusammenhängende Komponente einer Ursprungs-Surface (Invariante 4); Parameter `originalSurface`.</summary>
+    public const string SurfaceSplitComponent = "RE_S_SPLIT_COMPONENT";
+    /// <summary>Synthetische Fläche, die ein echtes Loch im Solid schließt; Parameter `method` = plane|ear-clip.</summary>
+    public const string SurfaceHoleFilled = "RE_S_HOLE_FILLED";
+    /// <summary>Aggregat: Punkte mit echtem Abstand > 0 wurden per PointThreshold zu gemeinsamen Vertices verschmolzen (Lücken geschlossen); Parameter `gapVertices`, `maxDistance`. Bitidentische Duplikate (normale Ring-Eckpunkte) zählen nicht.</summary>
+    public const string BuildingPointsDeduplicated = "RE_B_POINTS_DEDUPLICATED";
+    /// <summary>Aggregat: kollineare Randvertices beim Boundary-Alignment eingefügt; Parameter `vertices`.</summary>
+    public const string BuildingBoundaryAligned = "RE_B_BOUNDARY_ALIGNED";
+    /// <summary>Aggregat: echte Löcher geschlossen; Parameter `viaPlane`, `viaEarClip` (zählt auch später wieder wegverschmolzene Lochflächen).</summary>
+    public const string BuildingHolesFilled = "RE_B_HOLES_FILLED";
+    /// <summary>Aggregat: entbehrliche kollineare Solidkanten-Vertices entfernt; Parameter `vertices`.</summary>
+    public const string BuildingEdgesSimplified = "RE_B_EDGES_SIMPLIFIED";
+    /// <summary>Aggregat: Endkoordinaten wurden über die reine Rasterrundung hinaus verschoben (Mehrebenen-Zwang); Parameter `vertices`, `maxShift`.</summary>
+    public const string BuildingCoordinatesSnapped = "RE_B_COORDINATES_SNAPPED";
 }

@@ -82,7 +82,7 @@ public static class CollinearCleanup
     /// wird der solid-weite Kantenindex neu aufgebaut, weil dadurch unmittelbar weitere Vertices
     /// entfernbar werden koennen.
     /// </summary>
-    public static bool TrySimplifySolidEdges(in Precision precision, SolidMesh mesh)
+    public static bool TrySimplifySolidEdges(in Precision precision, SolidMesh mesh, HealingLog? log = null)
     {
         var workspace = new Workspace(mesh.VertexCount);
         while (true)
@@ -98,6 +98,7 @@ public static class CollinearCleanup
             var batch = SelectIndependentBatch(candidates, workspace);
             if (TryRemoveBatch(in precision, mesh, batch, workspace))
             {
+                if (log is not null) log.CollinearVerticesRemoved += batch.Count;
 #if DEBUG
                 HealerDiagnostics.CollinearVerticesRemoved += batch.Count;
 #endif
@@ -118,6 +119,7 @@ public static class CollinearCleanup
 #endif
                     continue;
                 }
+                if (log is not null) log.CollinearVerticesRemoved++;
 #if DEBUG
                 HealerDiagnostics.CollinearVerticesRemoved++;
 #endif

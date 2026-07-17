@@ -440,11 +440,22 @@ internal class Program
         }
 #endif
 
+        // Building-weit aggregierte Heilungsdokumentation (Quality ADE Stufe B) an die Building-
+        // Quality haengen, bevor der Datensatz geschrieben wird (Dedup-Luecken, Boundary-Alignment,
+        // Lochschluss, Kantenvereinfachung, Koordinatenkorrektur -- je als EINE RepairAction).
+        var buildingToWrite = healingResult.BuildingRepairs.Length == 0
+            ? building
+            : building with
+            {
+                Quality = new QualityResult(building.Quality.Status, building.Quality.Issues,
+                    [.. building.Quality.Repairs, .. healingResult.BuildingRepairs]),
+            };
+
         bool buildingWritten;
         int buildingSqlId;
         using (metrics?.Measure(BatchPhase.SqliteWrite) ?? default)
             buildingWritten = WriteSqlite.WriteToSqlite(
-                writeContext, fileSqlId, building, out buildingSqlId);
+                writeContext, fileSqlId, buildingToWrite, out buildingSqlId);
         if (!buildingWritten)
             throw new InvalidOperationException($"Failed to write Building {building.GmlId}.");
 

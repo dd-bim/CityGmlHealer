@@ -32,14 +32,14 @@ public static class SurfaceMerge
 {
     private readonly record struct CandidatePair(int First, int Second);
 
-    public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh)
+    public static void MergeCoplanarNeighbors(in Precision precision, SolidMesh mesh, HealingLog? log = null)
     {
         while (true)
         {
             bool mergedAny = false;
             foreach (var candidate in CollectCandidatePairs(mesh))
             {
-                if (!TryMergePair(in precision, mesh, candidate))
+                if (!TryMergePair(in precision, mesh, candidate, log))
                     continue;
                 mergedAny = true;
 #if DEBUG
@@ -94,7 +94,7 @@ public static class SurfaceMerge
     }
 
     private static bool TryMergePair(
-        in Precision precision, SolidMesh mesh, CandidatePair candidate)
+        in Precision precision, SolidMesh mesh, CandidatePair candidate, HealingLog? log)
     {
         var first = mesh.Blocks[candidate.First];
         var second = mesh.Blocks[candidate.Second];
@@ -159,6 +159,9 @@ public static class SurfaceMerge
         }
 
         CommitTemporary(mesh, primary, secondary, temporary, mergedType, refitted, groups);
+        // Heilungsdokumentation: der Export uebersetzt das in RE_S_MERGED an der ueberlebenden
+        // Surface (Quellindizes sind stabil, anders als Blockindizes; -1 = synthetisches Loch).
+        log?.SurfaceMerges.Add((primary.SourceSurfaceIndex, secondary.SourceSurfaceIndex));
         return true;
     }
 

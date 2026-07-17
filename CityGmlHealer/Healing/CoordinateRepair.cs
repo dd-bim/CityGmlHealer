@@ -34,7 +34,8 @@ public static class CoordinateRepair
             => BlockIndices.AsSpan(Offsets[vertex], Offsets[vertex + 1] - Offsets[vertex]);
     }
 
-    public static bool TryRecalculateMultiPlanePoints(in Precision precision, SolidMesh mesh)
+    public static bool TryRecalculateMultiPlanePoints(
+        in Precision precision, SolidMesh mesh, HealingLog? log = null)
     {
         var incidentBlocks = CollectIncidentBlocks(mesh);
         var areaCache = new double[mesh.Blocks.Count];
@@ -98,7 +99,7 @@ public static class CoordinateRepair
             {
                 if (!ValidateAll(in precision, mesh, incidentBlocks))
                     return false;
-#if DEBUG
+                double maxShiftSquared = 0;
                 for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
                 {
                     var blocks = incidentBlocks.GetBlocks(vertex);
@@ -106,10 +107,17 @@ public static class CoordinateRepair
                         continue;
                     var delta = mesh.GetFinalPoint(mesh.Blocks[blocks[0]], vertex)
                         - mesh.GetInitialSearchPoint(vertex);
-                    if (Vector256.Dot(delta, delta) > precision.DecimalsThresholdSquared)
-                        HealerDiagnostics.CoordinateRepairApplied++;
-                }
+                    double deltaSquared = Vector256.Dot(delta, delta);
+                    if (deltaSquared <= precision.DecimalsThresholdSquared)
+                        continue;
+                    if (log is not null) log.CoordinatesMoved++;
+                    if (deltaSquared > maxShiftSquared) maxShiftSquared = deltaSquared;
+#if DEBUG
+                    HealerDiagnostics.CoordinateRepairApplied++;
 #endif
+                }
+                if (log is not null && maxShiftSquared > 0)
+                    log.MaxCoordinateShift = Math.Sqrt(maxShiftSquared);
                 return true;
             }
 

@@ -52,12 +52,13 @@ public static class HoleClosing
     public static bool TryAlignOpenBoundaries(
         in Precision precision, SolidMesh mesh, List<int> openHalfEdges, out bool changed)
         => TryAlignOpenBoundaries(
-            in precision, mesh, openHalfEdges, out changed, out _);
+            in precision, mesh, openHalfEdges, log: null, out changed, out _);
 
     internal static bool TryAlignOpenBoundaries(
         in Precision precision,
         SolidMesh mesh,
         List<int> openHalfEdges,
+        HealingLog? log,
         out bool changed,
         out BoundaryAlignmentFailure failure)
     {
@@ -228,10 +229,13 @@ public static class HoleClosing
         for (int index = replacements.Count - 1; index >= 0; index--)
             mesh.Blocks.RemoveAt(replacements[index].Temporary.Index);
 
-#if DEBUG
         foreach (var plan in plans)
+        {
+            if (log is not null) log.BoundaryVerticesInserted += plan.Vertices.Count;
+#if DEBUG
             HealerDiagnostics.BoundaryVerticesInserted += plan.Vertices.Count;
 #endif
+        }
         changed = true;
         return true;
 
@@ -637,7 +641,8 @@ public static class HoleClosing
         return Vector256.Dot(difference, difference) <= precision.PointThresholdSquared;
     }
 
-    public static bool TryCloseRemainingHoles(in Precision precision, SolidMesh mesh, List<int> openHalfEdges)
+    public static bool TryCloseRemainingHoles(
+        in Precision precision, SolidMesh mesh, List<int> openHalfEdges, HealingLog? log = null)
     {
         if (openHalfEdges.Count == 0)
             return true;
@@ -666,7 +671,7 @@ public static class HoleClosing
                 return false;
             }
             foreach (var cycle in cycles)
-                if (!TryFillHole(in precision, mesh, cycle, component))
+                if (!TryFillHole(in precision, mesh, cycle, component, log))
                 {
                     RollbackNewBlocks(mesh, initialBlockCount);
                     return false;
@@ -761,7 +766,8 @@ public static class HoleClosing
     /// Versucht zuerst EINE gemeinsame Ebene für die ganze Randschleife (Normalfall). Gelingt das
     /// nicht, greift <see cref="TryEarClip"/> (siehe Typ-Doku).
     /// </summary>
-    private static bool TryFillHole(in Precision precision, SolidMesh mesh, List<int> cycle, int componentId)
+    private static bool TryFillHole(
+        in Precision precision, SolidMesh mesh, List<int> cycle, int componentId, HealingLog? log)
     {
         if (cycle.Count < 3)
             return false;
@@ -780,6 +786,7 @@ public static class HoleClosing
         if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
         {
             bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, plane, componentId);
+            if (built && log is not null) log.HolesFilledViaPlane++;
 #if DEBUG
             if (built) HealerDiagnostics.HolesFilledViaPlane++;
             else HealerDiagnostics.HoleFillFailed++;
@@ -787,7 +794,17 @@ public static class HoleClosing
             return built;
         }
 
+        int blocksBeforeEarClip = mesh.Blocks.Count;
         bool earClipped = TryEarClip(in precision, mesh, cycle, componentId);
+        if (earClipped)
+        {
+            // Fuer die Heilungsdokumentation die neu entstandenen Ohr-Bloecke markieren (der Export
+            // uebersetzt das in RE_S_HOLE_FILLED mit method=ear-clip; per-Ebene-Bloecke behalten den
+            // Default false = method=plane).
+            for (int blockIndex = blocksBeforeEarClip; blockIndex < mesh.Blocks.Count; blockIndex++)
+                mesh.Blocks[blockIndex].HoleFilledViaEarClip = true;
+            if (log is not null) log.HolesFilledViaEarClip++;
+        }
 #if DEBUG
         if (earClipped) HealerDiagnostics.HolesFilledViaEarClip++;
         else HealerDiagnostics.HoleFillFailed++;

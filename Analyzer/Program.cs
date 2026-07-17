@@ -336,7 +336,7 @@ internal class Program
             Console.WriteLine($"  [guard={guard}] pre-align openHalfEdges={openHalfEdges.Count} blocks={mesh.Blocks.Count}");
             foreach (int e in openHalfEdges)
                 Console.WriteLine($"    pre-align edge={e} IsFixed={mesh.IsFixed(e)} tri={SolidMesh.TriangleOf(e)} block={mesh.TriSurface[SolidMesh.TriangleOf(e)]} a={mesh.OriginVertex(e)} b={mesh.DestVertex(e)}");
-            if (!HoleClosing.TryAlignOpenBoundaries(in precision, mesh, openHalfEdges, out bool changed, out var alignFailure))
+            if (!HoleClosing.TryAlignOpenBoundaries(in precision, mesh, openHalfEdges, log: null, out bool changed, out var alignFailure))
             {
                 Console.WriteLine($"  BoundaryAlignment failed: reason={alignFailure.Reason} block={alignFailure.Block} edge={alignFailure.Edge} vertex={alignFailure.Vertex}");
                 return;

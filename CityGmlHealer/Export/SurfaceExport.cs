@@ -6,6 +6,8 @@ using CityGmlGeometry;
 using CityGmlHealer.Healing;
 using CityGmlHealer.Mesh;
 
+using System.Globalization;
+
 using System.Runtime.Intrinsics;
 
 namespace CityGmlHealer.Export;
@@ -63,11 +65,13 @@ public static class SurfaceExport
         Building building,
         SolidMesh mesh,
         out BuildingPart[] healedBuildingParts,
-        out SurfaceExportFailure failure)
+        out SurfaceExportFailure failure,
+        HealingLog? log = null)
     {
         healedBuildingParts = building.BuildingParts;
         failure = default;
         var surfaceOffsets = building.BuildingPartSurfaceOffsets();
+        var mergedAbsorbed = ResolveMergedAbsorbed(building, surfaceOffsets, log);
 
         var byComponent = new SortedDictionary<int, List<SurfaceBlock>>();
         foreach (var block in mesh.Blocks)
@@ -121,7 +125,7 @@ public static class SurfaceExport
 
             if (!TryBuildOnePart(
                 in precision, mesh, building, surfaceOffsets, primaryPart, blocks, partGmlId, i,
-                out var part, out failure))
+                mergedAbsorbed, out var part, out failure))
                 return false;
             results.Add(part);
         }
@@ -168,6 +172,44 @@ public static class SurfaceExport
         return (uint)localIndex < (uint)surfaces.Length ? surfaces[localIndex] : null;
     }
 
+    /// <summary>
+    /// Löst die Merge-Ereignisse des <see cref="HealingLog"/>s in eine Abbildung
+    /// "überlebender Quellflächen-Index → kommagetrennte GmlIds der aufgegangenen Flächen" auf --
+    /// TRANSITIV über Kettenmerges (ging A in B auf und B danach in C, werden A und B beide C
+    /// zugeschrieben, da nur C den Export erreicht). Synthetische Lochflächen erscheinen als
+    /// "synthetic-hole".
+    /// </summary>
+    private static Dictionary<int, string>? ResolveMergedAbsorbed(
+        Building building, int[] surfaceOffsets, HealingLog? log)
+    {
+        if (log is not { SurfaceMerges.Count: > 0 })
+            return null;
+
+        var absorbedInto = new Dictionary<int, int>();
+        foreach (var (survivor, absorbed) in log.SurfaceMerges)
+            if (absorbed >= 0)
+                absorbedInto[absorbed] = survivor;
+
+        var namesBySurvivor = new Dictionary<int, List<string>>();
+        foreach (var (survivor, absorbed) in log.SurfaceMerges)
+        {
+            int finalSurvivor = survivor;
+            while (absorbedInto.TryGetValue(finalSurvivor, out int next))
+                finalSurvivor = next;
+            string name = absorbed < 0
+                ? "synthetic-hole"
+                : ResolveSourceSurface(building, surfaceOffsets, absorbed)?.GmlId
+                    ?? $"surface#{absorbed.ToString(CultureInfo.InvariantCulture)}";
+            if (!namesBySurvivor.TryGetValue(finalSurvivor, out var names))
+                namesBySurvivor[finalSurvivor] = names = [];
+            names.Add(name);
+        }
+        var joined = new Dictionary<int, string>(namesBySurvivor.Count);
+        foreach (var (survivor, names) in namesBySurvivor)
+            joined[survivor] = string.Join(",", names);
+        return joined;
+    }
+
     private static bool TryBuildOnePart(
         in Precision precision,
         SolidMesh mesh,
@@ -177,6 +219,7 @@ public static class SurfaceExport
         List<SurfaceBlock> blocks,
         string? partGmlId,
         int outputPartIndex,
+        Dictionary<int, string>? mergedAbsorbed,
         out BuildingPart part,
         out SurfaceExportFailure failure)
     {
@@ -207,10 +250,10 @@ public static class SurfaceExport
 
             bool added = block.ExportAsTriangles
                 ? TryAddTriangulatedSurface(in precision, mesh, block, sourceSurface, componentCounters,
-                    building.GmlId, outputPartIndex, surfaces, points, ringPointOffsets,
+                    building.GmlId, outputPartIndex, mergedAbsorbed, surfaces, points, ringPointOffsets,
                     ref min, ref max, out failure)
                 : TryAddPolygonSurfaces(in precision, mesh, block, sourceSurface, componentCounters,
-                    building.GmlId, outputPartIndex, surfaces, points, ringPointOffsets,
+                    building.GmlId, outputPartIndex, mergedAbsorbed, surfaces, points, ringPointOffsets,
                     ref min, ref max, out failure);
             if (!added)
                 return false;
@@ -249,6 +292,7 @@ public static class SurfaceExport
     private static bool TryAddTriangulatedSurface(
         in Precision precision, SolidMesh mesh, SurfaceBlock block, Surface? sourceSurface,
         Dictionary<int, int> componentCounters, string buildingGmlId, int outputPartIndex,
+        Dictionary<int, string>? mergedAbsorbed,
         List<Surface> surfaces, List<Vector256<double>> points,
         List<int> ringPointOffsets, ref Vector256<double> min, ref Vector256<double> max,
         out SurfaceExportFailure failure)
@@ -302,9 +346,10 @@ public static class SurfaceExport
         }
 
         ResolveComponentIdentity(buildingGmlId, outputPartIndex, surfaces.Count, block, sourceSurface,
-            componentCounters, triangulated: true, out string surfaceGmlId, out string geometryGmlId,
-            out var attributes);
-        surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, QualityResult.Valid,
+            componentCounters, triangulated: true, mergedAbsorbed,
+            out string surfaceGmlId, out string geometryGmlId,
+            out var attributes, out var quality);
+        surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, quality,
             new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.TriangulatedSurface, [.. posLists])));
         return true;
     }
@@ -319,6 +364,7 @@ public static class SurfaceExport
     private static bool TryAddPolygonSurfaces(
         in Precision precision, SolidMesh mesh, SurfaceBlock block, Surface? sourceSurface,
         Dictionary<int, int> componentCounters, string buildingGmlId, int outputPartIndex,
+        Dictionary<int, string>? mergedAbsorbed,
         List<Surface> surfaces, List<Vector256<double>> points,
         List<int> ringPointOffsets, ref Vector256<double> min, ref Vector256<double> max,
         out SurfaceExportFailure failure)
@@ -391,9 +437,10 @@ public static class SurfaceExport
             }
 
             ResolveComponentIdentity(buildingGmlId, outputPartIndex, surfaces.Count, block, sourceSurface,
-                componentCounters, triangulated: false, out string surfaceGmlId, out string geometryGmlId,
-                out var attributes);
-            surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, QualityResult.Valid,
+                componentCounters, triangulated: false, mergedAbsorbed,
+                out string surfaceGmlId, out string geometryGmlId,
+                out var attributes, out var quality);
+            surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, quality,
                 new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.Polygon, posLists)));
         }
         return true;
@@ -420,27 +467,73 @@ public static class SurfaceExport
     private static void ResolveComponentIdentity(
         string buildingGmlId, int partIndex, int surfaceIndex,
         SurfaceBlock block, Surface? sourceSurface, Dictionary<int, int> componentCounters,
-        bool triangulated, out string surfaceGmlId, out string geometryGmlId,
-        out Dictionary<string, string> attributes)
+        bool triangulated, Dictionary<int, string>? mergedAbsorbed,
+        out string surfaceGmlId, out string geometryGmlId,
+        out Dictionary<string, string> attributes, out QualityResult quality)
     {
         string newFaceId = $"{buildingGmlId}_{partIndex}_{surfaceIndex}_Face";
         string newGeometryId = $"{buildingGmlId}_{partIndex}_{surfaceIndex}_{(triangulated ? "TIN" : "Poly")}";
 
+        int componentNumber = 0;
         if (sourceSurface is not null)
         {
-            int n = componentCounters.TryGetValue(block.SourceSurfaceIndex, out int c) ? c : 0;
-            componentCounters[block.SourceSurfaceIndex] = n + 1;
-            attributes = n == 0
+            componentNumber = componentCounters.TryGetValue(block.SourceSurfaceIndex, out int c) ? c : 0;
+            componentCounters[block.SourceSurfaceIndex] = componentNumber + 1;
+            attributes = componentNumber == 0
                 ? new Dictionary<string, string>(sourceSurface.Attributes, StringComparer.Ordinal)
                 : [];
-            surfaceGmlId = n == 0 ? sourceSurface.GmlId : newFaceId;
-            geometryGmlId = n == 0 && !triangulated ? sourceSurface.Geometry.GmlId : newGeometryId;
-            return;
+            surfaceGmlId = componentNumber == 0 ? sourceSurface.GmlId : newFaceId;
+            geometryGmlId = componentNumber == 0 && !triangulated ? sourceSurface.Geometry.GmlId : newGeometryId;
+        }
+        else
+        {
+            attributes = [];
+            surfaceGmlId = newFaceId;
+            geometryGmlId = newGeometryId;
         }
 
-        attributes = [];
-        surfaceGmlId = newFaceId;
-        geometryGmlId = newGeometryId;
+        quality = BuildSurfaceRepairQuality(
+            block, sourceSurface, componentNumber, mergedAbsorbed, surfaceGmlId);
+    }
+
+    /// <summary>
+    /// Heilungsdokumentation je Ausgabe-Surface (Quality ADE Stufe B): surface-identitätsrelevante
+    /// Reparaturen werden als einzelne <see cref="RepairAction"/>s direkt an der betroffenen Surface
+    /// persistiert (Lochschluss, Komponenten-Split, Merge-Überlebende, Ebenenlockerung) --
+    /// Massenoperationen dagegen nur Building-weit aggregiert, siehe <c>Healer.BuildBuildingRepairs</c>.
+    /// </summary>
+    private static QualityResult BuildSurfaceRepairQuality(
+        SurfaceBlock block, Surface? sourceSurface, int componentNumber,
+        Dictionary<int, string>? mergedAbsorbed, string surfaceGmlId)
+    {
+        List<RepairAction>? repairs = null;
+        var target = new GeometryTarget(GeometryTargetKind.Surface, surfaceGmlId);
+
+        if (sourceSurface is null)
+            Add(new RepairAction(QualityCodes.SurfaceHoleFilled, RepairOutcome.Applied,
+                QualityStage.Healing, target, [],
+                [new QualityParameter("method", block.HoleFilledViaEarClip ? "ear-clip" : "plane")]));
+        else if (componentNumber > 0)
+            Add(new RepairAction(QualityCodes.SurfaceSplitComponent, RepairOutcome.Applied,
+                QualityStage.Healing, target, [],
+                [new QualityParameter("originalSurface", sourceSurface.GmlId)]));
+
+        if (sourceSurface is not null && componentNumber == 0 && mergedAbsorbed is not null
+            && mergedAbsorbed.TryGetValue(block.SourceSurfaceIndex, out string? absorbed))
+            Add(new RepairAction(QualityCodes.SurfaceMergedNeighbors, RepairOutcome.Applied,
+                QualityStage.Healing, target, [],
+                [new QualityParameter("absorbed", absorbed)]));
+
+        if (block.PlaneConstraintRelaxed)
+            Add(new RepairAction(QualityCodes.SurfacePlaneRelaxed, RepairOutcome.Applied,
+                QualityStage.Healing, target, [],
+                [new QualityParameter("exportedAsTriangles", block.ExportAsTriangles ? "true" : "false")]));
+
+        return repairs is null
+            ? QualityResult.Valid
+            : new QualityResult(ValidationStatus.Valid, [], [.. repairs]);
+
+        void Add(RepairAction repair) => (repairs ??= []).Add(repair);
     }
 
     private static bool TryCollectExportRing(

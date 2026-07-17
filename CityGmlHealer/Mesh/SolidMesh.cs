@@ -58,6 +58,10 @@ public sealed partial class SolidMesh
     public int VertexCount => (_vertexMap?.VertexCount ?? 0) + _generatedPoints.Count;
     internal int GeneratedVertexCount => _generatedPoints.Count;
 
+    /// <summary>Read-only-Zugriff auf die globale Dedup-Abbildung (für die Heilungsdokumentation:
+    /// welche Vertices verschmelzen Punkte mit ECHTEM Abstand &gt; 0). Null vor <see cref="SetVertexMap"/>.</summary>
+    internal VertexMap? VertexMap => _vertexMap;
+
     /// <summary>
     /// Absolute Bounding-Box-Mitte des BuildingParts. Sie wird bereits beim Import bestimmt und
     /// unverändert durch die gesamte Pipeline gereicht; jeder Originalpunkt ist bereits

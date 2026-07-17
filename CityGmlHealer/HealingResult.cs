@@ -26,8 +26,16 @@ public sealed record HealingResult(
 {
     public bool Succeeded => Status == HealingStatus.Succeeded;
 
-    internal static HealingResult Success(BuildingPart[] parts)
-        => new(HealingStatus.Succeeded, null, parts, []);
+    /// <summary>
+    /// Building-weit aggregierte Heilungsdokumentation (Quality ADE Stufe B): Reparaturen, die sich
+    /// keinem einzelnen Ausgabe-Teil zuordnen lassen (Dedup, Boundary-Alignment, Lochschluss-Zähler,
+    /// Kantenvereinfachung, Koordinatenkorrektur). Der Aufrufer (Program.cs) hängt sie vor dem
+    /// Schreiben an die QualityResult des Buildings. Nur bei Erfolg gefüllt.
+    /// </summary>
+    public RepairAction[] BuildingRepairs { get; init; } = [];
+
+    internal static HealingResult Success(BuildingPart[] parts, RepairAction[] buildingRepairs)
+        => new(HealingStatus.Succeeded, null, parts, []) { BuildingRepairs = buildingRepairs };
 
     internal static HealingResult Failure(
         BuildingPart source,

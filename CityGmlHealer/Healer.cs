@@ -87,6 +87,9 @@ public static class Healer
 
         var surfaceOffsets = building.BuildingPartSurfaceOffsets();
         HealingPhase? currentPhase = null;
+        // Heilungsdokumentation (Quality ADE Stufe B): sammelt die tatsaechlich ausgefuehrten
+        // Reparaturen dieses Durchlaufs, siehe HealingLog-Typ-Doku.
+        var log = new HealingLog();
         try
         {
             var mesh = new SolidMesh(building.Points, building.Anchor);
@@ -148,7 +151,7 @@ public static class Healer
                         return BuildStitchingFailure(
                             building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
                     if (!HoleClosing.TryAlignOpenBoundaries(
-                        in precision, mesh, openHalfEdges, out bool changed,
+                        in precision, mesh, openHalfEdges, log, out bool changed,
                         out var alignmentFailure))
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, alignmentFailure.Reason,
@@ -170,7 +173,7 @@ public static class Healer
 
             currentPhase = HealingPhase.HoleClosing;
             using (metrics?.Measure(HealingPhase.HoleClosing) ?? default)
-                if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges))
+                if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges, log))
                     return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "hole-closing-failed",
                         new QualityParameter("openHalfEdges", openHalfEdges.Count.ToString(
@@ -196,19 +199,19 @@ public static class Healer
 
             currentPhase = HealingPhase.SurfaceMerge;
             using (metrics?.Measure(HealingPhase.SurfaceMerge) ?? default)
-                SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh);
+                SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, log);
 
             // Eigene Hauptphase: solid-weite Kantenvereinfachung mit gemeinsamer, transaktionaler
             // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.
             currentPhase = HealingPhase.CollinearCleanup;
             using (metrics?.Measure(HealingPhase.CollinearCleanup) ?? default)
-                if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh))
+                if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh, log))
                     return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "collinear-cleanup-failed");
 
             currentPhase = HealingPhase.CoordinateRepair;
             using (metrics?.Measure(HealingPhase.CoordinateRepair) ?? default)
-                if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh))
+                if (!CoordinateRepair.TryRecalculateMultiPlanePoints(in precision, mesh, log))
                     return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "coordinate-repair-failed");
 
@@ -225,7 +228,7 @@ public static class Healer
             using (metrics?.Measure(HealingPhase.SurfaceExport) ?? default)
                 exported = Export.SurfaceExport.TryCreateHealedBuildingParts(
                     in precision, building, mesh, out healedBuildingParts,
-                    out exportFailure);
+                    out exportFailure, log);
             if (!exported)
                 return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, exportFailure.Reason,
@@ -266,7 +269,7 @@ public static class Healer
                     : result;
             }
 
-            return HealingResult.Success(healedBuildingParts);
+            return HealingResult.Success(healedBuildingParts, BuildBuildingRepairs(building, mesh, log));
         }
         catch (Exception ex)
         {
@@ -279,6 +282,73 @@ public static class Healer
 
     private static string Invariant(int value)
         => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Übersetzt die Massenoperations-Zähler des <see cref="HealingLog"/>s in Building-weit
+    /// aggregierte <see cref="RepairAction"/>s (Quality ADE Stufe B, Granularitätsregel siehe
+    /// CLAUDE.md). Zusätzlich wird hier die Dedup-Lückenstatistik direkt aus der VertexMap bestimmt:
+    /// gezählt werden nur Vertices, deren Mitgliedspunkte ECHTEN Abstand &gt; 0 haben (geschlossene
+    /// Lücken) -- bitidentische Duplikate (normale Ring-Eckpunkte, jede Solid-Ecke liegt in 3+
+    /// Flächenringen) sind strukturell und keine Reparatur.
+    /// </summary>
+    private static RepairAction[] BuildBuildingRepairs(
+        Building building, Mesh.SolidMesh mesh, HealingLog log)
+    {
+        var target = new GeometryTarget(GeometryTargetKind.Building, building.GmlId);
+        List<RepairAction> repairs = [];
+
+        if (mesh.VertexMap is { } vertexMap)
+        {
+            int gapVertices = 0;
+            double maxGapSquared = 0;
+            var points = building.Points;
+            for (int vertex = 0; vertex < vertexMap.VertexCount; vertex++)
+            {
+                var members = vertexMap.GetOriginalPoints(vertex);
+                if (members.Length < 2)
+                    continue;
+                bool hasGap = false;
+                var first = points[members[0]];
+                for (int member = 1; member < members.Length; member++)
+                {
+                    var delta = points[members[member]] - first;
+                    double distanceSquared = System.Runtime.Intrinsics.Vector256.Dot(delta, delta);
+                    if (distanceSquared <= 0)
+                        continue;
+                    hasGap = true;
+                    if (distanceSquared > maxGapSquared) maxGapSquared = distanceSquared;
+                }
+                if (hasGap) gapVertices++;
+            }
+            if (gapVertices > 0)
+                repairs.Add(Aggregate(QualityCodes.BuildingPointsDeduplicated, target,
+                    new QualityParameter("gapVertices", Invariant(gapVertices)),
+                    new QualityParameter("maxDistance", Meters(Math.Sqrt(maxGapSquared)))));
+        }
+
+        if (log.BoundaryVerticesInserted > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingBoundaryAligned, target,
+                new QualityParameter("vertices", Invariant(log.BoundaryVerticesInserted))));
+        if (log.HolesFilledViaPlane + log.HolesFilledViaEarClip > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingHolesFilled, target,
+                new QualityParameter("viaPlane", Invariant(log.HolesFilledViaPlane)),
+                new QualityParameter("viaEarClip", Invariant(log.HolesFilledViaEarClip))));
+        if (log.CollinearVerticesRemoved > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingEdgesSimplified, target,
+                new QualityParameter("vertices", Invariant(log.CollinearVerticesRemoved))));
+        if (log.CoordinatesMoved > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingCoordinatesSnapped, target,
+                new QualityParameter("vertices", Invariant(log.CoordinatesMoved)),
+                new QualityParameter("maxShift", Meters(log.MaxCoordinateShift))));
+        return [.. repairs];
+
+        static RepairAction Aggregate(
+            string code, GeometryTarget target, params QualityParameter[] parameters)
+            => new(code, RepairOutcome.Applied, QualityStage.Healing, target, [], parameters);
+
+        static string Meters(double value)
+            => value.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+    }
 
     /// <summary>
     /// Gemeinsamer Fehleraufbau für beide <see cref="Healing.Stitching.TryStitchAll"/>-Aufrufstellen:
