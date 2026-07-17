@@ -23,10 +23,20 @@ namespace CityGmlHealer.Healing;
 /// Unkritisch an dieser Stelle, weil noch keine Cross-Block-Twin-Verknüpfung existiert.
 ///
 /// Randkanten mit nur EINEM Eigentümer sind ein echtes Loch im Solid (an <see cref="HoleClosing"/>
-/// delegiert). Kanten mit ≥3 Eigentümern werden erst nach einer vorläufigen Komponententrennung
-/// ausgewertet: liefert jede unabhängig verbundene Shell genau zwei Eigentümer, bleiben die sich an
-/// dieser Kante berührenden Solids getrennt; jede andere Aufteilung ist mehrdeutig und wird ohne
-/// Änderung des Mesh abgelehnt.
+/// delegiert). Kanten mit ≥3 Eigentümern ODER einem von <see cref="CanPair"/> abgelehnten
+/// Zweierpaar (deckungsgleiche statt komplementäre Flächen -- typisch eine je Solid komplett
+/// duplizierte Trennwand zwischen zwei sich berührenden, aber TOPOLOGISCH GETRENNTEN Solids, z. B.
+/// Haupthaus+Anbau oder zwei BuildingParts mit gemeinsamer Wand) werden über
+/// <see cref="TryResolveGroupPairing"/> je Kante für sich per Perfect-Matching aufgelöst
+/// (Herkunfts-Priorität als Tie-Break, siehe dessen Doku). Verbleibt dabei ein unverbundener
+/// Eigentümer, ist das kein Fehler, sondern der erwartete Party-Wall-Fall -- die Kante wird wie ein
+/// Loch behandelt (die eigene Shell findet dort entweder einen anderen echten Nachbarn oder braucht
+/// einen kleinen Lochschluss); nur eine echt widersprüchliche Restauflösung wird ohne Änderung des
+/// Mesh abgelehnt. Die Heilungseinheit ist damit das TOPOLOGISCHE SOLID, nicht der ursprüngliche
+/// BuildingPart: ein einzelner (fehlerhafter) BuildingPart kann ebenso in mehrere Solids zerfallen
+/// wie zwei getrennte BuildingParts zu einem verwachsen können, siehe <see cref="SurfaceBlock.ComponentId"/>.
+/// Das gemeinsame, building-weite Vertex-Koordinatensystem (Dedup in <see cref="InitialGeometry"/>)
+/// bleibt dabei über alle Solids hinweg geteilt -- nur die Solid-ZUGEHÖRIGKEIT wird hier getrennt.
 ///
 /// Die gesamte Methode arbeitet transaktional: Paarungen, Komponenten, Flip-Paritäten und
 /// FullyStitched-Status entstehen zunächst nur in Scratch-Arrays. Erst wenn ALLE Prüfungen erfolgreich
@@ -97,38 +107,13 @@ public static class Stitching
             }
         }
 
-        // 3. Zuerst nur zweifelsfreie Zweiergruppen paaren. Gruppen mit >=3 Eigentümern werden erst
-        // nach dieser vorläufigen Komponententrennung betrachtet: bei zwei sich nur an einer Kante
-        // berührenden Solids liegen dann idealerweise je zwei Eigentümer in jeder Komponente.
-        var parent = new int[blockCount];
-        var rank = new byte[blockCount];
-        for (int i = 0; i < blockCount; i++) parent[i] = i;
-
-        int Find(int value)
-        {
-            int root = value;
-            while (parent[root] != root) root = parent[root];
-            while (parent[value] != value)
-            {
-                int next = parent[value];
-                parent[value] = root;
-                value = next;
-            }
-            return root;
-        }
-
-        void Union(int first, int second)
-        {
-            int a = Find(first), b = Find(second);
-            if (a == b) return;
-            if (rank[a] < rank[b]) (a, b) = (b, a);
-            parent[b] = a;
-            if (rank[a] == rank[b]) rank[a]++;
-        }
-
+        // 3. Jede Eigentümergruppe EINER Kante für sich per Perfect-Matching auflösen (siehe
+        // TryResolveGroupPairing-Doku für die Begründung, insbesondere warum eine vorab über
+        // unzweideutige Paare aufgebaute Union-Find-Komponente NICHT ausreicht, sobald ein Block
+        // AN JEDER seiner Randkanten ambig ist -- der Normalfall für eine je Solid vollständig
+        // duplizierte Trennwand, siehe Testfall "TwoBuildingPartsWithDuplicatedPartyWallHealTo...").
         var pairs = new List<SurfacePair>();
         var pairedHalfEdges = new BitSet(mesh.TriangleCount * 3);
-        var ambiguousGroups = new List<List<EdgeOwner>>();
         foreach (var list in owners.Values)
         {
             if (list.Count == 1)
@@ -137,52 +122,22 @@ public static class Stitching
                 continue;
             }
 
-            if (list.Count > 2)
+            if (!TryResolveGroupPairing(mesh, list, out var resolvedPairs, out var stillOpen))
             {
-                ambiguousGroups.Add(list);
-                continue;
-            }
-
-            if (list[0].Block == list[1].Block)
-            {
-                failure = new("same-block-edge-owners", list[0].Block, list[0].HalfEdge);
+                failure = new("ambiguous-edge-owners", list[0].Block, list[0].HalfEdge);
                 return false;
             }
-
-            // Koplanare Flächen, deren reale Dreiecke auf derselben Seite der gemeinsamen Kante
-            // liegen, überdecken sich. Sie bleiben getrennt und sind keine Solid-Nachbarn.
-            if (!CanPair(mesh, list[0], list[1]))
-                continue;
-
-            AddPair(mesh, list[0], list[1], pairs, pairedHalfEdges);
-            Union(list[0].Block, list[1].Block);
-        }
-
-        foreach (var group in ambiguousGroups)
-        {
-            var byComponent = new Dictionary<int, List<EdgeOwner>>();
-            foreach (var owner in group)
+            foreach (var (first, second) in resolvedPairs)
             {
-                int component = Find(owner.Block);
-                if (!byComponent.TryGetValue(component, out var componentOwners))
-                    byComponent[component] = componentOwners = [];
-                componentOwners.Add(owner);
-            }
-
-            foreach (var componentOwners in byComponent.Values)
-            {
-                // Eine mehrdeutige geometrische Kante ist nur dann sicher auflösbar, wenn jede
-                // bereits unabhängig ermittelte Shell exakt zwei eigene Randflächen beisteuert.
-                if (componentOwners.Count != 2
-                    || componentOwners[0].Block == componentOwners[1].Block
-                    || !CanPair(mesh, componentOwners[0], componentOwners[1]))
+                if (first.Block == second.Block)
                 {
-                    failure = new("ambiguous-edge-owners", componentOwners[0].Block,
-                        componentOwners[0].HalfEdge);
+                    failure = new("same-block-edge-owners", first.Block, first.HalfEdge);
                     return false;
                 }
-                AddPair(mesh, componentOwners[0], componentOwners[1], pairs, pairedHalfEdges);
+                AddPair(mesh, first, second, pairs, pairedHalfEdges);
             }
+            foreach (var owner in stillOpen)
+                openHalfEdges.Add(owner.HalfEdge);
         }
 
         var adjacency = new List<(int neighbor, bool sameDirection)>[blockCount];
@@ -346,6 +301,90 @@ public static class Stitching
         double cosine = Vector256.Dot(firstInward, secondInward)
             / Math.Sqrt(firstLengthSquared * secondLengthSquared);
         return cosine < -1e-8;
+    }
+
+    /// <summary>
+    /// Löst die Eigentümer EINER geometrischen Kante (mindestens 2) in Paare auf. Der Normalfall (2
+    /// Eigentümer, <see cref="CanPair"/> akzeptiert) ist trivial. Schwieriger sind Kanten mit mehr
+    /// Eigentümern: eine je Solid komplett duplizierte Trennwand (siehe Typ-Doku) erzeugt an JEDER
+    /// ihrer eigenen Randkanten eine 3- oder 4-Eigentümer-Gruppe, weil dort sowohl die eigene
+    /// Nachbarfläche (Dach/Boden/Seitenwand DESSELBEN Solids) als auch die deckungsgleiche
+    /// Wandkopie DES ANDEREN Solids UND dessen eigene Nachbarfläche zusammentreffen. Mehrere davon
+    /// sind einzeln geometrisch gültige Paare (<see cref="CanPair"/> akzeptiert sowohl "Wand trifft
+    /// eigenes Dach" als auch "Wand trifft fremden Boden", da unterschiedliche Ebenen nie als
+    /// Überdeckung erkannt werden können) -- ein Perfect-Matching-Problem, das eine VORAB über
+    /// andere Kanten aufgebaute Zusammenhangskomponente NICHT löst, wenn (wie hier) JEDE Randkante
+    /// des betroffenen Blocks gleichermaßen ambig ist (kein "sicherer" Anker verfügbar).
+    ///
+    /// Das einzige robuste, von der (laut Nutzer-Vorgabe UNZUVERLÄSSIGEN) Input-Orientierung
+    /// UNABHÄNGIGE Unterscheidungsmerkmal ist die HERKUNFT: zwei Eigentümer, deren Flächen aus
+    /// DEMSELBEN ursprünglichen CityGML-BuildingPart stammen (<see cref="SurfaceBlock.OriginBuildingPartIndex"/>),
+    /// werden bevorzugt gepaart -- innerhalb eines einzelnen, für sich genommen wohlgeformten
+    /// BuildingParts ist eine Fläche so gut wie immer korrekt gegen ihre eigenen Nachbarn
+    /// modelliert; die Mehrdeutigkeit entsteht erst durch das Building-weite Zusammenführen
+    /// mehrerer Teile. Das ist KEINE Aussage "gleicher BuildingPart = gleiches Solid" (ein einzelner
+    /// fehlerhafter BuildingPart kann weiterhin aus mehreren Solids bestehen, siehe CLAUDE.md) --
+    /// die Herkunft dient hier ausschließlich als lokales Tie-Break-Kriterium für eine sonst
+    /// mehrdeutige Kantenzuordnung, nicht als Regel für die Solid-Zugehörigkeit selbst (die bleibt
+    /// Ergebnis der anschließenden BFS-Paritätspropagation).
+    ///
+    /// Bleiben nach dieser priorisierten Paarung mehrere Eigentümer unverbunden UND existiert
+    /// zwischen zweien davon noch ein gültiges, aber nicht gewähltes Kandidatenpaar, ist die
+    /// Auflösung nicht eindeutig (liefert <c>false</c>, echter Fehlerfall). Bleibt dagegen höchstens
+    /// einer je verbleibendem "Rest" ohne widersprüchliche Alternative übrig, ist das kein Fehler,
+    /// sondern der erwartete Party-Wall-Fall: die verbleibende Randkante wird wie ein Loch behandelt
+    /// (<paramref name="stillOpen"/>) -- entweder findet die eigene Shell an dieser Stelle einen
+    /// anderen echten Nachbarn (dann taucht der Vertex an einer benachbarten Kante erneut auf) oder
+    /// es bleibt ein echtes, kleines Loch, das <see cref="HoleClosing"/> schließt.
+    /// </summary>
+    private static bool TryResolveGroupPairing(
+        SolidMesh mesh, List<EdgeOwner> owners,
+        out List<(EdgeOwner First, EdgeOwner Second)> pairs, out List<EdgeOwner> stillOpen)
+    {
+        var resolvedPairs = new List<(EdgeOwner, EdgeOwner)>();
+        stillOpen = [];
+        int n = owners.Count;
+        var used = new bool[n];
+        var samePartCandidates = new List<(int i, int j)>();
+        var crossPartCandidates = new List<(int i, int j)>();
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = i + 1; j < n; j++)
+            {
+                if (owners[i].Block == owners[j].Block || !CanPair(mesh, owners[i], owners[j]))
+                    continue;
+                int firstOrigin = mesh.Blocks[owners[i].Block].OriginBuildingPartIndex;
+                int secondOrigin = mesh.Blocks[owners[j].Block].OriginBuildingPartIndex;
+                bool sameOrigin = firstOrigin >= 0 && firstOrigin == secondOrigin;
+                (sameOrigin ? samePartCandidates : crossPartCandidates).Add((i, j));
+            }
+        }
+
+        void Match(List<(int i, int j)> candidates)
+        {
+            foreach (var (i, j) in candidates)
+            {
+                if (used[i] || used[j]) continue;
+                used[i] = used[j] = true;
+                resolvedPairs.Add((owners[i], owners[j]));
+            }
+        }
+        Match(samePartCandidates);
+        Match(crossPartCandidates);
+
+        for (int i = 0; i < n; i++)
+            if (!used[i]) stillOpen.Add(owners[i]);
+
+        for (int a = 0; a < stillOpen.Count; a++)
+            for (int b = a + 1; b < stillOpen.Count; b++)
+                if (stillOpen[a].Block != stillOpen[b].Block && CanPair(mesh, stillOpen[a], stillOpen[b]))
+                {
+                    pairs = resolvedPairs;
+                    return false; // Noch ein ungenutztes gültiges Paar übrig -- echt mehrdeutig.
+                }
+
+        pairs = resolvedPairs;
+        return true;
     }
 
     private static bool IsUpwardRoof(SurfaceBlock block)

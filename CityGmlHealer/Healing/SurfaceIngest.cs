@@ -63,6 +63,7 @@ public static class SurfaceIngest
                 {
                     Index = mesh.Blocks.Count,
                     SourceSurfaceIndex = si,
+                    OriginBuildingPartIndex = partIndex,
                     SurfaceType = surfaces[localSurfaceIndex].SurfaceType,
                     Start = mesh.TriangleCount,
                     Plane = data.Plane,
@@ -574,6 +575,7 @@ public static class SurfaceIngest
             {
                 Index = mesh.Blocks.Count,
                 SourceSurfaceIndex = block.SourceSurfaceIndex,
+                OriginBuildingPartIndex = block.OriginBuildingPartIndex,
                 SurfaceType = block.SurfaceType,
                 Start = components[component].Min(),
                 Plane = block.Plane,

@@ -12,7 +12,12 @@ param(
     [int]$ExpectedHealedParts = 18,
     [int]$ExpectedFailedParts = 1,
     [int]$ExpectedOutputSolids = 22,
-    [string]$ExpectedFailureProfile = 'SolidValidation|solid-components-overlap=1',
+    # DESNALK0q80044Y6 (dieselbe bekannte, per Analyzer bestaetigte echte Volumenueberlappung, siehe
+    # CLAUDE.md) scheitert seit der Stitching-Perfect-Matching-Ueberarbeitung (Party-Wall-Fix) bereits
+    # waehrend StitchingAndBoundaryAlignment (odd-cycle in der Paritaetspropagation) statt erst bei der
+    # nachgelagerten SolidValidation-Ueberlappungspruefung -- gleiches Gebaeude, gleiche Zaehlung
+    # (13/1 Buildings, 18/1 Parts, 22 Solids), nur eine andere, ebenso gueltige Fehlerphase/-ursache.
+    [string]$ExpectedFailureProfile = 'StitchingAndBoundaryAlignment|orientation-conflict=1',
     [int]$Decimals = 3,
     [double]$PointThreshold = 0.05,
     [double]$PlaneThreshold = 0.02,

@@ -124,6 +124,10 @@ public static class SurfaceMerge
         {
             Index = mesh.Blocks.Count,
             SourceSurfaceIndex = primary.SourceSurfaceIndex,
+            // Nur uebernehmen, wenn beide Teilflaechen ohnehin aus demselben BuildingPart stammen --
+            // sonst -1 (kein Tie-Break-Vorteil fuer die Union), siehe SurfaceBlock.OriginBuildingPartIndex.
+            OriginBuildingPartIndex = primary.OriginBuildingPartIndex == secondary.OriginBuildingPartIndex
+                ? primary.OriginBuildingPartIndex : -1,
             SurfaceType = mergedType,
             Start = mesh.TriangleCount,
             Plane = refitted,
@@ -329,6 +333,7 @@ public static class SurfaceMerge
             primary.OriginalPointOfVertex.Add(item.Key, item.Value);
         primary.PlaneFitGroups.AddRange(groups);
         primary.SurfaceType = mergedType;
+        primary.OriginBuildingPartIndex = temporary.OriginBuildingPartIndex;
         primary.Plane = plane;
         primary.Start = temporary.Start;
         primary.Count = temporary.Count;

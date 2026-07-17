@@ -27,6 +27,17 @@ public sealed class SurfaceBlock
     public required int SourceSurfaceIndex;
 
     /// <summary>
+    /// Index des ursprünglichen <c>BuildingPart</c>s in <c>Building.BuildingParts</c>, aus dem diese
+    /// Fläche stammt, oder <c>-1</c> für eine synthetische (Lochschluss-)Fläche ohne CityGML-Ursprung.
+    /// Dient ausschließlich als lokales Tie-Break-Kriterium in
+    /// <c>CityGmlHealer.Healing.Stitching.TryResolveGroupPairing</c>, wenn eine geometrische
+    /// Randkante mehrere gültige Nachbarn hat (typisch: eine je Solid komplett duplizierte
+    /// Trennwand) -- KEINE Aussage über Solid-Zugehörigkeit (die bleibt ausschließlich Ergebnis der
+    /// Stitching-BFS, ein einzelner BuildingPart kann weiterhin aus mehreren Solids bestehen).
+    /// </summary>
+    public int OriginBuildingPartIndex = -1;
+
+    /// <summary>
     /// Gecachte Kopie des Flächentyps -- vermeidet die Indirektion über <c>BuildingPart.Surfaces[SourceSurfaceIndex]</c>
     /// (die für synthetische Löcher ohnehin ins Leere liefe). Eine per <c>HoleClosing</c> neu
     /// geschlossene Fläche bekommt <see cref="SurfaceType.None"/>: sie ist ihrer Ebenenart nach immer
