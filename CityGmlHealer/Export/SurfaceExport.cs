@@ -30,7 +30,11 @@ namespace CityGmlHealer.Export;
 /// </summary>
 public static class SurfaceExport
 {
-    private sealed record ExportRing(Vector256<double>[] Points, Vector128<double>[] LocalPoints,
+    /// <summary><c>Local2D</c> ist eine exakte 2D-Projektion der (bereits <c>CoordinateRepair</c>-
+    /// gerundeten) Rasterpunkte: die dominante Achse der Block-Ebene wird fallen gelassen (dieselbe
+    /// Technik wie beim Ohrabschneiden in <see cref="Export.SolidValidation"/>), keine Projektion auf
+    /// die -- im Allgemeinen nicht rasterexakte -- gefittete lokale Ebenenbasis mehr.</summary>
+    private sealed record ExportRing(Vector256<double>[] Points, (long U, long V)[] Local2D,
         double Area);
 
     internal readonly record struct SurfaceExportFailure(
@@ -320,12 +324,17 @@ public static class SurfaceExport
         out SurfaceExportFailure failure)
     {
         failure = default;
+        // Dominante Achse der Block-Ebene EINMAL bestimmen (alle Ringe eines Blocks -- Aussenring UND
+        // Loecher -- liegen in derselben Ebene): fuer die Loch-Zuordnung wird diese Achse fallen
+        // gelassen statt auf die gefittete lokale Ebenenbasis zu projizieren, siehe ExportRing-Doku.
+        int dropAxis = DominantAxis(block.Plane.Normal);
+        double scale = double.Exp10(precision.Decimals);
         var exteriors = new ExportRing[block.ExteriorBoundaryRingStarts.Count];
         for (int exteriorIndex = 0; exteriorIndex < exteriors.Length; exteriorIndex++)
         {
             if (!TryCollectExportRing(in precision, mesh, block,
-                block.ExteriorBoundaryRingStarts[exteriorIndex], out exteriors[exteriorIndex],
-                out string ringFailure))
+                block.ExteriorBoundaryRingStarts[exteriorIndex], dropAxis, scale,
+                out exteriors[exteriorIndex], out string ringFailure))
             {
                 failure = new(ringFailure, block.Index,
                     Ring: block.ExteriorBoundaryRingStarts[exteriorIndex]);
@@ -338,12 +347,12 @@ public static class SurfaceExport
         foreach (int start in block.InteriorBoundaryRingStarts)
         {
             if (!TryCollectExportRing(
-                in precision, mesh, block, start, out var hole, out string ringFailure))
+                in precision, mesh, block, start, dropAxis, scale, out var hole, out string ringFailure))
             {
                 failure = new(ringFailure, block.Index, Ring: start);
                 return false;
             }
-            int owner = FindSmallestContainingExterior(exteriors, hole.LocalPoints);
+            int owner = FindSmallestContainingExterior(exteriors, hole.Local2D);
             if (owner < 0)
             {
                 failure = new("interior-ring-without-exterior", block.Index, Ring: start);
@@ -439,6 +448,8 @@ public static class SurfaceExport
         SolidMesh mesh,
         SurfaceBlock block,
         int start,
+        int dropAxis,
+        double scale,
         out ExportRing ring,
         out string failure)
     {
@@ -451,12 +462,12 @@ public static class SurfaceExport
         }
 
         var points = new Vector256<double>[halfEdges.Length];
-        var localPoints = new Vector128<double>[halfEdges.Length];
+        var local2D = new (long U, long V)[halfEdges.Length];
         for (int pointIndex = 0; pointIndex < halfEdges.Length; pointIndex++)
         {
             var point = mesh.GetFinalPoint(block, mesh.OriginVertex(halfEdges[pointIndex]));
             points[pointIndex] = point;
-            localPoints[pointIndex] = block.Plane.ProjectToLocal(point);
+            local2D[pointIndex] = ToLocal2D(point, scale, dropAxis);
         }
 
         // Ein Ring darf sich an EINEM Punkt selbst beruehren (Loch beruehrt Aussenrand, oder ein
@@ -481,8 +492,27 @@ public static class SurfaceExport
             failure = "rounded-ring-area-collapsed";
             return false;
         }
-        ring = new ExportRing(points, localPoints, area);
+        ring = new ExportRing(points, local2D, area);
         return true;
+    }
+
+    private static int DominantAxis(Vector256<double> normal)
+    {
+        double ax = Math.Abs(normal[0]), ay = Math.Abs(normal[1]), az = Math.Abs(normal[2]);
+        return az >= ax && az >= ay ? 2 : (ay >= ax ? 1 : 0);
+    }
+
+    private static (long U, long V) ToLocal2D(Vector256<double> point, double scale, int dropAxis)
+    {
+        long x = (long)Math.Round(point[0] * scale, MidpointRounding.ToEven);
+        long y = (long)Math.Round(point[1] * scale, MidpointRounding.ToEven);
+        long z = (long)Math.Round(point[2] * scale, MidpointRounding.ToEven);
+        return dropAxis switch
+        {
+            0 => (y, z),
+            1 => (x, z),
+            _ => (x, y),
+        };
     }
 
     /// <summary>
@@ -491,11 +521,11 @@ public static class SurfaceExport
     /// Verbindung, siehe Nutzer-Klarstellung im Abschnitt "Stitching und Orientierung"), IST diese
     /// Berührung bereits die Zugehörigkeit: ein Ray-Cast-Test an einem exakt auf dem Aussenring
     /// liegenden Punkt wäre unentscheidbar/entartet. Nur wenn kein gemeinsamer Vertex existiert,
-    /// greift der klassische Punkt-in-Polygon-Test -- über ALLE Loch-Punkte, nicht nur den ersten,
-    /// da ein einzelner Punkt zufällig exakt auf einer Außenring-Kante liegen kann, ohne dass ein
-    /// echter gemeinsamer Vertex vorliegt.
+    /// greift der Punkt-in-Polygon-Test -- über ALLE Loch-Punkte, nicht nur den ersten, da ein
+    /// einzelner Punkt zufällig exakt auf einer Außenring-Kante liegen kann, ohne dass ein echter
+    /// gemeinsamer Vertex vorliegt.
     /// </summary>
-    private static int FindSmallestContainingExterior(ExportRing[] exteriors, Vector128<double>[] holePoints)
+    private static int FindSmallestContainingExterior(ExportRing[] exteriors, (long U, long V)[] holePoints)
     {
         int owner = FindSmallestExteriorSharingVertex(exteriors, holePoints);
         if (owner >= 0)
@@ -503,14 +533,14 @@ public static class SurfaceExport
 
         foreach (var holePoint in holePoints)
         {
-            owner = FindSmallestContainingExterior(exteriors, holePoint);
+            owner = FindSmallestContainingExterior(exteriors, holePoint.U, holePoint.V);
             if (owner >= 0)
                 return owner;
         }
         return -1;
     }
 
-    private static int FindSmallestExteriorSharingVertex(ExportRing[] exteriors, Vector128<double>[] holePoints)
+    private static int FindSmallestExteriorSharingVertex(ExportRing[] exteriors, (long U, long V)[] holePoints)
     {
         int owner = -1;
         double ownerArea = double.MaxValue;
@@ -522,9 +552,9 @@ public static class SurfaceExport
             bool shares = false;
             foreach (var holePoint in holePoints)
             {
-                foreach (var exteriorPoint in exterior.LocalPoints)
+                foreach (var exteriorPoint in exterior.Local2D)
                 {
-                    if (holePoint[0] != exteriorPoint[0] || holePoint[1] != exteriorPoint[1])
+                    if (holePoint.U != exteriorPoint.U || holePoint.V != exteriorPoint.V)
                         continue;
                     shares = true;
                     break;
@@ -539,14 +569,15 @@ public static class SurfaceExport
         return owner;
     }
 
-    private static int FindSmallestContainingExterior(ExportRing[] exteriors, Vector128<double> point)
+    private static int FindSmallestContainingExterior(ExportRing[] exteriors, long queryU, long queryV)
     {
         int owner = -1;
         double ownerArea = double.MaxValue;
         for (int exteriorIndex = 0; exteriorIndex < exteriors.Length; exteriorIndex++)
         {
             var exterior = exteriors[exteriorIndex];
-            if (exterior.Area >= ownerArea || !PointInRing(exterior.LocalPoints, point))
+            if (exterior.Area >= ownerArea
+                || !TryClassifyPointInRing(exterior.Local2D, queryU, queryV, out bool inside) || !inside)
                 continue;
             owner = exteriorIndex;
             ownerArea = exterior.Area;
@@ -554,17 +585,71 @@ public static class SurfaceExport
         return owner;
     }
 
-    private static bool PointInRing(Vector128<double>[] ring, Vector128<double> point)
+    /// <summary>
+    /// Acht fest verdrahtete 2D-Kandidatenrichtungen für <see cref="TryClassifyPointInRing"/> -- dieselbe
+    /// Fallback-Kette-statt-Konsens-Idee wie <see cref="SolidValidation"/>: die erste Richtung, für die
+    /// KEINE Ringkante exakt entartet (Ringvertex exakt auf der "Scanlinie" des Abfragepunkts), liefert
+    /// das Ergebnis. Keine Achsenausrichtung als einzige Option, da LOD2-Grundrisse in der lokalen
+    /// 2D-Projektion oft exakt achsenparallele Kanten haben.
+    /// </summary>
+    private static readonly (long U, long V)[] ContainmentRayDirections2D =
+    [
+        (1, 0),
+        (0, 1),
+        (1, 3),
+        (-2, 5),
+        (7, -4),
+        (-5, -9),
+        (11, 6),
+        (-8, -13),
+    ];
+
+    /// <summary>
+    /// Exakter Punkt-in-Polygon-Test (Kreuzungszahl-Parität) in ganzzahliger Arithmetik -- Ersatz für
+    /// den vorherigen `double`-Scanline-Test mit Division. Für eine Kandidatenrichtung <c>D=(du,dv)</c>
+    /// wird jeder Ringpunkt <c>P</c> relativ zum Abfragepunkt <c>Q</c> in "Distanz entlang D"
+    /// (<c>w = D·(P-Q)</c>) und "Höhe quer zu D" (<c>h = D×(P-Q)</c>) zerlegt -- dieselbe klassische
+    /// Scanline-Kreuzungszahl-Idee wie zuvor, nur mit D statt der festen U-Achse als "horizontal" und
+    /// ohne Division: der Kreuzungspunkt einer Kante mit der Scanlinie liegt in Vorwärtsrichtung (t&gt;0)
+    /// genau dann, wenn <c>crossVal = w(A)·h(B) − w(B)·h(A)</c> und <c>h(B) − h(A)</c> dasselbe
+    /// Vorzeichen haben; <c>crossVal == 0</c> ist die exakte Entartung (Ringvertex exakt auf der
+    /// Scanlinie von <c>D</c>) -- dann wird die nächste Kandidatenrichtung versucht statt zu raten.
+    /// </summary>
+    private static bool TryClassifyPointInRing(
+        (long U, long V)[] ring, long queryU, long queryV, out bool inside)
     {
-        bool inside = false;
-        var a = ring[^1];
-        foreach (var b in ring)
+        foreach (var (du, dv) in ContainmentRayDirections2D)
         {
-            if ((a[1] > point[1]) != (b[1] > point[1])
-                && point[0] < ((b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1])) + a[0])
-                inside = !inside;
-            a = b;
+            int crossings = 0;
+            bool degenerate = false;
+            var (au, av) = ring[^1];
+            Int128 wPrevious = ((Int128)du * (au - queryU)) + ((Int128)dv * (av - queryV));
+            Int128 hPrevious = ((Int128)du * (av - queryV)) - ((Int128)dv * (au - queryU));
+
+            foreach (var (bu, bv) in ring)
+            {
+                Int128 wCurrent = ((Int128)du * (bu - queryU)) + ((Int128)dv * (bv - queryV));
+                Int128 hCurrent = ((Int128)du * (bv - queryV)) - ((Int128)dv * (bu - queryU));
+
+                if ((hPrevious > 0) != (hCurrent > 0))
+                {
+                    Int128 crossVal = (wPrevious * hCurrent) - (wCurrent * hPrevious);
+                    if (crossVal == 0) { degenerate = true; break; }
+                    if ((crossVal > 0) == (hCurrent - hPrevious > 0)) crossings++;
+                }
+
+                (wPrevious, hPrevious) = (wCurrent, hCurrent);
+            }
+
+            if (degenerate) continue;
+            inside = (crossings % 2) != 0;
+            return true;
         }
-        return inside;
+
+        // Alle acht Kandidatenrichtungen exakt entartet -- praktisch nie erwartet. Konservativ als
+        // "nicht zuordenbar" werten statt zu raten; der Aufrufer meldet dann "interior-ring-without-
+        // exterior" statt eine moeglicherweise falsche Zuordnung zu treffen.
+        inside = false;
+        return false;
     }
 }

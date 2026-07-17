@@ -5,19 +5,24 @@ param(
     [int]$ExpectedInputBuildingParts = 19,
     # Primaere Erfolgs-/Fehlermetrik seit der Building-weiten Heilung (Healer.Heal heilt ein ganzes
     # Building auf einmal, siehe CLAUDE.md): ein Building heilt oder scheitert als Ganzes.
-    [int]$ExpectedHealedBuildings = 13,
-    [int]$ExpectedFailedBuildings = 1,
+    # Seit der Umstellung von SolidValidation.TryValidateNoOverlap auf exakte Int128-Ganzzahlarithmetik
+    # (statt 5-Strahl-Konsens-Heuristik in `double`) deckt Invariante 5 vier vorher unentdeckte, aber
+    # ECHTE Volumenueberlappungen auf (DESNALK0pF001iMM, DESNALK0pF001iaq, DESNALK0pF001gmt,
+    # DESNALK0pF001hmm -- je per Bounding-Box-Ueberlappung UND exaktem Containment-Test verifiziert,
+    # kein Randfall). Baseline entsprechend von 13/1 auf 9/5 Buildings abgesenkt, siehe DevelopmentLog.
+    [int]$ExpectedHealedBuildings = 9,
+    [int]$ExpectedFailedBuildings = 5,
     # Sekundaer/informativ: wie viele der urspruenglichen BuildingParts zu geheilten bzw.
     # fehlgeschlagenen Buildings gehoerten (abgeleitete Summen, keine eigene Erfolgsmetrik mehr).
-    [int]$ExpectedHealedParts = 18,
-    [int]$ExpectedFailedParts = 1,
-    [int]$ExpectedOutputSolids = 22,
+    [int]$ExpectedHealedParts = 9,
+    [int]$ExpectedFailedParts = 10,
+    [int]$ExpectedOutputSolids = 9,
     # DESNALK0q80044Y6 (dieselbe bekannte, per Analyzer bestaetigte echte Volumenueberlappung, siehe
     # CLAUDE.md) scheitert seit der Stitching-Perfect-Matching-Ueberarbeitung (Party-Wall-Fix) bereits
     # waehrend StitchingAndBoundaryAlignment (odd-cycle in der Paritaetspropagation) statt erst bei der
-    # nachgelagerten SolidValidation-Ueberlappungspruefung -- gleiches Gebaeude, gleiche Zaehlung
-    # (13/1 Buildings, 18/1 Parts, 22 Solids), nur eine andere, ebenso gueltige Fehlerphase/-ursache.
-    [string]$ExpectedFailureProfile = 'StitchingAndBoundaryAlignment|orientation-conflict=1',
+    # nachgelagerten SolidValidation-Ueberlappungspruefung. Die vier neuen `solid-components-overlap`-
+    # Funde kommen aus der exakten Containment-Pruefung (siehe oben).
+    [string]$ExpectedFailureProfile = 'StitchingAndBoundaryAlignment|orientation-conflict=1;SolidValidation|solid-components-overlap=4',
     [int]$Decimals = 3,
     [double]$PointThreshold = 0.05,
     [double]$PlaneThreshold = 0.02,

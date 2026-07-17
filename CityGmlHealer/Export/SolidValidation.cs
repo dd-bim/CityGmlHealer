@@ -262,12 +262,18 @@ internal static class SolidValidation
 
     /// <summary>
     /// Invariante 5: keine Volumenüberlappung zwischen den Solid-Komponenten desselben Eingabe-
-    /// BuildingParts (teilen bereits denselben Anchor, siehe <see cref="SurfaceExport"/>). Heuristischer
-    /// Test (kein exakter CSG-Beweis, siehe Plan-Dokumentation): je Solid werden Flächenschwerpunkte
-    /// gebildet (Polygon-Außenringe per Ohrabschneiden trianguliert, Löcher dabei bewusst ignoriert) und per
-    /// Ray-Casting-Parität gegen alle Dreiecke des jeweils anderen Solids getestet. Berührende
-    /// Solids sind erlaubt (Schwerpunkte liegen dabei nie exakt auf der Nachbarfläche); nur ein
-    /// Schwerpunkt ECHT innerhalb eines fremden Solids gilt als Verstoß.
+    /// BuildingParts (teilen bereits denselben Anchor, siehe <see cref="SurfaceExport"/>). Je Solid
+    /// werden Flächenschwerpunkte gebildet (Polygon-Außenringe per Ohrabschneiden trianguliert, Löcher
+    /// dabei bewusst ignoriert -- reine Auswahl von Testpunkten, keine Genauigkeitsfrage) und per
+    /// Ray-Casting-Parität gegen alle Dreiecke des jeweils anderen Solids getestet. Da alle Koordinaten
+    /// nach <see cref="CoordinateRepair"/> exakt auf dem <c>Precision.Decimals</c>-Raster liegen, läuft
+    /// der eigentliche Containment-Test (anders als früher) vollständig in exakter <see cref="Int128"/>-
+    /// Ganzzahlarithmetik (<see cref="IsStrictlyInside"/>): "nahe Null" gibt es dort nicht mehr, eine
+    /// Determinante ist entweder exakt 0 (echte Entartung -- Strahl trifft Kante/Ecke exakt) oder
+    /// eindeutig positiv/negativ. Ein Flächenschwerpunkt ist selbst als rationaler Wert (Summe der
+    /// Rasterpunkte / Anzahl) exakt dargestellt, keine Rundung. Berührende Solids sind weiterhin
+    /// erlaubt (ein Schwerpunkt liegt dabei nie exakt auf der fremden Grenzfläche); nur ein Schwerpunkt
+    /// ECHT innerhalb eines fremden Solids gilt als Verstoß.
     /// </summary>
     private static bool TryValidateNoOverlap(
         in Precision precision, BuildingPart[] parts, out string reason, out int partIndexA, out int partIndexB)
@@ -277,21 +283,20 @@ internal static class SolidValidation
         partIndexB = -1;
         if (parts.Length < 2) return true;
 
-        var triangleSets = new List<(Vector256<double> A, Vector256<double> B, Vector256<double> C)>[parts.Length];
-        var centroidSets = new List<Vector256<double>>[parts.Length];
+        double scale = double.Exp10(precision.Decimals);
+        var triangleSets = new List<(VertexKey A, VertexKey B, VertexKey C)>[parts.Length];
+        var testPointSets = new List<ExactPoint>[parts.Length];
         for (int i = 0; i < parts.Length; i++)
-            CollectTrianglesAndCentroids(parts[i], out triangleSets[i], out centroidSets[i]);
-
-        double tolerance = precision.DecimalsThreshold;
+            CollectTrianglesAndCentroids(parts[i], scale, out triangleSets[i], out testPointSets[i]);
 
         for (int a = 0; a < parts.Length; a++)
         {
             for (int b = 0; b < parts.Length; b++)
             {
                 if (a == b) continue;
-                foreach (var centroid in centroidSets[a])
+                foreach (var testPoint in testPointSets[a])
                 {
-                    if (IsStrictlyInside(centroid, triangleSets[b], tolerance))
+                    if (IsStrictlyInside(testPoint, triangleSets[b]))
                     {
                         reason = "solid-components-overlap";
                         partIndexA = a;
@@ -304,13 +309,31 @@ internal static class SolidValidation
         return true;
     }
 
+    /// <summary>Ein Testpunkt als exakter rationaler Wert <c>Sum / Denominator</c> (Summe von Rasterpunkten
+    /// geteilt durch deren Anzahl) -- keine Division, damit keine Rundung entsteht.</summary>
+    private readonly record struct ExactPoint(I128Vec3 Sum, long Denominator);
+
+    private readonly record struct I128Vec3(Int128 X, Int128 Y, Int128 Z)
+    {
+        public static I128Vec3 From(VertexKey k) => new(k.X, k.Y, k.Z);
+        public static I128Vec3 operator -(I128Vec3 a, I128Vec3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static I128Vec3 operator +(I128Vec3 a, I128Vec3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static I128Vec3 operator *(I128Vec3 v, long s) => new(v.X * s, v.Y * s, v.Z * s);
+        public static I128Vec3 Cross(I128Vec3 a, I128Vec3 b) => new(
+            (a.Y * b.Z) - (a.Z * b.Y),
+            (a.Z * b.X) - (a.X * b.Z),
+            (a.X * b.Y) - (a.Y * b.X));
+        public static Int128 Dot(I128Vec3 a, I128Vec3 b) => (a.X * b.X) + (a.Y * b.Y) + (a.Z * b.Z);
+    }
+
     private static void CollectTrianglesAndCentroids(
         BuildingPart part,
-        out List<(Vector256<double> A, Vector256<double> B, Vector256<double> C)> triangles,
-        out List<Vector256<double>> centroids)
+        double scale,
+        out List<(VertexKey A, VertexKey B, VertexKey C)> triangles,
+        out List<ExactPoint> testPoints)
     {
         triangles = [];
-        centroids = [];
+        testPoints = [];
         var points = part.Points.Span;
 
         for (int i = 0; i < part.Surfaces.Length; i++)
@@ -326,29 +349,34 @@ internal static class SolidValidation
                     int start = part.PosListPointIndices[p];
                     int end = part.PosListPointIndices[p + 1];
                     if (end - start != 3) continue;
-                    var a = points[start]; var b = points[start + 1]; var c = points[start + 2];
-                    triangles.Add((a, b, c));
-                    centroids.Add((a + b + c) / 3.0);
+                    var ka = ToKey(points[start], scale);
+                    var kb = ToKey(points[start + 1], scale);
+                    var kc = ToKey(points[start + 2], scale);
+                    triangles.Add((ka, kb, kc));
+                    testPoints.Add(new ExactPoint(I128Vec3.From(ka) + I128Vec3.From(kb) + I128Vec3.From(kc), 3));
                 }
                 continue;
             }
 
             if (posListEnd <= posListStart) continue;
-            // Nur der Außenring (erste PosList der Surface) wird für diesen heuristischen Test per
-            // Ohrabschneiden trianguliert -- Löcher werden bewusst ignoriert (siehe Typ-Doku). Eine
-            // naive Fan-Triangulation (Dreiecke von Punkt 0 aus) wurde verworfen, weil sie bei
-            // KONKAVEN Grundrissen (z. B. Haupthaus mit angebautem Anbau -- genau der Fall, in dem
-            // Invariante 5 mehrere Solid-Komponenten prüft) Phantom-Dreiecke außerhalb der echten
-            // Fläche erzeugt und dadurch falsch-positive Überlappungen meldet.
+            // Nur der Außenring (erste PosList der Surface) wird für diesen Test per Ohrabschneiden
+            // trianguliert -- Löcher werden bewusst ignoriert (siehe Typ-Doku). Eine naive
+            // Fan-Triangulation (Dreiecke von Punkt 0 aus) wurde verworfen, weil sie bei KONKAVEN
+            // Grundrissen (z. B. Haupthaus mit angebautem Anbau -- genau der Fall, in dem Invariante 5
+            // mehrere Solid-Komponenten prüft) Phantom-Dreiecke außerhalb der echten Fläche erzeugt und
+            // dadurch falsch-positive Überlappungen meldet. Die Ohrabschneide-Entscheidungen selbst
+            // laufen bewusst weiter in `double` (reine Wahl EINER gültigen Zerlegung, keine
+            // Genauigkeitsfrage); erst die resultierenden Dreiecksecken werden auf das exakte Raster
+            // zurückgeführt (sie liegen ohnehin exakt darauf, siehe `CoordinateRepair`).
             int ringStart = part.PosListPointIndices[posListStart];
             int ringEnd = part.PosListPointIndices[posListStart + 1];
             int count = ringEnd - ringStart;
             if (count < 3) continue;
 
-            var centroidSum = Vector256<double>.Zero;
-            for (int k = 0; k < count; k++) centroidSum += points[ringStart + k];
-            centroids.Add(centroidSum / count);
-            AddFaceViaEarClipping(points, ringStart, count, triangles);
+            var sum = new I128Vec3(0, 0, 0);
+            for (int k = 0; k < count; k++) sum += I128Vec3.From(ToKey(points[ringStart + k], scale));
+            testPoints.Add(new ExactPoint(sum, count));
+            AddFaceViaEarClipping(points, ringStart, count, scale, triangles);
         }
     }
 
@@ -360,12 +388,12 @@ internal static class SolidValidation
     /// abschneiden.
     /// </summary>
     private static void AddFaceViaEarClipping(
-        ReadOnlySpan<Vector256<double>> points, int start, int count,
-        List<(Vector256<double> A, Vector256<double> B, Vector256<double> C)> triangles)
+        ReadOnlySpan<Vector256<double>> points, int start, int count, double scale,
+        List<(VertexKey A, VertexKey B, VertexKey C)> triangles)
     {
         if (count == 3)
         {
-            triangles.Add((points[start], points[start + 1], points[start + 2]));
+            triangles.Add((ToKey(points[start], scale), ToKey(points[start + 1], scale), ToKey(points[start + 2], scale)));
             return;
         }
 
@@ -424,7 +452,8 @@ internal static class SolidValidation
                 }
                 if (anyInside) continue;
 
-                triangles.Add((points[start + iPrev], points[start + iCurr], points[start + iNext]));
+                triangles.Add((
+                    ToKey(points[start + iPrev], scale), ToKey(points[start + iCurr], scale), ToKey(points[start + iNext], scale)));
                 remaining.RemoveAt(i);
                 clipped = true;
                 break;
@@ -432,7 +461,8 @@ internal static class SolidValidation
             if (!clipped) break; // numerisch entartet -- verbleibendes Restpolygon wird verworfen.
         }
         if (remaining.Count == 3)
-            triangles.Add((points[start + remaining[0]], points[start + remaining[1]], points[start + remaining[2]]));
+            triangles.Add((
+                ToKey(points[start + remaining[0]], scale), ToKey(points[start + remaining[1]], scale), ToKey(points[start + remaining[2]], scale)));
     }
 
     private static bool PointInTriangle2D(
@@ -450,64 +480,97 @@ internal static class SolidValidation
     }
 
     /// <summary>
-    /// Fünf fest verdrahtete, möglichst unterschiedliche Strahlrichtungen für <see cref="IsStrictlyInside"/>
-    /// -- keine Achsenausrichtung, um Kanten-/Eckfälle des Zieldreiecksnetzes zu vermeiden.
+    /// Acht fest verdrahtete, unterschiedliche ganzzahlige Strahlrichtungen für
+    /// <see cref="IsStrictlyInside"/> -- keine Achsenausrichtung, um exakte Kanten-/Eckentartungen bei
+    /// den in LOD2-Daten häufigen achsen-/ebenenparallelen Flächen möglichst zu vermeiden. Da die
+    /// Prüfung jetzt exakt ist, dient die Liste nicht mehr als Mehrheits-/Konsensvotum, sondern als
+    /// Fallback-Kette: die erste Richtung, die für KEIN Dreieck exakt entartet (Strahl trifft Kante
+    /// oder Ecke exakt, oder Testpunkt liegt exakt in der Dreiecksebene), liefert das Ergebnis.
     /// </summary>
-    private static readonly Vector256<double>[] ContainmentRayDirections =
+    private static readonly (long X, long Y, long Z)[] ContainmentRayDirections =
     [
-        Normalize(Vector256.Create(1.0, 1.0, 1.0, 0.0)),
-        Normalize(Vector256.Create(1.0, -1.0, 1.0, 0.0)),
-        Normalize(Vector256.Create(-1.0, 1.0, -1.0, 0.0)),
-        Normalize(Vector256.Create(0.123, 0.877, 0.456, 0.0)),
-        Normalize(Vector256.Create(-0.552, 0.201, 0.809, 0.0)),
+        (1, 1, 1),
+        (1, -1, 2),
+        (-2, 1, 1),
+        (3, -5, 7),
+        (-7, 4, -9),
+        (5, 6, -11),
+        (13, -17, 19),
+        (-23, 29, 31),
     ];
 
-    private static Vector256<double> Normalize(Vector256<double> v) => v / Math.Sqrt(Vector256.Dot(v, v));
-
     /// <summary>
-    /// Ein einzelner Ray-Cast ist an Kanten/Ecken des Ziel-Dreiecksnetzes numerisch instabil --
-    /// gerade bei sich BERÜHRENDEN (nicht überlappenden) Solids liegt ein Flächenschwerpunkt oft nahe
-    /// genug an der fremden Grenzfläche, dass bereits eine einzelne Strahlrichtung eine inkonsistente
-    /// Parität liefern kann (empirisch an TestKlein-Mehrfach-Solid-Fällen beobachtet: 3 von 5 Richtungen
-    /// "innen", 2 von 5 "außen" für einen tatsächlich nur berührenden Fall). Deshalb gilt ein Punkt nur
-    /// dann als ECHT innerhalb, wenn ALLE Richtungen aus <see cref="ContainmentRayDirections"/>
-    /// übereinstimmend eine ungerade Kreuzungszahl liefern.
+    /// Exakter Containment-Test: alle Koordinaten (Dreiecksecken UND der rationale Testpunkt
+    /// <c>Sum / Denominator</c>) sind ganzzahlig bzw. exakte Brüche über gemeinsamen Nenner, daher ist
+    /// jede Orientierungs-Determinante entweder exakt 0 (echte Entartung) oder eindeutig positiv/negativ
+    /// -- anders als mit `double` gibt es kein "nahe Null"-Rauschen mehr, das eine Berührung von einer
+    /// echten Überlappung numerisch ununterscheidbar machen könnte. Pro Dreieck wird geprüft, ob der
+    /// UNENDLICHE Strahl (Ursprung Testpunkt, Richtung <c>direction</c>) die Dreiecksebene VORWÄRTS
+    /// (t&gt;0) innerhalb des Dreiecks schneidet, per Vorzeichen von vier Determinanten (Orientierung des
+    /// Testpunkts zur Ebene, Vorwärtsrichtung über das Vorzeichen von <c>Normal·Richtung</c>, und drei
+    /// Kantentests) -- äquivalent zum klassischen Signed-Volume-Segment-Dreieck-Test, aber ohne je einen
+    /// konkreten "weit entfernten" zweiten Punkt zu benötigen (der bei sehr großen Gebäuden zu
+    /// Ganzzahlüberlauf führen könnte): die Herleitung zeigt, dass sowohl die drei Kantentests als auch
+    /// der Vorwärtstest allein aus <c>direction</c>, dem Dreieck und dem Testpunkt-Bruch folgen, ohne
+    /// einen zusätzlichen Skalierungsfaktor.
     /// </summary>
     private static bool IsStrictlyInside(
-        Vector256<double> point,
-        List<(Vector256<double> A, Vector256<double> B, Vector256<double> C)> triangles,
-        double tolerance)
+        ExactPoint point, List<(VertexKey A, VertexKey B, VertexKey C)> triangles)
     {
-        foreach (var direction in ContainmentRayDirections)
+        var sumP = point.Sum;
+        long denom = point.Denominator;
+
+        foreach (var (dx, dy, dz) in ContainmentRayDirections)
         {
+            var direction = new I128Vec3(dx, dy, dz);
             int crossings = 0;
+            bool degenerate = false;
+
             foreach (var (a, b, c) in triangles)
-                if (RayIntersectsTriangle(point, direction, a, b, c, out double t) && t > tolerance)
-                    crossings++;
-            if ((crossings % 2) == 0) return false;
+            {
+                var va = I128Vec3.From(a);
+                var vb = I128Vec3.From(b);
+                var vc = I128Vec3.From(c);
+                var edge1 = vb - va;
+                var edge2 = vc - va;
+
+                var normal = I128Vec3.Cross(edge1, edge2);
+                Int128 normalDotDirection = I128Vec3.Dot(normal, direction);
+                if (normalDotDirection == 0) continue; // Strahl parallel zur Dreiecksebene -- kein Schnitt.
+
+                // sign(spDet) == sign(Orient3D(a, b, c, point)) -- p als (Sum - denom*a)/denom eingesetzt,
+                // der positive Nenner denom^2 wird beim Vorzeichenvergleich weggekürzt.
+                Int128 spDet = Determinant(edge1, edge2, sumP - (va * denom));
+                if (spDet == 0) { degenerate = true; break; } // Testpunkt liegt exakt in der Ebene.
+
+                int sp = SignOf(spDet);
+                int sNormalDirection = SignOf(normalDotDirection);
+                if (sp == sNormalDirection) continue; // Schnitt läge bei t<0, also hinter dem Strahlursprung.
+
+                Int128 s1 = Determinant(direction, (va * denom) - sumP, (vb * denom) - sumP);
+                Int128 s2 = Determinant(direction, (vb * denom) - sumP, (vc * denom) - sumP);
+                Int128 s3 = Determinant(direction, (vc * denom) - sumP, (va * denom) - sumP);
+                if (s1 == 0 || s2 == 0 || s3 == 0) { degenerate = true; break; } // Strahl trifft Kante/Ecke exakt.
+
+                if (SignOf(s1) == SignOf(s2) && SignOf(s2) == SignOf(s3)) crossings++;
+            }
+
+            if (degenerate) continue; // diese Richtung ist für diesen Punkt entartet -- naechste versuchen.
+            return (crossings % 2) != 0;
         }
-        return true;
+
+        // Alle acht Kandidatenrichtungen exakt entartet -- praktisch nie erwartet (würde erfordern, dass
+        // der Testpunkt bzw. der Strahl für ALLE acht Richtungen gleichzeitig exakt auf einer fremden
+        // Kante/Ebene liegt). Konservativ als "nicht innen" werten, statt einen Fehlalarm zu riskieren.
+        return false;
     }
 
-    /// <summary>Möller–Trumbore-Schnitttest, ohne Kulling (beide Dreiecksseiten zählen als Treffer).</summary>
-    private static bool RayIntersectsTriangle(
-        Vector256<double> origin, Vector256<double> direction,
-        Vector256<double> a, Vector256<double> b, Vector256<double> c, out double t)
-    {
-        t = 0;
-        var edge1 = b - a;
-        var edge2 = c - a;
-        var h = direction.CrossProduct(edge2);
-        double det = Vector256.Dot(edge1, h);
-        if (Math.Abs(det) < 1e-12) return false;
-        double invDet = 1.0 / det;
-        var s = origin - a;
-        double u = invDet * Vector256.Dot(s, h);
-        if (u < 0 || u > 1) return false;
-        var q = s.CrossProduct(edge1);
-        double v = invDet * Vector256.Dot(direction, q);
-        if (v < 0 || u + v > 1) return false;
-        t = invDet * Vector256.Dot(edge2, q);
-        return true;
-    }
+    private static int SignOf(Int128 v) => v > 0 ? 1 : v < 0 ? -1 : 0;
+
+    /// <summary>Skalares Dreifachprodukt <c>row1 · (row2 × row3)</c>, d. h. die 3x3-Determinante mit den
+    /// drei Vektoren als Zeilen.</summary>
+    private static Int128 Determinant(I128Vec3 row1, I128Vec3 row2, I128Vec3 row3) =>
+        (row1.X * ((row2.Y * row3.Z) - (row2.Z * row3.Y)))
+        - (row1.Y * ((row2.X * row3.Z) - (row2.Z * row3.X)))
+        + (row1.Z * ((row2.X * row3.Y) - (row2.Y * row3.X)));
 }
