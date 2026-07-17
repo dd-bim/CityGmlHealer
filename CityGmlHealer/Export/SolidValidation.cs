@@ -8,9 +8,12 @@ using System.Runtime.Intrinsics;
 namespace CityGmlHealer.Export;
 
 /// <summary>
-/// DEBUG-only Nachprüfung der Solid-Validierungs-Invarianten (CLAUDE.md) auf dem tatsächlich
-/// EXPORTIERTEN <see cref="BuildingPart"/>-Ergebnis -- unabhängig vom internen <c>SolidMesh</c>-Zustand,
-/// damit auch Export-eigene Fehler (Ring-Sammlung, Loch-Zuordnung, Dreiecks-Export) erfasst werden.
+/// Nachprüfung der Solid-Validierungs-Invarianten (CLAUDE.md) auf dem tatsächlich EXPORTIERTEN
+/// <see cref="BuildingPart"/>-Ergebnis -- unabhängig vom internen <c>SolidMesh</c>-Zustand, damit auch
+/// Export-eigene Fehler (Ring-Sammlung, Loch-Zuordnung, Dreiecks-Export) erfasst werden. Läuft seit
+/// 17. Juli 2026 in JEDER Konfiguration (der Aufruf in <c>Healer.cs</c> ist nicht mehr <c>#if DEBUG</c>-
+/// gated, siehe CLAUDE.md/DevelopmentLog) -- der dokumentierte Produktionspfad ist Release/ReadyToRun,
+/// ein als erfolgreich gemeldetes BuildingPart muss also auch dort tatsächlich korrekt sein.
 /// Prüft: (1) water-tight, (2) konsistente Außenorientierung, (3) Planarität der Polygon-Surfaces,
 /// (5) keine Volumenüberlappung zwischen den Solid-Komponenten desselben Eingabe-BuildingParts
 /// (Invariante 4 ist bereits durch <see cref="SurfaceExport"/> selbst erzwungen).

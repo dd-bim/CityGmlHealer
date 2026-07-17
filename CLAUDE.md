@@ -22,7 +22,7 @@ dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-thresh
 
 - Argumente: Ordner mit `*.gml`-Dateien (Pflicht), `--decimals`, `--point-threshold`, `--plane-threshold`, `--functions` (optional; kommagetrennte CityGML-Gebäudefunktions-Codes, z. B. `1000,1100`; wird `--functions` weggelassen, werden alle enthaltenen Gebäude eingelesen und repariert), `--verify` (SQLite-Integrität nach dem Lauf prüfen), `--metrics[=<pfad>]` (Timing-/Allokations-/Workload-Metriken schreiben).
 - `--obj` (Default **aus**): schreibt Source-/Healed-Wavefront-OBJ-Analysedateien neben die GML-Eingabe. Ohne dieses Flag entfällt diese Ausgabe auch im Release-Batch (`DDn`) komplett — spürbar schneller bei großen Läufen. `tools/Test-CityGmlHealer.ps1` setzt `--obj` immer, weil es die OBJ-Anzahl gegen die BuildingPart-Anzahl prüft.
-- Das Testprojekt `CityGmlHealer.Tests` enthält 29 MSTest-Regressionsprüfungen im Debug-Build, davon 2 `#if DEBUG`-gated (prüfen `Export.SolidValidation`, die selbst komplett `#if DEBUG` ist -- siehe `SolidValidationTests.cs`); im Release-Build sind es entsprechend 27.
+- Das Testprojekt `CityGmlHealer.Tests` enthält 29 MSTest-Regressionsprüfungen (Debug und Release, x64).
 - Zielframework ist **net10.0** (CityGmlGeometry) bzw. **net10.0-windows** (übrige Projekte, wegen `SQLitePCLRaw.bundle_winsqlite3`). Nur x64.
 - Reale Startargumente für das Debugging stehen in `citygml2sqlite/Properties/launchSettings.json` (verweist auf lokale Testdaten unter `E:\Arbeit\...`).
 
@@ -66,11 +66,19 @@ Der Code ist bewusst auf Performance getrimmt — beim Bearbeiten diesen Stil be
 
 ## Solid-Validierungs-Invarianten
 
-Das Ziel jeder Heilung ist ein **geometrisch valides Solid**. Folgende Bedingungen sind nicht verhandelbar und werden zumindest im DEBUG-Build verifiziert und protokolliert.
+Das Ziel jeder Heilung ist ein **geometrisch valides Solid**. Folgende Bedingungen sind nicht verhandelbar und werden verifiziert und protokolliert.
 
-Invarianten 1, 2, 3 und 5 werden geprüft in `CityGmlHealer/Export/SolidValidation.cs` (komplett
-`#if DEBUG`, wie `HealerDiagnostics`), eingehängt in `Healer.Heal` direkt nach erfolgreichem
-`SurfaceExport`. Ein Verstoß lässt den Heal-Vorgang hart scheitern (`HealingPhase.SolidValidation`,
+Invarianten 1, 2, 3 und 5 werden geprüft in `CityGmlHealer/Export/SolidValidation.cs`, eingehängt in
+`Healer.Heal` direkt nach erfolgreichem `SurfaceExport`. Seit 17. Juli 2026 läuft dieser Aufruf in
+**jeder Konfiguration** (nicht mehr nur DEBUG): der dokumentierte Produktionspfad ist der getrimmte
+Release/ReadyToRun-Build (siehe `doc/PerformanceBaseline.md`), und ein als erfolgreich gemeldetes
+BuildingPart muss auch DORT tatsächlich korrekt sein, nicht nur bei einem manuellen DEBUG-
+Verifikationslauf. `SolidValidation.cs` selbst war nie `#if DEBUG`-gated -- nur der Aufruf in
+`Healer.cs` war es, vermischt mit den (weiterhin `#if DEBUG`-only) `HealerDiagnostics`-Zählern; beide
+sind jetzt sauber getrennt. Kostenpunkt gegen den vollen `DDn`-Datensatz im Release-Build: +4,7 %
+Laufzeit, +2,2 % Allokationen (siehe `doc/DevelopmentLog.md`) -- dafür werden 6.210 vorher unentdeckt
+als "gültig" in die SQLite-Datenbank geschriebene, tatsächlich invalide Buildings jetzt korrekt
+zurückgewiesen. Ein Verstoß lässt den Heal-Vorgang hart scheitern (`HealingPhase.SolidValidation`,
 Gründe `solid-not-watertight`, `solid-orientation-conflict`, `solid-surface-not-planar`,
 `solid-components-overlap`) statt nur gezählt zu werden, damit ein als erfolgreich gemeldetes
 BuildingPart tatsächlich korrekt ist. Geprüft wird immer das EXPORTIERTE `BuildingPart[]`-Ergebnis,
@@ -210,15 +218,23 @@ git diff --check
 9 Ausgabe-Solids geheilt; 5 verbleibende Fehler sind allesamt verifizierte echte Datenfehler (1x
 `orientation-conflict`, 4x `solid-components-overlap` seit der Umstellung von Invariante 5 auf exakte
 Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 29/29 MSTest-Regressionsprüfungen
-im Debug-Build erfolgreich (27/27 im Release-Build, siehe Hinweis zu `#if DEBUG`-gated Tests oben).
+erfolgreich (Debug und Release, x64) -- `SolidValidation` läuft seit demselben Tag in beiden
+Konfigurationen (siehe Abschnitt „Solid-Validierungs-Invarianten"), daher keine Konfigurationsdifferenz
+mehr bei der Testanzahl.
 
-**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand:** 1.449 von 82.937 Buildings
-fehlgeschlagen (1,75 %), gegenüber 0,24 % vor der Building-weiten Heilung. Der Anstieg wurde per
+**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand:** 6.736 von 82.937 Buildings
+fehlgeschlagen (8,12 %) im jetzt maßgeblichen Release-Build (vorher unbemerkt, da `SolidValidation` dort
+nicht lief -- der reine Pipeline-Fehleranteil ohne diese Invarianten liegt bei 526/82.937, 0,63 %,
+identisch zum alten `DEBUG`-Build-Wert vor Punkt 26 in `doc/DevelopmentLog.md`). Der Anstieg wurde per
 Stichprobe verifiziert: er deckt überwiegend echte, vorher durch andere Fehler verdeckte
 Geometriedefekte in den Rohdaten auf (siehe `doc/DevelopmentLog.md`) und ist kein neuer Pipeline-Bug.
-Größte Fehlerkategorien: `solid-components-overlap` (~867), `orientation-conflict` (~217, nur
-Diagnose verbessert, siehe unten). Release-Performance (Laufzeit/Allokationen) gegen
-`doc/PerformanceBaseline.md` wurde seit der Building-weiten Heilung noch nicht neu gemessen.
+Größte Fehlerkategorie seit der Int128-Umstellung von Invariante 5 (17. Juli 2026): `solid-components-
+overlap` (6.154, vorher ~867 mit der alten `double`-Konsens-Heuristik -- Faktor ~7, siehe
+`doc/DevelopmentLog.md`), danach `orientation-conflict` (217, nur Diagnose verbessert, siehe unten).
+Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde seit der
+Building-weiten Heilung noch nicht formell neu gemessen; der isolierte Zusatzkosten von
+`SolidValidation` im Release-Build wurde separat gemessen (+4,7 % Laufzeit, +2,2 % Allokationen auf dem
+vollen `DDn`-Datensatz, siehe `doc/DevelopmentLog.md`).
 
 **Wichtigster offener Punkt (Algorithmus-Lücke, keine Datenqualität):** Zwei BuildingParts desselben
 Buildings sollen nur dann vom Stitching zu einem gemeinsamen Solid zusammengefasst werden, wenn dies
@@ -255,10 +271,11 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
 - `TestFehler/README.md`s Fehlertabelle ist veraltet; ein vollständiger Refresh steht noch aus.
 - Release-Performance-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` seit der
   Building-weiten Heilung steht noch aus.
-- Die exakte Int128-Fassung von Invariante 5 (17. Juli 2026) wurde bisher nur gegen `TestKlein`
-  validiert. Ein voller `DDn`-Lauf steht noch aus; die oben genannten DDn-Zahlen sind entsprechend
-  veraltet und dürften bei `solid-components-overlap` weiter steigen (echte, vorher unentdeckte
-  Funde), siehe `doc/DevelopmentLog.md`.
+- `solid-components-overlap` ist seit der Int128-Umstellung und der Aktivierung von `SolidValidation`
+  im Release-Build mit 6.154 von 6.736 DDn-Fehlern (91 %) die mit Abstand größte Einzelursache. Root-
+  Cause-Fixes dafür (echte Datenfehler in den Rohdaten, siehe `doc/DevelopmentLog.md`) sind bewusst
+  noch nicht angegangen -- bisherige Stichproben zeigen ausnahmslos echte, substantielle
+  Volumenüberlappungen, kein Validator-Fehlalarm.
 
 ## Relevante Einstiegspunkte
 

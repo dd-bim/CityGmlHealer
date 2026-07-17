@@ -259,7 +259,12 @@ public static class Healer
                 if (healedBuildingParts.Length > 1)
                     HealerDiagnostics.MultiSolidBuildingParts++;
             }
+#endif
 
+            // Läuft bewusst in JEDER Konfiguration (nicht mehr nur DEBUG, siehe CLAUDE.md/DevelopmentLog):
+            // ein als erfolgreich gemeldetes BuildingPart muss auch im Produktionspfad (Release/ReadyToRun,
+            // siehe doc/PerformanceBaseline.md) tatsächlich korrekt sein, nicht nur bei einem manuellen
+            // DEBUG-Verifikationslauf.
             currentPhase = HealingPhase.SolidValidation;
             if (!Export.SolidValidation.TryValidate(in precision, healedBuildingParts, out var validationFailure))
                 return HealingResult.FailureForBuilding(building, HealingStatus.Failed, currentPhase,
@@ -267,7 +272,7 @@ public static class Healer
                     new QualityParameter("part", Invariant(validationFailure.PartIndex)),
                     new QualityParameter("surface", Invariant(validationFailure.SurfaceIndex)),
                     new QualityParameter("otherPart", Invariant(validationFailure.OtherPartIndex)));
-#endif
+
             return HealingResult.Success(healedBuildingParts);
         }
         catch (Exception ex)

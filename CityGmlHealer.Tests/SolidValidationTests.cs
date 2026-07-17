@@ -14,19 +14,17 @@ namespace CityGmlHealer.Tests;
 /// TestKlein-/DDn-Integrationsläufe, keine dedizierten Unit-Tests. Seit der Umstellung auf exakte
 /// Int128-Ganzzahlarithmetik (17. Juli 2026, siehe CLAUDE.md/DevelopmentLog) deckt der zweite Test
 /// gezielt den Fall ab, der die Umstellung ausgelöst hat: ein Solid, das ein anderes vollständig
-/// enthält, dabei aber an EINER Fläche exakt dessen Rand berührt. Die beiden Fehlschlags-Tests sind
-/// bewusst <c>#if DEBUG</c>-gated: <c>SolidValidation</c> selbst ist komplett <c>#if DEBUG</c> (siehe
-/// CLAUDE.md), im Release-Build wird die Überlappung also gar nicht geprüft und dieselbe Eingabe
-/// "heilt" absichtlich trotzdem -- das ist kein Testfehler, sondern das dokumentierte Verhalten der
-/// Komponente. Die dritte (Erfolgs-)Prüfung gilt dagegen unabhängig von der Konfiguration, da sie in
-/// BEIDEN Fällen erfolgreich heilen soll.
+/// enthält, dabei aber an EINER Fläche exakt dessen Rand berührt. <c>SolidValidation</c> läuft seit
+/// demselben Tag in JEDER Konfiguration (Aufruf in <c>Healer.cs</c> nicht mehr <c>#if DEBUG</c>-gated
+/// -- der dokumentierte Produktionspfad ist Release/ReadyToRun, siehe CLAUDE.md/PerformanceBaseline.md,
+/// ein erfolgreich gemeldetes BuildingPart muss also auch DORT tatsächlich korrekt sein), alle drei
+/// Tests hier gelten daher unabhängig von der Build-Konfiguration.
 /// </summary>
 [TestClass]
 public sealed class SolidValidationTests
 {
     private static readonly Precision Precision = new(3, 0.05, 0.02);
 
-#if DEBUG
     [TestMethod]
     public void DeeplyOverlappingSolidsFailWithComponentsOverlap()
     {
@@ -66,7 +64,6 @@ public sealed class SolidValidationTests
         Assert.AreEqual(HealingPhase.SolidValidation, result.FailedPhase);
         StringAssert.Contains(result.ToLogString(), "reason=solid-components-overlap");
     }
-#endif
 
     [TestMethod]
     public void SolidRestingFlushOnTopOfAnotherWithoutPenetrationHealsSuccessfully()
