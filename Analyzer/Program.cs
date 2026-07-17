@@ -8,6 +8,19 @@ using System.Runtime.Intrinsics;
 
 namespace Analyzer;
 
+/// <summary>
+/// Manuelles Diagnosewerkzeug: heilt gezielte Buildings (per <c>gml:id</c>) aus einer GML-Datei und
+/// gibt detaillierte Zwischenschritte aus. Aufruf: <c>dotnet run --project Analyzer -- ID1 ID2 ...</c>.
+/// Env-Variablen: <c>GML_PATH</c> (Default <c>TestFehler.gml</c>, der kuratierte Analyse-Datensatz,
+/// siehe CLAUDE.md), <c>SURFACE_INFO=idx1,idx2,...</c> (Block-Metadaten dumpen),
+/// <c>DEEP=1</c> (<see cref="Investigate"/>, inkl. <c>PROBE_EDGE=&lt;halfEdge&gt;</c> für einen
+/// gezielten Twin-Check direkt nach <c>SurfaceIngest</c>), <c>STACK_TRACE=1</c>
+/// (<see cref="RunWithStackTrace"/>), <c>RING_DUMP=block,start</c>
+/// (<see cref="DumpRingAfterFullPipeline"/>), <c>TRIANGLE_DUMP=block,triangle</c>
+/// (<see cref="DumpTriangleAfterFullPipeline"/>). Die Diagnosewerkzeuge außer dem initialen
+/// <see cref="Healer.Heal"/>-Aufruf arbeiten weiterhin pro EINZELNEM BuildingPart (siehe Kommentar in
+/// <see cref="Main"/>), nicht Building-weit.
+/// </summary>
 internal class Program
 {
     static void Main(string[] args)
@@ -16,7 +29,13 @@ internal class Program
             ?? @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml";
         var precision = new Precision(3, 0.05, 0.02);
 
-        string[] targetIds = args.Length > 0 ? args : ["DESNALK0q5003Mfg", "DESNALK0q5003MBo"];
+        if (args.Length == 0)
+        {
+            Console.WriteLine("Usage: dotnet run --project Analyzer -- <gml:id> [<gml:id> ...]");
+            Console.WriteLine($"  (GML_PATH={gmlPath})");
+            return;
+        }
+        string[] targetIds = args;
 
         if (!ReadCityGml.TryOpenCityGmlFile(in precision, gmlPath, ["1000", "1100", "9998"],
             out var reader, out var readFailure))
