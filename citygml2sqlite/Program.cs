@@ -89,6 +89,19 @@ internal class Program
             Console.WriteLine($"Temporary database created at: {temporaryDbPath}");
             Console.WriteLine("Healer engine: CityGmlHealer");
 
+#if DEBUG
+            const string buildConfiguration = "Debug";
+#else
+            const string buildConfiguration = "Release";
+#endif
+            // Lauf-Metadaten (Quality ADE-"Validation"-Objekt): dokumentiert Tool/Version/Toleranzen
+            // dieses Laufs in der Datenbank selbst -- ohne sie sind archivierte Quality-Ergebnisse
+            // nicht interpretierbar.
+            WriteSqlite.WriteValidationMetadata(connection, in precision, buildingFunctions,
+                gmlFolderPath, toolName: "CityGmlHealer",
+                toolVersion: typeof(Program).Assembly.GetName().Version?.ToString() ?? "unknown",
+                configuration: buildConfiguration);
+
             try
             {
                 using (connection)

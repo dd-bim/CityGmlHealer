@@ -42,6 +42,10 @@ public static class ValidateSqlite
                 Count(connection, "InvalidGeometryWithValidPosList",
                     "select count(*) from SurfaceGeometries g join PosLists p on p.SurfaceGeometryId=g.Id " +
                     "where g.IsValid=0 and p.IsValid=1"),
+                // Quality ADE-"Validation"-Objekt (Stufe C): genau EINE Lauf-Metadaten-Zeile je
+                // Datenbank -- ohne sie sind die Quality-Ergebnisse (Toleranzen!) nicht interpretierbar.
+                Count(connection, "MissingValidationMetadata",
+                    "select case when (select count(*) from Validations)=1 then 0 else 1 end"),
             };
 
             result = new SqliteValidationResult(

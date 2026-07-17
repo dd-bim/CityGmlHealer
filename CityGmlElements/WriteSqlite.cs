@@ -40,6 +40,10 @@ public static class WriteSqlite
         create table RepairActions(Id integer primary key, OwnerType text not null, OwnerId integer not null,
             OwnerSubIndex integer not null default -1, Code text not null, Outcome text not null, Stage text not null,
             TargetKind text not null, TargetGmlId text, ResolvedIssueCodes text, Parameters text);
+        create table Validations(Id integer primary key, ToolName text not null, ToolVersion text not null,
+            Configuration text not null, CreatedAt text not null, Decimals integer not null,
+            PointThreshold real not null, PlaneThreshold real not null, BuildingFunctions text,
+            InputDirectory text not null);
         """;
 
     private const string IndexSchema = """
@@ -316,6 +320,43 @@ public static class WriteSqlite
         {
             connection?.Dispose(); connection = null!; return false;
         }
+    }
+
+    /// <summary>
+    /// Schreibt die Lauf-Metadaten dieses Imports (das „Validation"-Objekt der CityGML Quality ADE,
+    /// Stufe C): Tool, Version, Build-Konfiguration, Zeitstempel und vor allem die TOLERANZEN
+    /// (`decimals`, point-/plane-threshold) sowie den Funktionsfilter. Ohne diese Zeile sind die
+    /// QualityIssues/RepairActions einer archivierten Datenbank nicht interpretierbar -- jede
+    /// Distanz-/Planaritäts-/Raster-Aussage hängt von den Toleranzen des Laufs ab. Genau EINE Zeile
+    /// je Datenbank (ein Lauf erzeugt eine Datenbank); `ValidateSqlite` erzwingt das per Invariante.
+    /// </summary>
+    public static void WriteValidationMetadata(
+        SqliteConnection connection, in Precision precision, string[] buildingFunctions,
+        string inputDirectory, string toolName, string toolVersion, string configuration)
+    {
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            "insert into Validations(ToolName,ToolVersion,Configuration,CreatedAt,Decimals," +
+            "PointThreshold,PlaneThreshold,BuildingFunctions,InputDirectory) " +
+            "values(@tool,@version,@configuration,@created,@decimals,@point,@plane,@functions,@input)";
+        command.Parameters.AddWithValue("@tool", toolName);
+        command.Parameters.AddWithValue("@version", toolVersion);
+        command.Parameters.AddWithValue("@configuration", configuration);
+        command.Parameters.AddWithValue("@created",
+            DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("@decimals", precision.Decimals);
+        command.Parameters.AddWithValue("@point", precision.PointThreshold);
+        command.Parameters.AddWithValue("@plane", precision.PlaneThreshold);
+        // NULL = kein Funktionsfilter (alle Gebäude eingelesen) -- unterscheidbar von einer leeren Liste.
+        command.Parameters.AddWithValue("@functions", buildingFunctions.Length == 0
+            ? DBNull.Value
+            : string.Join(',', buildingFunctions));
+        command.Parameters.AddWithValue("@input", inputDirectory);
+        if (command.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("Validation metadata insert did not affect exactly one row.");
+        transaction.Commit();
     }
 
     /// <summary>

@@ -22,7 +22,7 @@ dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-thresh
 
 - Argumente: Ordner mit `*.gml`-Dateien (Pflicht), `--decimals`, `--point-threshold`, `--plane-threshold`, `--functions` (optional; kommagetrennte CityGML-Gebäudefunktions-Codes, z. B. `1000,1100`; wird `--functions` weggelassen, werden alle enthaltenen Gebäude eingelesen und repariert), `--verify` (SQLite-Integrität nach dem Lauf prüfen), `--metrics[=<pfad>]` (Timing-/Allokations-/Workload-Metriken schreiben).
 - `--obj` (Default **aus**): schreibt Source-/Healed-Wavefront-OBJ-Analysedateien neben die GML-Eingabe. Ohne dieses Flag entfällt diese Ausgabe auch im Release-Batch (`DDn`) komplett — spürbar schneller bei großen Läufen. `tools/Test-CityGmlHealer.ps1` setzt `--obj` immer, weil es die OBJ-Anzahl gegen die BuildingPart-Anzahl prüft.
-- Das Testprojekt `CityGmlHealer.Tests` enthält 30 MSTest-Regressionsprüfungen (Debug und Release, x64).
+- Das Testprojekt `CityGmlHealer.Tests` enthält 31 MSTest-Regressionsprüfungen (Debug und Release, x64).
 - Zielframework ist **net10.0** (CityGmlGeometry) bzw. **net10.0-windows** (übrige Projekte, wegen `SQLitePCLRaw.bundle_winsqlite3`). Nur x64.
 - Reale Startargumente für das Debugging stehen in `citygml2sqlite/Properties/launchSettings.json` (verweist auf lokale Testdaten unter `E:\Arbeit\...`).
 
@@ -41,7 +41,7 @@ Vier Projekte mit klarer Schichtung (Abhängigkeiten von unten nach oben):
    - **Building-weites Koordinatensystem:** `Building` trägt selbst `Anchor`/`Min`/`Max`/`Points`/`BuildingPartPointOffsets`. `Building.Points` ist das EINE physische Backing-Array aller Punkte aller seiner `BuildingPart`s (in Teile-Reihenfolge konkateniert); `BuildingPartPointOffsets` ist der CSR-Bereichsindex, der jedem Teil seinen Abschnitt zuweist. `BuildingPart.Points` ist dadurch kein eigenes Array mehr, sondern `ReadOnlyMemory<Vector256<double>>` — eine kopierfreie Sicht auf genau diesen Abschnitt. Alle Teile eines Buildings teilen so denselben, auf `Precision.Decimals` gerundeten Anchor (`BuildingPart.Anchor == Building.Anchor` für jedes Teil). `ReadCityGml.XmlReader.cs` liest dafür zweistufig: `CreateBuildingPart` liefert zunächst ABSOLUTE (unverschobene) Koordinaten je Teil, `TryReadBuilding` bildet danach die kombinierte BoundingBox über alle Teile, bestimmt den gemeinsamen Anchor und verschiebt/schreibt alle Punkte in einem Rutsch (`ApplyBuildingAnchor`). Diese vier Building-Felder gelten nur für den EINGELESENEN Zustand -- nach dem Healen ersetzt der Aufrufer `BuildingParts` per `with`-Ausdruck, ohne sie nachzuführen. Motivation: Solid-Komponenten verschiedener Input-BuildingParts desselben Gebäudes sind dadurch direkt vergleichbar.
    - `ReadCityGml`: XML-Parsing (LINQ to XML, versionsneutral über lokale Namen; getestete Building-Namespaces: 1.0, 2.0 und 3.0), filtert Gebäude nach Funktionscodes. Liest genau eine Geometrie je Surface (`gml:Polygon` oder best-effort `gml:TriangulatedSurface`); ein zweites Vorkommen wird nicht gelesen, nur als Issue vermerkt.
    - `Quality/`: versionsneutrales, an die CityGML Quality ADE angelehntes Modell aus `QualityResult`, lokalisierten `QualityIssue`s und getrennten `RepairAction`s. `GeometryTargetKind` kennt `SurfaceGeometry` und `PosList` als eigene Zielebenen; `GeometryTarget` entsprechend `GeometryIndex`/`PosListIndex`.
-   - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3). Dreistufiges Schema `Surfaces` → `SurfaceGeometries` (mit `GeometryTypeId`-Lookup, analog zu `SurfaceTypes`) → `PosLists` — spiegelt das DTO-Modell 1:1, keine eigene `Polygons`-Tabelle mehr.
+   - `WriteSqlite`: SQLite-Persistenz (Microsoft.Data.Sqlite mit winsqlite3). Dreistufiges Schema `Surfaces` → `SurfaceGeometries` (mit `GeometryTypeId`-Lookup, analog zu `SurfaceTypes`) → `PosLists` — spiegelt das DTO-Modell 1:1, keine eigene `Polygons`-Tabelle mehr. Zusätzlich `QualityIssues`/`RepairActions` (Owner-Referenz + Target + JSON-Parameter) und `Validations` (genau eine Lauf-Metadaten-Zeile, siehe „Fehler- und Qualitätsmodell“).
 
 3. **CityGmlHealer** — der eigentliche Heilungsalgorithmus.
    - `Healer.Heal(...)`: globale Pipeline aus Dedup/Plane-Fit, Surface-Ingest, Stitching, Lochschluss, Surface-Merge, Kollinearbereinigung, Koordinatenreparatur und Export -- **Building-weit**: EIN `SolidMesh` für ALLE BuildingParts eines Buildings zusammen (nicht mehr eines je BuildingPart), aufgebaut aus `Building.Points`/`Building.Anchor`. Die globale 3D-Deduplizierung läuft dadurch über ALLE Punkte aller Teile auf einmal, und die Heilungseinheit ist das **topologische Solid**, nicht der BuildingPart: ein einzelnes fehlerhaftes BuildingPart konnte schon immer aus mehreren Solids bestehen (Stitching/Boundary-Alignment/HoleClosing/Merge dürfen dessen Solid-Komponenten nicht versehentlich verbinden, siehe „Nicht verhandelbare Geometrie-Invarianten" Punkt 10).
@@ -172,7 +172,8 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 - Fehlerpfade verwenden `Try...(..., out ...)` und strukturierte Gründe statt Exceptions als regulären Kontrollfluss.
 - Healing-Ergebnisse enthalten Phase, Grund, Geometrieziel und Parameter. Stitching, Boundary-Alignment und SurfaceExport geben bereits granulare interne Fehlerursachen aus.
 - **Standardisierte Quality ADE-/val3dity-Fehlercodes (Stufe A, 17. Juli 2026):** Bei Healing-Fehlschlägen mit standardisierter Entsprechung emittiert die Pipeline ZUSÄTZLICH zum generischen `GE_BP_HEALING_FAILED`-Wrapper (dessen `reason`-Parameter für Konsole/Metrics maßgeblich bleibt) ein zweites, maschinell klassifizierbares Issue mit ADE-Code und fallspezifischen Parametern: `GE_S_NOT_CLOSED` (302, mit Kantenkoordinaten), `GE_S_NON_MANIFOLD_EDGE` (303, Kante mit >2 Flächen -- wird von der Watertight-Prüfung automatisch von einer echten offenen Kante unterschieden), `GE_S_POLYGON_WRONG_ORIENTATION` (307, mit den `GmlId`s der widersprüchlichen Flächenpaare), `GE_P_NON_PLANAR_POLYGON_DISTANCE_PLANE` (203, mit `distance`/`maxDistance`) und `GE_SO_BUILDINGPARTS_OVERLAP` (601). Overlap-Issues tragen eine **automatische Musterklassifikation** (`pattern`-Parameter): `embedded-appendage` (Grundriss vollständig im anderen Teil UND gleiche Sockelhöhe -- das Schornstein-Muster, perspektivisch per Solid-Vereinigung heilbar), `contained-overlap` (Grundriss enthalten, Sockel abweichend) oder `partial-overlap`; dazu `containedPart`/`otherPart`/`baseHeightDelta`. Grundriss-Containment wird bewusst BEIDSEITIG geprüft, da beim Schornstein-Muster typischerweise ein Dach-Schwerpunkt des TRÄGERS im Schornstein-Volumen liegt, nicht umgekehrt. Die Ring-Import-Codes wurden auf die ADE-Namen umgestellt (`GE_R_TOO_FEW_POINTS`, `GE_R_NOT_CLOSED`, vorher `GE_PL_*`).
-- Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler samt ADE-Codes; die Dokumentation der auf dem ERFOLGSPFAD tatsächlich ausgeführten Reparaturen (`RepairAction`s je Operation statt des einen pauschalen `RE_BP_SURFACES_CHANGED`) ist die noch offene Stufe B, Lauf-Metadaten (Toleranzen/Version je Lauf, ADE-„Validation"-Objekt) die noch offene Stufe C.
+- **Lauf-Metadaten (Stufe C, 17. Juli 2026):** Jede Datenbank trägt genau EINE `Validations`-Zeile (das ADE-„Validation"-Objekt): Tool, Version, Build-Konfiguration, ISO-8601-Zeitstempel, `Decimals`/`PointThreshold`/`PlaneThreshold`, Funktionsfilter (`NULL` = alle Gebäude) und Eingabeordner. Geschrieben von `WriteSqlite.WriteValidationMetadata` direkt nach der DB-Erzeugung; `ValidateSqlite` (`--verify`) erzwingt ihre Existenz als eigene Invariante (`MissingValidationMetadata`) -- ohne die Toleranzen des Laufs sind archivierte Quality-Ergebnisse nicht interpretierbar.
+- Die SQLite-Logs enthalten inzwischen strukturierte Healing-Fehler samt ADE-Codes und Lauf-Metadaten; die Dokumentation der auf dem ERFOLGSPFAD tatsächlich ausgeführten Reparaturen (`RepairAction`s je Operation statt des einen pauschalen `RE_BP_SURFACES_CHANGED`) ist die noch offene Stufe B.
 
 ## TestFehler — kuratierter Analyse-Datensatz für offene Fehlerursachen
 
@@ -217,7 +218,7 @@ git diff --check
 **TestKlein (Korrektheitsbenchmark), letzter bekannter Stand:** 9/14 Buildings, 9/19 BuildingParts,
 9 Ausgabe-Solids geheilt; 5 verbleibende Fehler sind allesamt verifizierte echte Datenfehler (1x
 `orientation-conflict`, 4x `solid-components-overlap` seit der Umstellung von Invariante 5 auf exakte
-Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 30/30 MSTest-Regressionsprüfungen
+Int128-Arithmetik am 17. Juli 2026, siehe `doc/DevelopmentLog.md`). 31/31 MSTest-Regressionsprüfungen
 erfolgreich (Debug und Release, x64) -- `SolidValidation` läuft seit demselben Tag in beiden
 Konfigurationen (siehe Abschnitt „Solid-Validierungs-Invarianten"), daher keine Konfigurationsdifferenz
 mehr bei der Testanzahl.
@@ -289,14 +290,12 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   oben) -- ein Schornstein UND sein Trägergebäude würden dann bewusst zu einem gemeinsamen Solid
   verschmolzen statt als Überlappung abgelehnt; die automatische Klassifikation liefert dafür jetzt
   die Kandidatenliste frei Haus.
-- Quality ADE-Integration, offene Stufen (Stufe A -- Fehlerklassifikation -- ist umgesetzt, siehe
-  „Fehler- und Qualitätsmodell"): **Stufe B** = Heilungsdokumentation auf dem Erfolgspfad
-  (`HealingLog` durch die Pipelinephasen reichen; surface-identitätsrelevante Ereignisse wie Merge/
-  Ebenenlockerung/Dreiecks-Export/Lochschluss als einzelne `RepairAction`s, Massenoperationen wie
-  Dedup/Kollinearbereinigung/Koordinatenkorrektur nur als aggregierte Zähler je Part -- sonst
-  explodiert die DB); **Stufe C** = Lauf-Metadaten-Tabelle (`Validations`: Tool-Version, Datum,
-  `decimals`/Thresholds/Funktionsfilter je Lauf, das ADE-„Validation"-Objekt -- ohne sie sind
-  archivierte Ergebnisse nicht interpretierbar).
+- Quality ADE-Integration, letzte offene Stufe (Stufen A -- Fehlerklassifikation -- und C --
+  Lauf-Metadaten -- sind umgesetzt, siehe „Fehler- und Qualitätsmodell"): **Stufe B** =
+  Heilungsdokumentation auf dem Erfolgspfad (`HealingLog` durch die Pipelinephasen reichen;
+  surface-identitätsrelevante Ereignisse wie Merge/Ebenenlockerung/Dreiecks-Export/Lochschluss als
+  einzelne `RepairAction`s, Massenoperationen wie Dedup/Kollinearbereinigung/Koordinatenkorrektur nur
+  als aggregierte Zähler je Part -- sonst explodiert die DB).
 
 ## Relevante Einstiegspunkte
 

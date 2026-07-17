@@ -15,6 +15,56 @@ namespace CityGmlHealer.Tests;
 public sealed class FileTransactionTests
 {
     [TestMethod]
+    public void ValidationMetadataRoundTripsAndIsEnforcedByVerify()
+    {
+        // Quality ADE-Integration Stufe C: jede fertige Datenbank traegt genau EINE Lauf-Metadaten-
+        // Zeile (Tool/Version/Konfiguration/Toleranzen/Funktionsfilter) -- ohne sie sind die
+        // Quality-Ergebnisse (alle Distanz-/Rasteraussagen!) nicht interpretierbar, deshalb erzwingt
+        // ValidateSqlite ihre Existenz als eigene Invariante.
+        using var temporary = new TemporaryDirectory();
+        string databasePath = System.IO.Path.Combine(temporary.Path, "meta.db");
+        Assert.IsTrue(WriteSqlite.WriteToSqlite(databasePath, out var connection));
+        connection.Dispose();
+
+        Assert.IsTrue(ValidateSqlite.TryValidate(databasePath, out var withoutMetadata));
+        Assert.IsFalse(withoutMetadata.IsValid);
+        Assert.AreEqual(1, withoutMetadata.Violations
+            .Single(static violation => violation.Name == "MissingValidationMetadata").Count);
+
+        var precision = new Precision(3, 0.05, 0.02);
+        using (var reopened = new SqliteConnection($"Data Source={databasePath};Pooling=False"))
+        {
+            reopened.Open();
+            WriteSqlite.WriteValidationMetadata(reopened, in precision, ["1000", "1100"],
+                temporary.Path, toolName: "CityGmlHealer", toolVersion: "1.2.3",
+                configuration: "Test");
+        }
+
+        Assert.IsTrue(ValidateSqlite.TryValidate(databasePath, out var withMetadata));
+        Assert.IsTrue(withMetadata.IsValid, withMetadata.Error ?? withMetadata.IntegrityCheck);
+
+        using var reader = new SqliteConnection($"Data Source={databasePath};Mode=ReadOnly;Pooling=False");
+        reader.Open();
+        using var command = reader.CreateCommand();
+        command.CommandText = "select ToolName,ToolVersion,Configuration,Decimals,PointThreshold," +
+            "PlaneThreshold,BuildingFunctions,InputDirectory,CreatedAt from Validations";
+        using var row = command.ExecuteReader();
+        Assert.IsTrue(row.Read());
+        Assert.AreEqual("CityGmlHealer", row.GetString(0));
+        Assert.AreEqual("1.2.3", row.GetString(1));
+        Assert.AreEqual("Test", row.GetString(2));
+        Assert.AreEqual(3, row.GetInt32(3));
+        Assert.AreEqual(0.05, row.GetDouble(4));
+        Assert.AreEqual(0.02, row.GetDouble(5));
+        Assert.AreEqual("1000,1100", row.GetString(6));
+        Assert.AreEqual(temporary.Path, row.GetString(7));
+        // Roundtrip-faehiger ISO-8601-Zeitstempel ("O"-Format).
+        Assert.IsTrue(DateTimeOffset.TryParseExact(row.GetString(8), "O", null,
+            System.Globalization.DateTimeStyles.RoundtripKind, out _));
+        Assert.IsFalse(row.Read());
+    }
+
+    [TestMethod]
     public void LateXmlFailureRollsBackAllBuildingsAndKeepsOnlyFileError()
     {
         using var temporary = new TemporaryDirectory();
