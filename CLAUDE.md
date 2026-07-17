@@ -275,7 +275,23 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   im Release-Build mit 6.154 von 6.736 DDn-Fehlern (91 %) die mit Abstand größte Einzelursache. Root-
   Cause-Fixes dafür (echte Datenfehler in den Rohdaten, siehe `doc/DevelopmentLog.md`) sind bewusst
   noch nicht angegangen -- bisherige Stichproben zeigen ausnahmslos echte, substantielle
-  Volumenüberlappungen, kein Validator-Fehlalarm.
+  Volumenüberlappungen, kein Validator-Fehlalarm. Die 4 TestKlein-Fälle (17. Juli 2026) zeigen dabei
+  mindestens ZWEI unterscheidbare Muster: (a) ein kleines, für sich geschlossenes BuildingPart mit
+  Grundriss komplett innerhalb eines großen Nachbarteils UND identischer Sockelhöhe -- typisch für
+  einen Schornstein/Turmaufsatz, der in den Rohdaten fälschlich vom Erdgeschoss statt ab Dachhöhe
+  modelliert wurde (`DESNALK0pF001gmt`, `DESNALK0pF001hmm`); (b) ein einzelnes BuildingPart, dessen
+  Flächen bereits über Kantenadjazenz in mehrere vergleichbar große, sich überschneidende Teilvolumen
+  zerfallen -- deutet auf doppelt/inkonsistent erfasste Gebäudemasse hin (`DESNALK0pF001iMM`,
+  `DESNALK0pF001iaq`). **Perspektivischer nächster Schritt (Nutzer-Notiz, noch nicht beauftragt):**
+  Muster (a) wäre potenziell durch die bereits oben angedachte spätere Solid-Vereinigung lösbar (siehe
+  „Wichtigster offener Punkt" oben) -- ein Schornstein UND sein Trägergebäude würden dann bewusst zu
+  einem gemeinsamen Solid verschmolzen statt als Überlappung abgelehnt. Der eigentlich interessante,
+  daraus ableitbare nächste Schritt ist aber allgemeiner: die Fehleranalyse/-klassifikation sollte
+  robust und selbstständig genug werden, um solche Muster STANDARDMÄSSIG automatisch zu erkennen und zu
+  benennen, statt sie nur per manueller Ad-hoc-Untersuchung (wie hier) zu identifizieren -- vermutlich
+  am ehesten im Zuge der vollständigen (oder zumindest bedarfsgerecht erweiterten) Übernahme der
+  CityGML Quality ADE-Taxonomie (siehe Punkt oben), die genau für strukturierte, klassifizierte
+  Fehler-/Reparaturdiagnosen gedacht ist.
 
 ## Relevante Einstiegspunkte
 
