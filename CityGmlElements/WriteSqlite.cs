@@ -218,14 +218,14 @@ public static class WriteSqlite
         {
             Set(_part, 0, value.PartGmlId); Set(_part, 1, parent);
             Set(_part, 2, SerializeAttributes(value.Attributes)); Set(_part, 3, value.IsValid ? 1 : 0);
-            Set(_part, 4, value.Quality.ToLogString()); int id = ExecuteId(_part); InsertQuality("BuildingPart", id, -1, value.Quality); return id;
+            Set(_part, 4, value.Quality.ToShortLogString()); int id = ExecuteId(_part); InsertQuality("BuildingPart", id, -1, value.Quality); return id;
         }
 
         public int InsertSurface(int parent, Surface value)
         {
             Set(_surface, 0, value.GmlId); Set(_surface, 1, parent); Set(_surface, 2, (int)value.SurfaceType);
             Set(_surface, 3, SerializeAttributes(value.Attributes)); Set(_surface, 4, value.Quality.IsValid ? 1 : 0);
-            Set(_surface, 5, value.Quality.ToLogString());
+            Set(_surface, 5, value.Quality.ToShortLogString());
             int id = ExecuteId(_surface);
             InsertQuality("Surface", id, -1, value.Quality);
             return id;
@@ -234,7 +234,7 @@ public static class WriteSqlite
         public int InsertGeometry(int parent, SurfaceGeometry value)
         {
             Set(_geometry, 0, parent); Set(_geometry, 1, value.GmlId); Set(_geometry, 2, (int)value.GeometryType);
-            Set(_geometry, 3, value.Quality.IsValid ? 1 : 0); Set(_geometry, 4, value.Quality.ToLogString());
+            Set(_geometry, 3, value.Quality.IsValid ? 1 : 0); Set(_geometry, 4, value.Quality.ToShortLogString());
             int id = ExecuteId(_geometry);
             InsertQuality("SurfaceGeometry", id, -1, value.Quality);
             return id;
@@ -243,7 +243,7 @@ public static class WriteSqlite
         public void InsertPosList(int parent, int index, PosList value, string posList)
         {
             Set(_posList, 0, parent); Set(_posList, 1, index); Set(_posList, 2, posList);
-            Set(_posList, 3, value.Quality.IsValid ? 1 : 0); Set(_posList, 4, value.Quality.ToLogString());
+            Set(_posList, 3, value.Quality.IsValid ? 1 : 0); Set(_posList, 4, value.Quality.ToShortLogString());
             _posList.ExecuteNonQuery(); InsertQuality("PosList", parent, index, value.Quality);
         }
 

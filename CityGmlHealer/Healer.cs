@@ -278,10 +278,12 @@ public static class Healer
     /// <summary>
     /// Übersetzt die Massenoperations-Zähler des <see cref="HealingLog"/>s in Building-weit
     /// aggregierte <see cref="RepairAction"/>s (Quality ADE Stufe B, Granularitätsregel siehe
-    /// CLAUDE.md). Zusätzlich wird hier die Dedup-Lückenstatistik direkt aus der VertexMap bestimmt:
-    /// gezählt werden nur Vertices, deren Mitgliedspunkte ECHTEN Abstand &gt; 0 haben (geschlossene
-    /// Lücken) -- bitidentische Duplikate (normale Ring-Eckpunkte, jede Solid-Ecke liegt in 3+
-    /// Flächenringen) sind strukturell und keine Reparatur.
+    /// CLAUDE.md). Die Dedup-Lückenstatistik (Vertices mit Mitgliedspunkten ECHTEN Abstands &gt; 0 --
+    /// bitidentische Duplikate wie normale Ring-Eckpunkte sind strukturell und keine Reparatur) wird
+    /// NICHT hier neu berechnet, sondern kommt direkt aus <see cref="VertexMap.GapVertexCount"/>/
+    /// <see cref="VertexMap.MaxGapDistance"/> -- <see cref="Deduplication.TryCreateMapping"/> kennt
+    /// diese Distanzen aus der ohnehin stattfindenden Clusterbildung bereits, ein zweiter Durchlauf
+    /// über alle Vertex-Mitgliedspunkte wäre redundant.
     /// </summary>
     private static RepairAction[] BuildBuildingRepairs(
         Building building, Mesh.SolidMesh mesh, HealingLog log)
@@ -289,34 +291,10 @@ public static class Healer
         var target = new GeometryTarget(GeometryTargetKind.Building, building.GmlId);
         List<RepairAction> repairs = [];
 
-        if (mesh.VertexMap is { } vertexMap)
-        {
-            int gapVertices = 0;
-            double maxGapSquared = 0;
-            var points = building.Points;
-            for (int vertex = 0; vertex < vertexMap.VertexCount; vertex++)
-            {
-                var members = vertexMap.GetOriginalPoints(vertex);
-                if (members.Length < 2)
-                    continue;
-                bool hasGap = false;
-                var first = points[members[0]];
-                for (int member = 1; member < members.Length; member++)
-                {
-                    var delta = points[members[member]] - first;
-                    double distanceSquared = System.Runtime.Intrinsics.Vector256.Dot(delta, delta);
-                    if (distanceSquared <= 0)
-                        continue;
-                    hasGap = true;
-                    if (distanceSquared > maxGapSquared) maxGapSquared = distanceSquared;
-                }
-                if (hasGap) gapVertices++;
-            }
-            if (gapVertices > 0)
-                repairs.Add(Aggregate(QualityCodes.BuildingPointsDeduplicated, target,
-                    new QualityParameter("gapVertices", Invariant(gapVertices)),
-                    new QualityParameter("maxDistance", Meters(Math.Sqrt(maxGapSquared)))));
-        }
+        if (mesh.VertexMap is { GapVertexCount: > 0 } vertexMap)
+            repairs.Add(Aggregate(QualityCodes.BuildingPointsDeduplicated, target,
+                new QualityParameter("gapVertices", Invariant(vertexMap.GapVertexCount)),
+                new QualityParameter("maxDistance", Meters(vertexMap.MaxGapDistance))));
 
         if (log.BoundaryVerticesInserted > 0)
             repairs.Add(Aggregate(QualityCodes.BuildingBoundaryAligned, target,

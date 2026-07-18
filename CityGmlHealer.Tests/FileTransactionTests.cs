@@ -248,9 +248,11 @@ public sealed class FileTransactionTests
             Assert.AreEqual("Surface|ground|0", Text(connection,
                 "select TargetKind||'|'||TargetGmlId||'|'||SurfaceIndex from QualityIssues where OwnerType='BuildingPart' and Code='GE_BP_HEALING_FAILED'"));
 
+            // BuildingParts.Log ist die Kurzfassung (nur Code-Bezeichnungen, siehe
+            // QualityResult.ToShortLogString) -- Phase/Grund/Target sind bereits oben strukturiert aus
+            // QualityIssues verifiziert, die Log-Spalte dupliziert das bewusst nicht mehr.
             string partLog = Text(connection, "select Log from BuildingParts limit 1");
-            StringAssert.Contains(partLog, "phase=SurfaceIngest");
-            StringAssert.Contains(partLog, "reason=grid-unavailable");
+            Assert.AreEqual("GE_BP_HEALING_FAILED", partLog);
             string buildingLog = Text(connection, "select Log from Buildings limit 1");
             StringAssert.Contains(buildingLog, "Building oversized:");
             StringAssert.Contains(buildingLog, "phase=SurfaceIngest");

@@ -89,6 +89,28 @@ public sealed record QualityResult(ValidationStatus Status, QualityIssue[] Issue
         foreach (var repair in Repairs) entries[index++] = repair.ToLogString();
         return string.Join(" | ", entries);
     }
+
+    /// <summary>
+    /// Kurzfassung für die redundante <c>Log</c>-Textspalte (Surfaces/SurfaceGeometries/PosLists/
+    /// BuildingParts, siehe <see cref="WriteSqlite"/>): NUR die Code-Bezeichnungen, kein
+    /// Severity/Stage/Target/Parameter-Rendering. Die vollständigen Angaben stehen bereits strukturiert
+    /// (und durchsuchbar) in den <c>QualityIssues</c>-/<c>RepairActions</c>-Tabellen -- diese Spalte
+    /// dient nur dem schnellen visuellen Überblick beim Durchsehen einzelner Zeilen, nicht der Analyse,
+    /// und soll deshalb keine Parameter-Serialisierung wiederholen, die dort bereits vollständig liegt.
+    /// <see cref="ToLogString"/> bleibt für Konsolenausgabe und Tests die ausführliche Variante.
+    /// </summary>
+    public string ToShortLogString()
+    {
+        if (Issues.Length == 0 && Repairs.Length == 0)
+            return Status is ValidationStatus.Valid or ValidationStatus.NotValidated
+                ? string.Empty
+                : Status.ToString();
+        var codes = new string[Issues.Length + Repairs.Length];
+        int index = 0;
+        foreach (var issue in Issues) codes[index++] = issue.Code;
+        foreach (var repair in Repairs) codes[index++] = repair.Code;
+        return string.Join(", ", codes);
+    }
 }
 
 public static class QualityCodes

@@ -4,7 +4,15 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry;
 
-public sealed record VertexMap(int[] VertexOfPoint, int[] VertexPointOffsets, int[] VertexPointIndices)
+/// <summary><paramref name="GapVertexCount"/>/<paramref name="MaxGapDistance"/>: wie viele Vertices
+/// mindestens zwei Mitgliedspunkte mit ECHTEM Abstand &gt; 0 zusammenfassen (geschlossene Lücken,
+/// keine bitidentischen Duplikate) und die größte dabei beobachtete Distanz -- als Nebenprodukt der
+/// ohnehin stattfindenden Clusterbildung berechnet (siehe <see cref="Deduplication.TryCreateMapping"/>),
+/// damit ein Aufrufer wie die Heilungsdokumentation (<c>Healer.BuildBuildingRepairs</c>) diese Distanzen
+/// nicht ein zweites Mal aus den Originalpunkten neu berechnen muss. Default 0 für Konstruktionen ohne
+/// diese Zusatzinformation (z. B. Testfixtures mit einer Identitätsabbildung ohne echte Merges).</summary>
+public sealed record VertexMap(int[] VertexOfPoint, int[] VertexPointOffsets, int[] VertexPointIndices,
+    int GapVertexCount = 0, double MaxGapDistance = 0)
 {
     public int VertexCount => VertexPointOffsets.Length - 1;
 
@@ -73,6 +81,16 @@ public static class Deduplication
             (1, 1, -1), (1, 1, 0), (1, 1, 1),
         ];
 
+        // Nebenbei Lücken-Statistik einsammeln (welche Punktpaare ECHTEN Abstand > 0 hatten, bevor sie
+        // vereinigt wurden) -- dieselbe Vector256.Dot-Berechnung, die fuer die Union-Entscheidung ohnehin
+        // noetig ist, wird spaeter fuer die Heilungsdokumentation (RE_B_POINTS_DEDUPLICATED) gebraucht.
+        // Bewusst NUR aus dieser Schleife (nicht aus der zweiten, rasterbasierten Kollisions-Phase
+        // unten): dort werden bereits gebildete CLUSTER anhand ihres gerundeten Mittelpunkts vereinigt,
+        // ein einzelnes repraesentatives Punktpaar mit einem "echten" Abstand existiert dafuer nicht in
+        // derselben direkten Form -- ein in der Praxis vernachlaessigbarer Rand, kein Korrektheitsproblem
+        // fuer die Deduplizierung selbst (nur fuer die rein informative Lücken-Statistik).
+        var hasGapAtPoint = new bool[count];
+        double maxGapSquared = 0;
         for (int i = 0; i < count; i++)
         {
             var key = voxelKeys[i];
@@ -88,8 +106,16 @@ public static class Deduplication
                     if (offsetIndex == 0 && candidate <= i)
                         continue;
                     var difference = points[i] - points[candidate];
-                    if (Vector256.Dot(difference, difference) <= toleranceSquared)
-                        Union(i, candidate, parents, ranks);
+                    double distanceSquared = Vector256.Dot(difference, difference);
+                    if (distanceSquared > toleranceSquared)
+                        continue;
+                    if (distanceSquared > 0)
+                    {
+                        hasGapAtPoint[i] = true;
+                        hasGapAtPoint[candidate] = true;
+                        if (distanceSquared > maxGapSquared) maxGapSquared = distanceSquared;
+                    }
+                    Union(i, candidate, parents, ranks);
                 }
             }
         }
@@ -143,13 +169,19 @@ public static class Deduplication
 
         var vertexOfPoint = new int[count];
         var vertexOffsets = new int[roots.Count + 1];
+        var vertexHasGap = new bool[roots.Count];
         for (int i = 0; i < count; i++)
         {
             int vertex = vertexOfRoot[Find(i, parents)];
             vertexOfPoint[i] = vertex;
             vertexOffsets[vertex + 1]++;
+            if (hasGapAtPoint[i]) vertexHasGap[vertex] = true;
         }
         for (int i = 1; i < vertexOffsets.Length; i++) vertexOffsets[i] += vertexOffsets[i - 1];
+
+        int gapVertexCount = 0;
+        foreach (bool gap in vertexHasGap)
+            if (gap) gapVertexCount++;
 
         var members = new int[count];
         var writeOffsets = (int[])vertexOffsets.Clone();
@@ -158,7 +190,7 @@ public static class Deduplication
             int vertex = vertexOfPoint[point];
             members[writeOffsets[vertex]++] = point;
         }
-        mapping = new VertexMap(vertexOfPoint, vertexOffsets, members);
+        mapping = new VertexMap(vertexOfPoint, vertexOffsets, members, gapVertexCount, Math.Sqrt(maxGapSquared));
         return true;
     }
 
