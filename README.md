@@ -108,10 +108,32 @@ citygml2sqlite.exe "C:\gml-data" `
 
 `BuildingParts.db` enthält die vollständige Gebäudehierarchie
 (`CityGmlFiles → Buildings → BuildingParts → Surfaces → SurfaceGeometries → PosLists`) sowie
-strukturierte Qualitätsinformationen (`QualityIssues`, `RepairActions`) je Element. Ein `Building`
-ist in der Datenbank nur dann als valide markiert, wenn **alle** seine `BuildingParts` vollständig
-aus validen Solids bestehen; bei einem Fehler wird der betroffene Pfad bis zur Fehlerquelle als
-invalide markiert, valide Nebenpfade des invaliden Gebäudes können dabei entfallen.
+strukturierte Qualitätsinformationen (`QualityIssues`, `RepairActions`, `Validations`) je Element.
+Ein `Building` ist in der Datenbank nur dann als valide markiert, wenn **alle** seine
+`BuildingParts` vollständig aus validen Solids bestehen; bei einem Fehler wird der betroffene Pfad
+bis zur Fehlerquelle als invalide markiert, valide Nebenpfade des invaliden Gebäudes können dabei
+entfallen. Diese Validierung läuft in **jeder Build-Konfiguration** (auch im Release-Build) —
+„valide" in der Datenbank bedeutet also immer tatsächlich geometrisch valide, nicht nur bei einem
+manuellen Debug-Kontrolllauf.
+
+Das Qualitätsmodell orientiert sich an der CityGML Quality ADE (Application Domain Extension) und
+val3dity:
+
+- **`QualityIssues`** enthalten neben dem internen, granularen Fehlergrund (Phase, Ursache,
+  betroffenes Geometrieziel, Parameter) bei Bedarf zusätzlich einen standardisierten ADE-/
+  val3dity-Fehlercode (z. B. `GE_S_NOT_CLOSED`, `GE_S_POLYGON_WRONG_ORIENTATION`,
+  `GE_SO_BUILDINGPARTS_OVERLAP`) für maschinell auswertbare Diagnosen über Werkzeuggrenzen hinweg.
+  Eine erkannte Volumenüberlappung wird dabei automatisch nach geometrischem Muster klassifiziert
+  (z. B. `embedded-appendage` für einen fälschlich vom Erdgeschoss statt ab Dachhöhe modellierten
+  Schornstein/Turmaufsatz).
+- **`RepairActions`** dokumentieren, was bei einer erfolgreichen Heilung tatsächlich verändert
+  wurde — surface-identitätsrelevante Reparaturen (Flächen-Merges, gelockerte Ebenen, geschlossene
+  Löcher) je betroffener Ausgabefläche, Masseneffekte (Punkt-Deduplizierung, Kantenvereinfachung,
+  Koordinatenkorrektur) je Gebäude aggregiert. Eine bereits saubere Eingabe erzeugt keine Einträge.
+- **`Validations`** hält je erzeugter Datenbank genau eine Zeile mit den Lauf-Metadaten (Tool-
+  Version, Build-Konfiguration, Zeitstempel, verwendete Toleranzen, Funktionsfilter) — ohne diese
+  Angaben sind die gespeicherten Qualitätsergebnisse einer archivierten Datenbank später nicht mehr
+  sinnvoll interpretierbar.
 
 ## Tests und Verifikation
 
