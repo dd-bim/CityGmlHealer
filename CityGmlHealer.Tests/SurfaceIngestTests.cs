@@ -48,7 +48,7 @@ public sealed class SurfaceIngestTests
         var smallClockwise = new VertexRing([4, 5, 6, 7], [4, 5, 6, 7]);
         var largeCounterClockwise = new VertexRing([0, 1, 2, 3], [0, 1, 2, 3]);
         var data = new SurfaceRingData(plane,
-            [new SurfacePolygonData(smallClockwise, [largeCounterClockwise])]);
+            [new SurfacePolygonData(smallClockwise, [largeCounterClockwise])], SurfaceType.Roof);
 
         Assert.IsTrue(SurfaceIngest.TryIngestOne(in Precision, mesh, block, data));
 

@@ -317,10 +317,10 @@ public static class HoleClosing
         if (polygons.Count == 0)
         {
             collapsedEntirely = true;
-            data = new SurfaceRingData(block.Plane, []);
+            data = new SurfaceRingData(block.Plane, [], block.SurfaceType);
             return true;
         }
-        data = new SurfaceRingData(block.Plane, [.. polygons]);
+        data = new SurfaceRingData(block.Plane, [.. polygons], block.SurfaceType);
         return true;
     }
 
@@ -454,7 +454,7 @@ public static class HoleClosing
             polygons[index] = new SurfacePolygonData(
                 new VertexRing([.. ring.Vertices], [.. ring.Originals]), []);
         }
-        data = new SurfaceRingData(block.Plane, [.. polygons]);
+        data = new SurfaceRingData(block.Plane, [.. polygons], block.SurfaceType);
         return true;
     }
 
@@ -832,7 +832,7 @@ public static class HoleClosing
         Array.Fill(originals, -1);
         var polygon = new SurfacePolygonData(new VertexRing([.. ring], originals), []);
         if (!SurfaceIngest.TryIngestOne(
-            in precision, mesh, block, new SurfaceRingData(plane, [polygon])))
+            in precision, mesh, block, new SurfaceRingData(plane, [polygon], SurfaceType.None)))
             return false;
         block.Count = mesh.TriangleCount - block.Start;
         return true;

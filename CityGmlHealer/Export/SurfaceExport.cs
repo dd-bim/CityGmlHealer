@@ -529,6 +529,11 @@ public static class SurfaceExport
                 QualityStage.Healing, target, [],
                 [new QualityParameter("exportedAsTriangles", block.ExportAsTriangles ? "true" : "false")]));
 
+        if (block.ReclassifiedFromRoof)
+            Add(new RepairAction(QualityCodes.SurfaceTypeReclassified, RepairOutcome.Applied,
+                QualityStage.Healing, target, [],
+                [new QualityParameter("from", "Roof"), new QualityParameter("to", "Wall")]));
+
         return repairs is null
             ? QualityResult.Valid
             : new QualityResult(ValidationStatus.Valid, [], [.. repairs]);

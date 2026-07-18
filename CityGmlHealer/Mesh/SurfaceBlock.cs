@@ -97,6 +97,15 @@ public sealed class SurfaceBlock
     public bool HoleFilledViaEarClip;
 
     /// <summary>
+    /// Von <c>InitialGeometry.TryFitPlane</c> gesetzt: die Ursprungs-Surface war als
+    /// <see cref="CityGmlElements.Elements.SurfaceType.Roof"/> getaggt, ihre Ebene ist aber tatsächlich
+    /// vertikal (per <c>PlaneFit.TryVertical</c> bestätigt) -- <see cref="SurfaceType"/> trägt bereits
+    /// den korrigierten Wert <see cref="CityGmlElements.Elements.SurfaceType.Wall"/>, dieses Flag
+    /// dient nur der Heilungsdokumentation (<c>RE_S_SURFACE_TYPE_RECLASSIFIED</c>) beim Export.
+    /// </summary>
+    public bool ReclassifiedFromRoof;
+
+    /// <summary>
     /// Kompatible Gesamtsicht aller klassifizierten Surface-Ränder: zuerst Exterior-, danach
     /// Interior-Ringe. Jeder Wert adressiert EINE fixierte Halbkante auf der realen Seite der
     /// Real↔Ghost-Grenze (Dreieck*3+gegenüberliegende Ecke). Die semantisch eindeutigen Quellen sind

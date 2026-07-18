@@ -166,6 +166,8 @@ public static class QualityCodes
     public const string SurfaceSplitComponent = "RE_S_SPLIT_COMPONENT";
     /// <summary>Synthetische Fläche, die ein echtes Loch im Solid schließt; Parameter `method` = plane|ear-clip.</summary>
     public const string SurfaceHoleFilled = "RE_S_HOLE_FILLED";
+    /// <summary>Eine als Roof getaggte, aber tatsächlich vertikale Fläche wurde zu Wall umklassifiziert (physikalisch kann ein Dach nicht senkrecht sein); Parameter `from`, `to`.</summary>
+    public const string SurfaceTypeReclassified = "RE_S_SURFACE_TYPE_RECLASSIFIED";
     /// <summary>Aggregat: Punkte mit echtem Abstand > 0 wurden per PointThreshold zu gemeinsamen Vertices verschmolzen (Lücken geschlossen); Parameter `gapVertices`, `maxDistance`. Bitidentische Duplikate (normale Ring-Eckpunkte) zählen nicht.</summary>
     public const string BuildingPointsDeduplicated = "RE_B_POINTS_DEDUPLICATED";
     /// <summary>Aggregat: kollineare Randvertices beim Boundary-Alignment eingefügt; Parameter `vertices`.</summary>

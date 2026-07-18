@@ -92,7 +92,7 @@ selbst erzwungen.
 
 Die Reihenfolge ist fachlich gesetzt:
 
-1. `InitialGeometry`: globale 3D-Deduplizierung und Plane-Fit.
+1. `InitialGeometry`: globale 3D-Deduplizierung und Plane-Fit. Eine als `Roof` getaggte, aber tatsächlich vertikale Fläche wird hier zu `Wall` umklassifiziert (physikalisch kann ein Dach nicht senkrecht sein) -- siehe „Roof-Umklassifizierung" unten.
 2. `SurfaceIngest`: unabhängige CDT jeder Surface mit gerichteter Winding-Klassifikation.
 3. `StitchingAndBoundaryAlignment`: Solid-Komponenten, Orientierung und kollineare Randsegmentierungen bestimmen. Derselbe Guard-Loop entfernt danach auch vollständig deckungsgleiche Duplikat-Flächen innerhalb einer Solid-Komponente (`DuplicateSurfaceElimination`, siehe „Offene Punkte").
 4. `HoleClosing`: verbleibende echte Löcher schließen, planar als Surface oder nicht-planar über Ear-Clipping-Dreiecke.
@@ -111,6 +111,43 @@ Ein früherer separater `OverlapResolution`-Schritt ist nicht wieder einzuführe
 - Mehrere nicht zusammenhängende Winding-Komponenten derselben Eingabe-Surface werden intern in getrennte `SurfaceBlock`s zerlegt. Das ist für ComponentId und Flip-Parität notwendig.
 - Intern werden diese Blöcke für Stitching und Merge als eigenständige Einheiten behandelt. Beim Export gilt jedoch Solid-Validierungs-Invariante 4: jede Ausgabe-Surface darf nur eine zusammenhängende Komponente enthalten — nicht zusammenhängende Blöcke führen zu neuen eigenständigen Surfaces.
 - Der Reader erzwingt bereits beim Import genau eine Geometrie je Surface (reale Daten enthalten nie mehr als ein Polygon pro Surface; ein zweites `gml:Polygon`/`gml:TriangulatedSurface` wird nicht gelesen, sondern nur als `SurfaceMultipleGeometriesIgnored`-Issue vermerkt). Das interne Mesh-Modell bleibt trotzdem allgemeiner (mehrere `SurfaceBlock`s je `SourceSurfaceIndex`), damit Reparatur und Dreieckszerlegung keine Attribute verlieren.
+
+## Roof-Umklassifizierung
+
+Eine als `Roof` getaggte, aber tatsächlich vertikale Fläche ist eine Fehlkategorisierung in den
+Rohdaten -- physikalisch kann ein Dach nicht senkrecht sein. `InitialGeometry.TryFitPlane`
+klassifiziert eine solche Fläche zu `Wall` um (`RE_S_SURFACE_TYPE_RECLASSIFIED`). `Ground` braucht
+keine analoge Prüfung: `PlaneFit.TryHorizontal` schließt eine tatsächlich vertikale Fläche bereits
+strukturell aus (kein horizontaler Fit möglich).
+
+Dreistufig, um Fehlklassifizierungen bei geometrisch mehrdeutigen (z. B. sehr schmalen) Flächen zu
+vermeiden ("im Zweifel Roof" -- Nutzer-Vorgabe):
+
+1. Grober Vorfilter (`|Normal[2]| < 0,5` der freien `TryGeneral`-Ebene) -- bewusst großzügig, darf
+   keine echten Fälle ausschließen, entscheidet nichts verbindlich.
+2. `PlaneFit.TryVertical` muss erfolgreich sein (reguläre `PlaneThreshold`/`maxOutliers`-Toleranz).
+3. **Plausibilitätsprüfung** (`VerticalFitIsCredible`): der maximale Punktabstand der erzwungenen
+   Vertikalebene darf den maximalen Punktabstand der freien Ebene höchstens um den Faktor 10
+   überschreiten. Notwendig, weil weder Schritt 2 allein noch ein reiner Absolutvergleich gegen
+   `PlaneThreshold` ausreicht: Wurde untersucht an zwei realen `DDn`-Gegenbeispielen
+   (`Face_00016TN_0_4`/`Face_0002Y9S_0_52`), die `TryVertical` fälschlich bestätigte (einmal durch
+   TryVerticals eigene Outlier-Toleranz maskiert, 260 mm tatsächlicher Abstand am verworfenen Punkt;
+   einmal mit 15,7 mm sogar formal unter `PlaneThreshold`=20 mm) -- die freie Ebene passte in beiden
+   Fällen praktisch perfekt (0,29 mm bzw. 0,11 mm Fehler), die erzwungene Vertikalebene um das
+   912-Fache bzw. 146-Fache schlechter. Bei einer echten (nur fehlgetaggten) vertikalen Fläche
+   passen freie und erzwungene Ebene dagegen nahezu gleich gut. Auf vollem `DDn` sinkt die Zahl
+   tatsächlich umklassifizierter Flächen dadurch von 607 (ohne Plausibilitätsprüfung, verursachte
+   netto +20 neue Fehlschläge) auf 1 (Nullregression, siehe `doc/DevelopmentLog.md`).
+
+**Bewusst NICHT umgesetzt:** eine analoge "Roof wird nie gespiegelt"-Regel in `Stitching`
+(`PropagateOrientation`), obwohl sie ursprünglich naheliegend schien (jede echte Roof-Fläche müsste
+nach der Umklassifizierung eindeutig orientiert sein, genau wie Ground). Ein TestKlein-Gegenbeispiel
+widerlegte das: eine eindeutig horizontale, korrekt gewickelte Dachfläche (Normale zeigt nachweislich
+nach oben, Shoelace-Windung der Rohdaten bestätigt es) brauchte einen legitimen Flip, um einen an
+anderer Stelle der Nachbarkette liegenden Widerspruch aufzulösen -- ein Sperren hätte das fälschlich
+als `orientation-conflict` gemeldet. Die bisherige, vorsichtigere Regel (nur die gewählte
+Wurzel-Roof-Fläche ist geschützt, andere Roof-Flächen derselben Komponente dürfen weiterhin gespiegelt
+werden) bleibt deshalb unverändert bestehen.
 
 ## Boundary-Alignment und virtuelle Aliase
 

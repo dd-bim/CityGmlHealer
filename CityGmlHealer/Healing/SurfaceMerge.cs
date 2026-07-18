@@ -274,7 +274,7 @@ public static class SurfaceMerge
             primary.BoundaryRingStarts.Count + secondary.BoundaryRingStarts.Count);
         if (!AddBlockRings(primary) || !AddBlockRings(secondary) || polygons.Count == 0)
             return false;
-        data = new SurfaceRingData(targetPlane, [.. polygons]);
+        data = new SurfaceRingData(targetPlane, [.. polygons], primary.SurfaceType);
         return true;
 
         bool AddBlockRings(SurfaceBlock block)

@@ -64,9 +64,10 @@ public static class SurfaceIngest
                     Index = mesh.Blocks.Count,
                     SourceSurfaceIndex = si,
                     OriginBuildingPartIndex = partIndex,
-                    SurfaceType = surfaces[localSurfaceIndex].SurfaceType,
+                    SurfaceType = data.EffectiveSurfaceType,
                     Start = mesh.TriangleCount,
                     Plane = data.Plane,
+                    ReclassifiedFromRoof = data.EffectiveSurfaceType != surfaces[localSurfaceIndex].SurfaceType,
                 };
                 AddFitGroup(block, data);
                 mesh.Blocks.Add(block);
@@ -579,6 +580,7 @@ public static class SurfaceIngest
                 SurfaceType = block.SurfaceType,
                 Start = components[component].Min(),
                 Plane = block.Plane,
+                ReclassifiedFromRoof = block.ReclassifiedFromRoof,
             };
             foreach (var item in block.OriginalPointOfVertex)
                 patch.OriginalPointOfVertex.Add(item.Key, item.Value);

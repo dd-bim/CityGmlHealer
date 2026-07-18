@@ -384,7 +384,7 @@ public static class CollinearCleanup
         var polygons = new SurfacePolygonData[exteriors.Count];
         for (int i = 0; i < polygons.Length; i++)
             polygons[i] = new SurfacePolygonData(exteriors[i].Ring, [.. holesByExterior[i]]);
-        data = new SurfaceRingData(block.Plane, polygons);
+        data = new SurfaceRingData(block.Plane, polygons, block.SurfaceType);
         return true;
     }
 
