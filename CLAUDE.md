@@ -250,6 +250,23 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   behebbarer Grenzfall.
 - `boundary-edge-not-splittable` (Restfall `DESNALK0q5003JVI`): kollineare Splitpunkte werden nicht
   auf die Nachbarkante umgeleitet.
+- `hole-closing-failed` (153 DDn) und der aus `collinear-cleanup-failed` herausgelöste
+  `CollinearCleanup|collinear-cleanup-residual-boundary` (24 DDn, siehe `doc/DevelopmentLog.md`
+  Eintrag 36) sind an mehreren Stichproben auf denselben Root Cause zurückgeführt: eine entartete
+  2-Vertex-Randschleife ("Digon") zwischen zwei koplanaren Flächen, die `Stitching.CanPair` korrekt
+  als deckungsgleich (Duplikat) ablehnt, deren beide Seiten aber bereits in DERSELBEN
+  Solid-Komponente vereinigt sind -- anders als der reguläre, dokumentierte Party-Wall-Fall (zwei
+  GETRENNTE Solids). Starker Hinweis auf eine echte doppelt vorhandene `Face` in den Rohdaten
+  (Stichprobe `DESNALK0q5003JmO`: `Face_0005BME_0_9`/`Face_0005BME_0_16`, identische Ebenennormale
+  UND identische Dreieckszahl). Bewusst KEIN automatischer Fix: beide Seiten stillschweigend zu
+  verbinden würde die vermutlich doppelte Fläche als geheilt melden, obwohl sie weiterhin doppelt im
+  exportierten Solid vorläge -- Invariante 5 prüft nur Überlappungen ZWISCHEN Komponenten, keine
+  Selbstüberdeckung innerhalb einer bereits vereinigten Komponente. Diagnose stattdessen erheblich
+  verbessert (`edge0`/`edge1`/... mit `GmlId:origin->dest` je betroffener Fläche, auch für
+  `open-boundaries-remain`). `StitchingAndBoundaryAlignment|orientation-conflict` (62 DDn, aus
+  `CollinearCleanup` herausgelöst) hat denselben, bereits oben dokumentierten Charakter wie der
+  reguläre `orientation-conflict` -- die lokale Neu-Triangulation nach einer Vertex-Entfernung macht
+  hier lediglich einen bereits vorher latenten Wicklungsfehler sichtbar.
 - Steiner-Punkt-Kollision beim Constrainen in `SolidMesh.TryInsertSteinerPointOnEdge` (genutzt von
   `SurfaceMerge`): strukturell schwieriger zu beheben als die analoge `CoordinateRepair`-Kollision,
   aber durch ein bestehendes Sicherheitsnetz vor stiller Korruption geschützt.

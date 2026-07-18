@@ -83,6 +83,20 @@ public static class CollinearCleanup
     /// entfernbar werden koennen.
     /// </summary>
     public static bool TrySimplifySolidEdges(in Precision precision, SolidMesh mesh, HealingLog? log = null)
+        => TrySimplifySolidEdges(in precision, mesh, log, out _, out _);
+
+    /// <summary>
+    /// Wie <see cref="TrySimplifySolidEdges(in Precision, SolidMesh, HealingLog?)"/>, liefert bei
+    /// einem Fehlschlag der Hauptphasen-Endvalidierung zusätzlich die tatsächliche
+    /// <see cref="Stitching.StitchingFailure"/> und die verbleibenden offenen Halbkanten -- damit
+    /// <c>collinear-cleanup-failed</c> denselben strukturierten Grund melden kann wie ein
+    /// vergleichbarer Fehlschlag in <see cref="Stitching"/> selbst (z. B. <c>orientation-conflict</c>,
+    /// ausgelöst durch die lokale Neu-Triangulation der von einer Entfernung betroffenen Surfaces),
+    /// statt nur eines kontextlosen <c>false</c>.
+    /// </summary>
+    internal static bool TrySimplifySolidEdges(
+        in Precision precision, SolidMesh mesh, HealingLog? log,
+        out List<int> openHalfEdgesOut, out Stitching.StitchingFailure failure)
     {
         var workspace = new Workspace(mesh.VertexCount);
         while (true)
@@ -128,7 +142,10 @@ public static class CollinearCleanup
         // Hauptphasen-Endvalidierung: Alle neu erzeugten Surface-Raender muessen wieder exakt
         // paarbar sein und jede Solid-Komponente geschlossen bleiben. Bei einem Fehler verwirft
         // Healer.TryHeal das gesamte Arbeitsmesh und gibt unveraendert das Eingabemodell zurueck.
-        return Stitching.TryStitchAll(mesh, out var openHalfEdges) && openHalfEdges.Count == 0;
+        openHalfEdgesOut = [];
+        failure = default;
+        bool stitched = Stitching.TryStitchAll(mesh, out openHalfEdgesOut, out failure);
+        return stitched && openHalfEdgesOut.Count == 0;
     }
 
     private static List<Candidate> CollectCandidates(

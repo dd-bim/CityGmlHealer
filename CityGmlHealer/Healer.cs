@@ -176,8 +176,10 @@ public static class Healer
                 if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, openHalfEdges, log))
                     return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "hole-closing-failed",
-                        new QualityParameter("openHalfEdges", openHalfEdges.Count.ToString(
-                            System.Globalization.CultureInfo.InvariantCulture)));
+                        [
+                            new QualityParameter("openHalfEdges", Invariant(openHalfEdges.Count)),
+                            .. DescribeResidualOpenEdges(building, surfaceOffsets, mesh, openHalfEdges),
+                        ]);
 
             // Neue Lochflächen (eine plane Surface oder mehrere Ear-Clipping-Dreiecke) werden erst
             // durch diesen vollständigen Durchlauf orientiert und ihrer Solid-Komponente zugeordnet.
@@ -192,8 +194,10 @@ public static class Healer
                     if (remainingOpen.Count != 0)
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, "open-boundaries-remain",
-                            new QualityParameter("openHalfEdges", remainingOpen.Count.ToString(
-                                System.Globalization.CultureInfo.InvariantCulture)));
+                            [
+                                new QualityParameter("openHalfEdges", Invariant(remainingOpen.Count)),
+                                .. DescribeResidualOpenEdges(building, surfaceOffsets, mesh, remainingOpen),
+                            ]);
                 }
             }
 
@@ -205,9 +209,11 @@ public static class Healer
             // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.
             currentPhase = HealingPhase.CollinearCleanup;
             using (metrics?.Measure(HealingPhase.CollinearCleanup) ?? default)
-                if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh, log))
-                    return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
-                        currentPhase, "collinear-cleanup-failed");
+                if (!CollinearCleanup.TrySimplifySolidEdges(
+                    in precision, mesh, log, out var collinearOpenEdges, out var collinearFailure))
+                    return BuildCollinearCleanupFailure(
+                        building, surfaceOffsets, mesh, currentPhase.Value,
+                        collinearOpenEdges, collinearFailure);
 
             currentPhase = HealingPhase.CoordinateRepair;
             using (metrics?.Measure(HealingPhase.CoordinateRepair) ?? default)
@@ -354,6 +360,66 @@ public static class Healer
             _ => null,
         };
         return adeIssue is null ? result : result.WithAdditionalIssues(adeIssue);
+    }
+
+    /// <summary>
+    /// <c>CollinearCleanup</c>s Endvalidierung ruft nach jeder Entfernung ein volles
+    /// <see cref="Stitching.TryStitchAll"/> auf; ein Fehlschlag hat zwei fachlich unterschiedliche
+    /// Ursachen, die vorher beide nur als kontextloses <c>collinear-cleanup-failed</c> ohne
+    /// Parameter gemeldet wurden (Root-Cause-Untersuchung an realen <c>DDn</c>-Gebäuden, 18. Juli
+    /// 2026): (a) <see cref="Healing.Stitching.StitchingFailure.Reason"/> ist gesetzt -- die lokale
+    /// Neu-Triangulation der von einer Vertex-Entfernung betroffenen Surfaces hat denselben
+    /// echten <c>orientation-conflict</c>/<c>ambiguous-edge-owners</c>-Defekt sichtbar gemacht, den
+    /// <see cref="BuildStitchingFailure"/> auch bei einem regulären Stitching-Fehlschlag meldet --
+    /// wird deshalb identisch behandelt. (b) <c>TryStitchAll</c> selbst gelingt, liefert aber
+    /// verbleibende offene Halbkanten -- ein Restfall des in <see cref="Healing.Stitching"/>
+    /// dokumentierten Party-Wall-Musters: zwei koplanare, von <see cref="Healing.Stitching"/>s
+    /// <c>CanPair</c> korrekt als Deckungsgleich abgelehnte Flächen bilden eine entartete
+    /// 2-Vertex-Randschleife, die <see cref="Healing.HoleClosing"/> (hier nicht erneut aufgerufen)
+    /// prinzipiell nicht als Fläche füllen könnte -- anders als beim eigentlichen Party-Wall-Fall
+    /// liegen beide Eigentümer aber bereits in DERSELBEN Solid-Komponente, was auf eine echte
+    /// doppelt vorhandene Fläche in den Rohdaten hindeutet statt auf zwei bewusst getrennt zu
+    /// haltende Solids. Absichtlich KEIN automatischer Fix (siehe CLAUDE.md, Party-Wall-Fall):
+    /// beide Seiten stillschweigend zu verbinden würde die vermutlich doppelte Fläche als
+    /// vollständig geheilt melden, obwohl sie weiterhin doppelt im exportierten Solid vorläge --
+    /// Solid-Validierungs-Invariante 5 prüft nur Überlappungen ZWISCHEN Komponenten, keine
+    /// Selbstüberdeckung innerhalb einer bereits vereinigten Komponente, ein solcher Fehler bliebe
+    /// also unbemerkt.
+    /// </summary>
+    private static HealingResult BuildCollinearCleanupFailure(
+        Building building, int[] surfaceOffsets, Mesh.SolidMesh mesh,
+        HealingPhase phase, List<int> openHalfEdges, Healing.Stitching.StitchingFailure failure)
+    {
+        if (failure.Reason is { Length: > 0 })
+            return BuildStitchingFailure(building, surfaceOffsets, mesh, phase, failure);
+
+        return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
+            phase, "collinear-cleanup-residual-boundary",
+            [
+                new QualityParameter("openHalfEdges", Invariant(openHalfEdges.Count)),
+                .. DescribeResidualOpenEdges(building, surfaceOffsets, mesh, openHalfEdges),
+            ]);
+    }
+
+    /// <summary>
+    /// Beschreibt verbleibende offene Halbkanten für die Diagnose (statt nur ihrer Anzahl): je
+    /// betroffener Fläche deren `GmlId` sowie Ursprungs-/Zielvertex der Kante. Verwendet von
+    /// <c>hole-closing-failed</c> und <see cref="BuildCollinearCleanupFailure"/>s
+    /// <c>collinear-cleanup-residual-boundary</c> -- beide können denselben entarteten
+    /// 2-Vertex-Digon-Restfall zweier korrekt als deckungsgleich abgelehnter Flächen zeigen
+    /// (siehe <see cref="BuildCollinearCleanupFailure"/>-Doku).
+    /// </summary>
+    private static IEnumerable<QualityParameter> DescribeResidualOpenEdges(
+        Building building, int[] surfaceOffsets, Mesh.SolidMesh mesh, List<int> openHalfEdges)
+    {
+        for (int i = 0; i < openHalfEdges.Count; i++)
+        {
+            int edge = openHalfEdges[i];
+            int blockIndex = mesh.TriSurface[Mesh.SolidMesh.TriangleOf(edge)];
+            yield return new QualityParameter($"edge{i}",
+                $"{DescribeConflictBlock(building, surfaceOffsets, mesh, blockIndex)}:" +
+                $"{mesh.OriginVertex(edge)}->{mesh.DestVertex(edge)}");
+        }
     }
 
     /// <summary>
