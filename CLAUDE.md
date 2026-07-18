@@ -275,13 +275,17 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   dokumentierten Charakter wie der reguläre `orientation-conflict` -- die lokale Neu-Triangulation
   nach einer Vertex-Entfernung macht hier lediglich einen bereits vorher latenten Wicklungsfehler
   sichtbar.
-- **Debug/Release-Divergenz bei `DESNALK0q8006S7u` entdeckt (18. Juli 2026), noch NICHT
-  untersucht:** identischer Input, identische Precision, aber `Healer.Heal` liefert im Debug-Build
-  `Succeeded=true`, im Release-Build `Succeeded=false` (`HoleClosing|hole-closing-failed`). Vor
-  jeder Änderung an `DuplicateSurfaceElimination` reproduziert (Commit `e912aec`), also unabhängig
-  davon vorbestehend. Verdacht: Debug/Release-Codegen-Unterschied bei einer `double`-basierten
-  geometrischen Grenzfallentscheidung (kein `Int128`-abgesicherter Pfad). Bisher nur an diesem einen
-  Gebäude beobachtet, Umfang unbekannt -- eigene Root-Cause-Untersuchung steht noch aus.
+- ~~Debug/Release-Divergenz bei `DESNALK0q8006S7u`~~ -- **widerlegt, kein Pipeline-Bug (18. Juli
+  2026):** war ein Artefakt der eigenen Testmethode, kein Nichtdeterminismus im Healer. `dotnet run
+  --project Analyzer -c Debug --no-build` OHNE explizites `-p:Platform=x64` löst wegen
+  `Analyzer.csproj`s `<Platforms>AnyCPU;x64</Platforms>` still die AnyCPU-Konfiguration auf -- ein
+  eigenes, separat gebautes Ausgabeverzeichnis (`Analyzer/bin/Debug/net10.0-windows/`), das zum
+  Testzeitpunkt seit dem 17. Juli 2026, 01:22 Uhr nicht mehr neu gebaut worden war. Verglichen wurde
+  dadurch unbemerkt veralteter Debug/AnyCPU-Code gegen aktuellen Release/x64-Code, nicht zwei
+  Konfigurationen desselben Codes. Mit explizitem `-p:Platform=x64` in BEIDEN Aufrufen ist das
+  Ergebnis für `DESNALK0q8006S7u` bytegenau identisch (verifiziert per Konsolen-Diff aller
+  Zwischenphasen-Zähler). Lehre: Analyzer-Aufrufe für Debug/Release-Vergleiche IMMER mit explizitem
+  `-p:Platform=x64` versehen, sonst greift `dotnet run` auf das separate AnyCPU-Verzeichnis zurück.
 - Steiner-Punkt-Kollision beim Constrainen in `SolidMesh.TryInsertSteinerPointOnEdge` (genutzt von
   `SurfaceMerge`): strukturell schwieriger zu beheben als die analoge `CoordinateRepair`-Kollision,
   aber durch ein bestehendes Sicherheitsnetz vor stiller Korruption geschützt.
