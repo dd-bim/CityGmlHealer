@@ -178,6 +178,4 @@ public static class QualityCodes
     public const string BuildingEdgesSimplified = "RE_B_EDGES_SIMPLIFIED";
     /// <summary>Aggregat: Endkoordinaten wurden über die reine Rasterrundung hinaus verschoben (Mehrebenen-Zwang); Parameter `vertices`, `maxShift`.</summary>
     public const string BuildingCoordinatesSnapped = "RE_B_COORDINATES_SNAPPED";
-    /// <summary>Aggregat: eine vollständig deckungsgleiche Duplikat-Fläche (identische oder Teilmengen-Randvertexmenge, gleiche finale Solid-Komponente -- siehe <c>CityGmlHealer.Healing.DuplicateSurfaceElimination</c>) wurde entfernt; Parameter `surfaces`.</summary>
-    public const string BuildingDuplicateSurfacesRemoved = "RE_B_DUPLICATE_SURFACES_REMOVED";
 }

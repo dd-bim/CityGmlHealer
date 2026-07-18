@@ -358,7 +358,9 @@ public static class SurfaceMerge
         mesh.TruncateGeneratedVertices(generatedVertexCount);
     }
 
-    private static bool TypesCompatible(SurfaceType first, SurfaceType second, out SurfaceType merged)
+    /// <summary>Auch von <see cref="CoplanarUnion"/> genutzt (gleiche Verschmelzungsregel, dort für
+    /// N statt 2 Flächen).</summary>
+    internal static bool TypesCompatible(SurfaceType first, SurfaceType second, out SurfaceType merged)
     {
         if (first == second) merged = first;
         else if (first == SurfaceType.None) merged = second;

@@ -27,7 +27,9 @@ internal class Program
     {
         string gmlPath = Environment.GetEnvironmentVariable("GML_PATH")
             ?? @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml";
-        var precision = new Precision(3, 0.05, 0.02);
+        // Defaults decken sich bewusst mit citygml2sqlite (siehe dessen ParseArguments): abweichende
+        // Toleranzen wuerden denselben Fall anders heilen als der tatsaechliche Produktionslauf.
+        var precision = new Precision(3, 0.001, 0.001);
 
         if (args.Length == 0)
         {
@@ -37,7 +39,10 @@ internal class Program
         }
         string[] targetIds = args;
 
-        if (!ReadCityGml.TryOpenCityGmlFile(in precision, gmlPath, ["1000", "1100", "9998"],
+        // Leer = kein Funktionsfilter (siehe citygml2sqlite-Default) -- ein hartcodierter Filter würde
+        // Buildings mit anderen Funktionscodes stillschweigend übergehen, obwohl die Produktion
+        // (ohne --functions) sie mit heilt.
+        if (!ReadCityGml.TryOpenCityGmlFile(in precision, gmlPath, [],
             out var reader, out var readFailure))
         {
             Console.WriteLine($"Open failed: {readFailure.Log}");

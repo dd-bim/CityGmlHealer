@@ -30,11 +30,8 @@ public sealed class HealingLog
 
     /// <summary>Ein Merge-Ereignis: Quellflächen-Index (global, Building-weit) des Überlebenden und
     /// des Aufgegangenen (−1 = synthetische Lochfläche). Kettenmerges erscheinen als mehrere
-    /// Einträge mit demselben Überlebenden.</summary>
+    /// Einträge mit demselben Überlebenden. Trägt auch <c>Healing.CoplanarUnion</c>s Vereinigungen --
+    /// aus Sicht der Heilungsdokumentation ist eine Winding-Vereinigung dieselbe Aktion wie ein
+    /// regulärer Nachbar-Merge (Flächen absorbiert, eine überlebt), nur mit anderem Auslöser.</summary>
     public readonly List<(int SurvivorSourceIndex, int AbsorbedSourceIndex)> SurfaceMerges = [];
-
-    /// <summary>Vollständig deckungsgleiche Duplikat-Flächen, die
-    /// <c>Healing.DuplicateSurfaceElimination</c> entfernt hat (Randvertexmenge Teilmenge/gleich
-    /// einer anderen Fläche DERSELBEN finalen Solid-Komponente).</summary>
-    public int DuplicateSurfacesRemoved;
 }

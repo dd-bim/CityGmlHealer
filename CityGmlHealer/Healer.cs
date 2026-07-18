@@ -160,19 +160,33 @@ public static class Healer
                             new QualityParameter("edge", Invariant(alignmentFailure.Edge)),
                             new QualityParameter("vertex", Invariant(alignmentFailure.Vertex)));
 
-                    // Erst NACH einem stabilen Boundary-Alignment prüfen (siehe
-                    // DuplicateSurfaceElimination-Typ-Doku): Randvertexmengen sind vor Abschluss der
-                    // kollinearen Randvereinheitlichung noch nicht final, ComponentId steht erst nach
-                    // dem TryStitchAll-Aufruf oben fest.
+                    // Erst NACH einem stabilen Boundary-Alignment prüfen (siehe CoplanarUnion-
+                    // Typ-Doku): Randvertexmengen sind vor Abschluss der kollinearen
+                    // Randvereinheitlichung noch nicht final, ComponentId steht erst nach dem
+                    // TryStitchAll-Aufruf oben fest.
                     bool duplicatesRemoved = false;
                     if (!alignChanged)
                     {
-                        if (!DuplicateSurfaceElimination.TryRemoveRedundantSurfaces(
-                            mesh, openHalfEdges, log, out duplicatesRemoved, out var eliminationFailure))
-                            return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
-                                currentPhase, eliminationFailure.Reason,
-                                new QualityParameter("iteration", Invariant(guard)),
-                                new QualityParameter("block", Invariant(eliminationFailure.Block)));
+                        CoplanarUnion.TryUnionOpenBoundaryGroups(
+                            in precision, mesh, openHalfEdges, log,
+                            out duplicatesRemoved, out bool meshTouched);
+                        // Root-Cause-Fund (siehe doc/DevelopmentLog.md): SELBST ein am Ende
+                        // fehlgeschlagener (aber sauber zurückgerollter) Union-VERSUCH löscht und baut
+                        // blockA/blockB über den gemeinsamen, mesh-weiten Dreiecks-Slot-Pool neu auf
+                        // (Root-Cause der Steiner-Split-Korruption, siehe CoplanarUnion-Kommentar) --
+                        // die alten Halbkanten-Indizes in `openHalfEdges` von OBEN in dieser Iteration
+                        // können danach auf zwischenzeitlich freigegebene/wiederverwendete Slots
+                        // zeigen, selbst wenn logisch nichts "behoben" wurde (`duplicatesRemoved=false`).
+                        // Ein direkter erneuter Stitch-Aufruf hält `openHalfEdges` aktuell, bevor sie
+                        // unten für den Abbruch-Check oder HoleClosing verwendet wird -- aber NUR wenn
+                        // `meshTouched`, sonst wäre der zweite Aufruf unnötig: ein Gebäude ohne jeden
+                        // Union-Versuch zeigte trotzdem eine neue Regression, weil der zweite,
+                        // eigentlich überflüssige TryStitchAll-Aufruf auf einem bereits stabilen Mesh
+                        // selbst verhaltensändernd war (siehe doc/DevelopmentLog.md).
+                        if (meshTouched
+                            && !Stitching.TryStitchAll(mesh, out openHalfEdges, out var refreshFailure))
+                            return BuildStitchingFailure(
+                                building, surfaceOffsets, mesh, currentPhase.Value, refreshFailure);
                     }
 
                     if (!alignChanged && !duplicatesRemoved)
@@ -205,10 +219,25 @@ public static class Healer
                 using (metrics?.Measure(HealingPhase.Restitching) ?? default)
                 {
                     List<int> remainingOpen = [];
-                    // Derselbe Digon-Restfall wie im Boundary-Alignment-Guard-Loop oben kann auch
-                    // ZWISCHEN einer echten Fläche und ihrem EIGENEN, gerade erst von HoleClosing
-                    // erzeugten synthetischen Patch auftreten (siehe DuplicateSurfaceElimination-
+                    // Derselbe Digon-/Überlappungs-Restfall wie im Boundary-Alignment-Guard-Loop oben
+                    // kann auch ZWISCHEN einer echten Fläche und ihrem EIGENEN, gerade erst von
+                    // HoleClosing erzeugten synthetischen Patch auftreten (siehe CoplanarUnion-
                     // Typ-Doku) -- deshalb dieselbe Erkennung erneut, bevor endgültig aufgegeben wird.
+                    // Root-Cause-Fund (siehe doc/DevelopmentLog.md): ein per Containment entfernter
+                    // SYNTHETISCHER Patch (die entfernte Fläche war vollständig durch eine bereits
+                    // bestehende reale Nachbarfläche abgedeckt, der Patch also selbst redundant) öffnet
+                    // dieselbe Randkante erneut, die HoleClosing damit ursprünglich geschlossen hatte --
+                    // deshalb EIN erneuter HoleClosing-Versuch, bevor endgültig aufgegeben wird.
+                    // HÖCHSTENS EINMAL (nicht je Guard-Iteration!): ein zweiter Beleg zeigte eine
+                    // katastrophale Kaskade -- eine Fläche, deren Loch nicht wirklich sauber schließbar
+                    // ist, erzeugt bei jedem erneuten Versuch weitere, selbst wieder offene
+                    // Ear-Clipping-Splitter, die ihrerseits als "enthalten" erkannt und entfernt werden,
+                    // wieder ein Loch öffnen usw. -- bei einem realen DDn-Gebäude liefen so über 4000
+                    // synthetische Blöcke auf, bevor das (durch `guard<16` zwar bounded, aber je
+                    // Iteration immer teurere) Limit griff. Mit genau EINEM Versuch ist die Gesamtzahl
+                    // neuer Patches auf die Größenordnung des ursprünglichen Pipeline-Verhaltens
+                    // begrenzt (HoleClosing lief vorher ohnehin schon einmal vor diesem Block).
+                    bool holeClosingRetryUsed = false;
                     for (int guard = 0; guard < 16; guard++)
                     {
                         if (!Stitching.TryStitchAll(mesh, out remainingOpen, out var stitchingFailure))
@@ -216,14 +245,30 @@ public static class Healer
                                 building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
                         if (remainingOpen.Count == 0)
                             break;
-                        if (!DuplicateSurfaceElimination.TryRemoveRedundantSurfaces(
-                            mesh, remainingOpen, log, out bool duplicatesRemoved,
-                            out var eliminationFailure))
-                            return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
-                                currentPhase, eliminationFailure.Reason,
-                                new QualityParameter("iteration", Invariant(guard)),
-                                new QualityParameter("block", Invariant(eliminationFailure.Block)));
-                        if (!duplicatesRemoved)
+                        CoplanarUnion.TryUnionOpenBoundaryGroups(
+                            in precision, mesh, remainingOpen, log,
+                            out bool duplicatesRemoved, out bool meshTouched);
+                        if (duplicatesRemoved)
+                            continue;
+                        // Root-Cause-Fund (siehe oben am ersten CoplanarUnion-Aufruf sowie
+                        // doc/DevelopmentLog.md): SELBST ein fehlgeschlagener Union-VERSUCH macht
+                        // `remainingOpen` von OBEN potenziell ungültig (mesh-weite Dreiecks-Slot-
+                        // Wiederverwendung bei blockA/blockB-Wiederaufbau) -- vor der Verwendung unten
+                        // (HoleClosing-Aufruf oder DescribeResidualOpenEdges) neu abfragen, sonst drohen
+                        // tote Halbkanten-Indizes. NUR wenn `meshTouched`, sonst unnötig (siehe
+                        // Kommentar am ersten Aufruf oben).
+                        if (meshTouched)
+                        {
+                            if (!Stitching.TryStitchAll(mesh, out remainingOpen, out var refreshFailure))
+                                return BuildStitchingFailure(
+                                    building, surfaceOffsets, mesh, currentPhase.Value, refreshFailure);
+                            if (remainingOpen.Count == 0)
+                                break;
+                        }
+                        if (holeClosingRetryUsed)
+                            break;
+                        holeClosingRetryUsed = true;
+                        if (!HoleClosing.TryCloseRemainingHoles(in precision, mesh, remainingOpen, log))
                             break;
                     }
                     if (remainingOpen.Count != 0)
@@ -351,9 +396,6 @@ public static class Healer
             repairs.Add(Aggregate(QualityCodes.BuildingCoordinatesSnapped, target,
                 new QualityParameter("vertices", Invariant(log.CoordinatesMoved)),
                 new QualityParameter("maxShift", Meters(log.MaxCoordinateShift))));
-        if (log.DuplicateSurfacesRemoved > 0)
-            repairs.Add(Aggregate(QualityCodes.BuildingDuplicateSurfacesRemoved, target,
-                new QualityParameter("surfaces", Invariant(log.DuplicateSurfacesRemoved))));
         return [.. repairs];
 
         static RepairAction Aggregate(
