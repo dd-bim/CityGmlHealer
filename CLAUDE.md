@@ -141,13 +141,45 @@ vermeiden ("im Zweifel Roof" -- Nutzer-Vorgabe):
 
 **Bewusst NICHT umgesetzt:** eine analoge "Roof wird nie gespiegelt"-Regel in `Stitching`
 (`PropagateOrientation`), obwohl sie ursprünglich naheliegend schien (jede echte Roof-Fläche müsste
-nach der Umklassifizierung eindeutig orientiert sein, genau wie Ground). Ein TestKlein-Gegenbeispiel
-widerlegte das: eine eindeutig horizontale, korrekt gewickelte Dachfläche (Normale zeigt nachweislich
-nach oben, Shoelace-Windung der Rohdaten bestätigt es) brauchte einen legitimen Flip, um einen an
-anderer Stelle der Nachbarkette liegenden Widerspruch aufzulösen -- ein Sperren hätte das fälschlich
-als `orientation-conflict` gemeldet. Die bisherige, vorsichtigere Regel (nur die gewählte
-Wurzel-Roof-Fläche ist geschützt, andere Roof-Flächen derselben Komponente dürfen weiterhin gespiegelt
-werden) bleibt deshalb unverändert bestehen.
+nach der Umklassifizierung eindeutig orientiert sein, genau wie Ground). `PlaneFit.CanonicalizeGeneral`
+bleibt dabei unverändert bestehen (sie ist für alle anderen `General`-Flächen weiterhin sinnvoll,
+reine Vorzeichen-Stabilität gegen 180°-Sprünge) -- nur die Idee, ihr Z≥0-Ergebnis für `Roof` zusätzlich
+in `Stitching` als bindend/nie-spiegelbar zu behandeln, wurde verworfen. Herleitung, warum das keine
+tragfähige Regel ist:
+
+- `CanonicalizeGeneral` erzwingt für JEDE `Roof`-Fläche deterministisch `Normal[2] ≥ 0` (reine
+  Vorzeichen-Stabilität, siehe Code-Kommentar "verhindert 180-Grad-Sprünge bei minimalen
+  Eingabeänderungen") -- das hat nichts mit "zeigt physikalisch nach außen" zu tun.
+- Empirisch bestätigt (Analyzer-Probe `PROBE_WINDING`, ein einfaches Quadrat einmal vorwärts, einmal
+  rückwärts kodiert, identische Ziel-Ebene): `SurfaceIngest`s Winding-CDT korrigiert die
+  Dreieckswicklung bereits selbst passend zur (beliebig kanonisierten) Ebene -- beide Kodierungen
+  ergaben exportierte Dreiecke mit identischer Normalenrichtung. Ein "Bug in der Winding-Zahl" scheidet
+  damit aus; die 2D-CDT-Klassifikation ist nachweislich bereits korrekt implementiert.
+- Ein TestKlein-Gegenbeispiel (`DESNALK0pF001gp9`, Konflikt `Face_00043SL_0_14<->Face_00043SL_0_30`)
+  zeigt trotzdem einen legitimen Flip-Bedarf: die betroffene Dachfläche ist eindeutig horizontal
+  (Shoelace-Windung der Rohdaten UND `CanonicalizeGeneral` ergeben übereinstimmend Z>0), brauchte aber
+  einen Flip, um einen an anderer Stelle der Nachbarkette liegenden Paritätswiderspruch aufzulösen --
+  von `SolidValidation` unabhängig als vollständig gültig bestätigt (kein `phase=SolidValidation`-
+  Fehler). Da im unveränderten Lauf kein Konflikt aufgezeichnet wurde, ist diese Flip-Zuweisung bei
+  festem Ground-Anker eindeutig, nicht nur eine von mehreren möglichen BFS-Auflösungen.
+- Vollständige DDn-Messung (82.937 Buildings) einer "Roof nie spiegelbar"-Sperre: **12 Buildings neu
+  kaputt, 0 neu geheilt** -- ausschließlich Schaden, kein einziger Vorteil im gesamten Datensatz
+  (Diff der exakten `IsValid=0`-Gebäudelisten vor/nach).
+- **Warum der erhoffte Nutzen (Dachgauben/Schornsteine als eigene Solid-Komponente ohne Ground)
+  ausbleibt:** Stichprobenanalyse von drei realen `embedded-appendage`-Fällen (TestKlein
+  `DESNALK0pF001gmt` + zwei DDn-Gebäude) zeigt: der Anbau (Schornstein/Turmaufsatz) hat in JEDEM
+  untersuchten Fall eine EIGENE `GroundSurface`, exakt auf derselben Höhe wie das Hauptgebäude -- der
+  bereits dokumentierte Fehlertyp "fälschlich vom Erdgeschoss statt ab Dachhöhe modelliert" bedeutet
+  konkret: der Anbau hat gar keine schwebende, nur über eine Roof-Wurzel verankerbare Komponente,
+  sondern ist strukturell immer "bodenständig" (fehlerhaft bis auf Bodenhöhe verlängert) modelliert.
+  Die bereits bestehende Ground-Verankerung (Staffel a der Wurzelwahl) greift deshalb schon heute
+  zuverlässig; eine zusätzliche Roof-Sperre hätte für dieses Muster nichts beizutragen. Der Fall
+  "Komponente ganz ohne Ground, nur über eine Roof-Wurzel verankerbar" (z. B. eine reine Dachgaube
+  ohne eigenen Boden) kommt in den geprüften Stichproben nicht vor.
+
+Die bisherige, vorsichtigere Regel (nur die gewählte Wurzel-Roof-Fläche ist geschützt, andere
+Roof-Flächen derselben Komponente dürfen weiterhin gespiegelt werden) bleibt deshalb unverändert
+bestehen.
 
 ## Boundary-Alignment und virtuelle Aliase
 
