@@ -99,9 +99,6 @@ public static class CollinearCleanup
             if (TryRemoveBatch(in precision, mesh, batch, workspace))
             {
                 if (log is not null) log.CollinearVerticesRemoved += batch.Count;
-#if DEBUG
-                HealerDiagnostics.CollinearVerticesRemoved += batch.Count;
-#endif
                 continue;
             }
 
@@ -120,9 +117,6 @@ public static class CollinearCleanup
                     continue;
                 }
                 if (log is not null) log.CollinearVerticesRemoved++;
-#if DEBUG
-                HealerDiagnostics.CollinearVerticesRemoved++;
-#endif
                 removedOne = true;
                 break;
             }

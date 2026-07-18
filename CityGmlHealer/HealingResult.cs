@@ -34,8 +34,14 @@ public sealed record HealingResult(
     /// </summary>
     public RepairAction[] BuildingRepairs { get; init; } = [];
 
-    internal static HealingResult Success(BuildingPart[] parts, RepairAction[] buildingRepairs)
-        => new(HealingStatus.Succeeded, null, parts, []) { BuildingRepairs = buildingRepairs };
+    /// <summary>Der rohe <see cref="HealingLog"/> dieses (erfolgreichen) Durchlaufs -- dieselbe Quelle,
+    /// aus der <see cref="BuildingRepairs"/> abgeleitet wurde. Nur bei Erfolg gesetzt; DEBUG-only
+    /// konsumiert von <c>Program.cs</c> für die Batch-Zusammenfassung (<c>HealerDiagnostics</c>), damit
+    /// dieselben Zahlen nicht zusätzlich einzeln in den Heilungsphasen mitgezählt werden müssen.</summary>
+    public HealingLog? Log { get; init; }
+
+    internal static HealingResult Success(BuildingPart[] parts, RepairAction[] buildingRepairs, HealingLog log)
+        => new(HealingStatus.Succeeded, null, parts, []) { BuildingRepairs = buildingRepairs, Log = log };
 
     internal static HealingResult Failure(
         BuildingPart source,

@@ -229,13 +229,9 @@ public static class HoleClosing
         for (int index = replacements.Count - 1; index >= 0; index--)
             mesh.Blocks.RemoveAt(replacements[index].Temporary.Index);
 
-        foreach (var plan in plans)
-        {
-            if (log is not null) log.BoundaryVerticesInserted += plan.Vertices.Count;
-#if DEBUG
-            HealerDiagnostics.BoundaryVerticesInserted += plan.Vertices.Count;
-#endif
-        }
+        if (log is not null)
+            foreach (var plan in plans)
+                log.BoundaryVerticesInserted += plan.Vertices.Count;
         changed = true;
         return true;
 
@@ -788,8 +784,7 @@ public static class HoleClosing
             bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, plane, componentId);
             if (built && log is not null) log.HolesFilledViaPlane++;
 #if DEBUG
-            if (built) HealerDiagnostics.HolesFilledViaPlane++;
-            else HealerDiagnostics.HoleFillFailed++;
+            if (!built) HealerDiagnostics.HoleFillFailed++;
 #endif
             return built;
         }
@@ -806,7 +801,6 @@ public static class HoleClosing
             if (log is not null) log.HolesFilledViaEarClip++;
         }
 #if DEBUG
-        if (earClipped) HealerDiagnostics.HolesFilledViaEarClip++;
         else HealerDiagnostics.HoleFillFailed++;
 #endif
         return earClipped;

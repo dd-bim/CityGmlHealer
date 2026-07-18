@@ -7,6 +7,8 @@ using CityGmlGeometry.Planes;
 using System.Globalization;
 using System.Runtime.Intrinsics;
 
+using Bounds = (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ);
+
 namespace CityGmlHealer.Export;
 
 /// <summary>
@@ -336,14 +338,24 @@ internal static class SolidValidation
         double scale = double.Exp10(precision.Decimals);
         var triangleSets = new List<(VertexKey A, VertexKey B, VertexKey C)>[parts.Length];
         var testPointSets = new List<ExactPoint>[parts.Length];
+        var bounds = new Bounds[parts.Length];
         for (int i = 0; i < parts.Length; i++)
+        {
             CollectTrianglesAndCentroids(parts[i], scale, out triangleSets[i], out testPointSets[i]);
+            bounds[i] = ComputeBounds(triangleSets[i]);
+        }
 
         for (int a = 0; a < parts.Length; a++)
         {
             for (int b = 0; b < parts.Length; b++)
             {
                 if (a == b) continue;
+                // Guenstiger Vorfilter: bei RÄUMLICH DISJUNKTEN Bounding-Boxen (kein gemeinsamer Punkt,
+                // nicht einmal eine Beruehrung) koennen sich die Solids unmoeglich ueberlappen -- der
+                // teure exakte Containment-Test (Int128-Ray-Cast je Testpunkt) lohnt sich nur, wenn
+                // sich die Boxen zumindest beruehren. Bei mehreren raeumlich getrennten Gebaeudeteilen
+                // (der Regelfall, z. B. eine Haeuserzeile) spart das die meisten Paare komplett ein.
+                if (!BoundsOverlap(bounds[a], bounds[b])) continue;
                 foreach (var testPoint in testPointSets[a])
                 {
                     if (IsStrictlyInside(testPoint, triangleSets[b]))
@@ -352,7 +364,7 @@ internal static class SolidValidation
                         partIndexA = a;
                         partIndexB = b;
                         adeIssue = ClassifyOverlap(
-                            in precision, parts[a], parts[b], triangleSets[a], triangleSets[b], scale);
+                            in precision, parts[a], parts[b], bounds[a], bounds[b], scale);
                         return false;
                     }
                 }
@@ -360,6 +372,13 @@ internal static class SolidValidation
         }
         return true;
     }
+
+    /// <summary>Inklusive AABB-Überlappungstest (Berührung zählt als Überlappung): nur bei einer
+    /// Lücke auf mindestens einer Achse können sich die Solids nachweislich nicht berühren.</summary>
+    private static bool BoundsOverlap(Bounds a, Bounds b)
+        => a.MinX <= b.MaxX && b.MinX <= a.MaxX
+            && a.MinY <= b.MaxY && b.MinY <= a.MaxY
+            && a.MinZ <= b.MaxZ && b.MinZ <= a.MaxZ;
 
     /// <summary>
     /// Automatische Musterklassifikation eines Overlap-Fundes als standardisiertes
@@ -374,12 +393,8 @@ internal static class SolidValidation
     /// </summary>
     private static QualityIssue ClassifyOverlap(
         in Precision precision, BuildingPart partA, BuildingPart partB,
-        List<(VertexKey A, VertexKey B, VertexKey C)> trianglesA,
-        List<(VertexKey A, VertexKey B, VertexKey C)> trianglesB,
-        double scale)
+        Bounds boundsA, Bounds boundsB, double scale)
     {
-        var boundsA = ComputeBounds(trianglesA);
-        var boundsB = ComputeBounds(trianglesB);
         // Containment BEIDSEITIG pruefen: die Richtung des ausloesenden Schwerpunkt-Fundes sagt
         // nichts darueber, WER der eingebettete Teil ist -- beim Schornstein-Muster liegt z. B.
         // typischerweise ein DACH-Schwerpunkt des Traegergebaeudes im Schornstein-Volumen, nicht
@@ -404,15 +419,12 @@ internal static class SolidValidation
                     baseHeightDelta.ToString("0.###", CultureInfo.InvariantCulture)),
             ]);
 
-        static bool FootprintContained(
-            (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ) inner,
-            (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ) outer)
+        static bool FootprintContained(Bounds inner, Bounds outer)
             => inner.MinX >= outer.MinX && inner.MaxX <= outer.MaxX
                 && inner.MinY >= outer.MinY && inner.MaxY <= outer.MaxY;
     }
 
-    private static (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ) ComputeBounds(
-        List<(VertexKey A, VertexKey B, VertexKey C)> triangles)
+    private static Bounds ComputeBounds(List<(VertexKey A, VertexKey B, VertexKey C)> triangles)
     {
         long minX = long.MaxValue, maxX = long.MinValue;
         long minY = long.MaxValue, maxY = long.MinValue;

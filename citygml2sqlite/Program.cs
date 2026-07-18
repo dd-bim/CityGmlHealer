@@ -425,6 +425,7 @@ internal class Program
             metrics.OutputSolids += healedParts.Length;
         }
 #if DEBUG
+        if (healingResult.Log is { } log) HealerDiagnostics.RecordSuccess(healedParts.Length, log);
         Console.WriteLine(healedParts.Length != building.BuildingParts.Length
             ? $"    Healing Building: {building.GmlId}... ✓ Success ({healedParts.Length} Solid(s))"
             : $"    Healing Building: {building.GmlId}... ✓ Success");

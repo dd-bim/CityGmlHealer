@@ -42,9 +42,6 @@ public static class SurfaceMerge
                 if (!TryMergePair(in precision, mesh, candidate, log))
                     continue;
                 mergedAny = true;
-#if DEBUG
-                HealerDiagnostics.SurfaceMerges++;
-#endif
                 break; // Halbkanten nach der Neu-Triangulation komplett neu bestimmen.
             }
 

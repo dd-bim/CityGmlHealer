@@ -112,9 +112,6 @@ public static class CoordinateRepair
                         continue;
                     if (log is not null) log.CoordinatesMoved++;
                     if (deltaSquared > maxShiftSquared) maxShiftSquared = deltaSquared;
-#if DEBUG
-                    HealerDiagnostics.CoordinateRepairApplied++;
-#endif
                 }
                 if (log is not null && maxShiftSquared > 0)
                     log.MaxCoordinateShift = Math.Sqrt(maxShiftSquared);

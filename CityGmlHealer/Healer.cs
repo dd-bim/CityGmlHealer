@@ -241,14 +241,6 @@ public static class Healer
             if (healedBuildingParts.Any(static part => !part.IsValid || !part.HasValidLayout()))
                 return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, "surface-export-invalid");
-#if DEBUG
-            if (exported)
-            {
-                HealerDiagnostics.SolidsTotal += healedBuildingParts.Length;
-                if (healedBuildingParts.Length > 1)
-                    HealerDiagnostics.MultiSolidBuildingParts++;
-            }
-#endif
 
             // Läuft bewusst in JEDER Konfiguration (nicht mehr nur DEBUG, siehe CLAUDE.md/DevelopmentLog):
             // ein als erfolgreich gemeldetes BuildingPart muss auch im Produktionspfad (Release/ReadyToRun,
@@ -269,7 +261,7 @@ public static class Healer
                     : result;
             }
 
-            return HealingResult.Success(healedBuildingParts, BuildBuildingRepairs(building, mesh, log));
+            return HealingResult.Success(healedBuildingParts, BuildBuildingRepairs(building, mesh, log), log);
         }
         catch (Exception ex)
         {
