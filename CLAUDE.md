@@ -250,42 +250,47 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   behebbarer Grenzfall.
 - `boundary-edge-not-splittable` (Restfall `DESNALK0q5003JVI`): kollineare Splitpunkte werden nicht
   auf die Nachbarkante umgeleitet.
-- `hole-closing-failed`, `open-boundaries-remain` und der aus `collinear-cleanup-failed`
-  herausgelöste `CollinearCleanup|collinear-cleanup-residual-boundary` teilten einen gemeinsamen
-  Root Cause: eine entartete 2-Vertex-Randschleife ("Digon") zwischen zwei koplanaren Flächen, die
+- Ein Teil von `hole-closing-failed`, `open-boundaries-remain` und dem aus `collinear-cleanup-failed`
+  herausgelösten `CollinearCleanup|collinear-cleanup-residual-boundary` teilt einen gemeinsamen Root
+  Cause: eine entartete 2-Vertex-Randschleife ("Digon") zwischen zwei koplanaren Flächen, die
   `Stitching.CanPair` korrekt als deckungsgleich (Duplikat) ablehnt, deren beide Seiten aber bereits
   in DERSELBEN Solid-Komponente vereinigt sind -- anders als der reguläre, dokumentierte
   Party-Wall-Fall (zwei GETRENNTE Solids). `CityGmlHealer/Healing/DuplicateSurfaceElimination.cs`
-  entfernt diesen Fall jetzt automatisch: Randvertexmengen (kanonische, bereits global deduplizierte
-  Vertex-IDs, kein Toleranzvergleich nötig) werden paarweise auf Teilmenge/Gleichheit verglichen, NUR
-  für Blockpaare mit bereits gleicher finaler `ComponentId` (verhindert eine versehentliche
-  Solid-Verschmelzung -- ein Duplikat zwischen ZWEI Komponenten bleibt unverändert der akzeptierte
-  Party-Wall-Fall). Die redundante Fläche wird vollständig gelöscht statt ihre Digon-Kante künstlich
-  zu verbinden -- danach ist die verbleibende Randkante entweder bereits regulär gepaart oder eine
-  normale, von `HoleClosing` bereits beherrschte Einzel-Eigentümer-Randlücke. Läuft zweimal im
-  Guard-Loop: vor `HoleClosing` (Rohdaten-Duplikate) UND vor `Restitching` (Duplikate zwischen einer
-  echten Fläche und ihrem eigenen frisch erzeugten Lochschluss-Patch). Aggregat-Dokumentation
-  `RE_B_DUPLICATE_SURFACES_REMOVED`. **Ergebnis auf DDn ist bescheiden (5.061→5.058, +3 Buildings):**
-  die meisten betroffenen Buildings haben einen ZWEITEN, unabhängigen Defekt, der nach Entfernen des
-  Duplikats sofort sichtbar wird -- `hole-closing-failed` sank von 153 auf 113, aber
-  `open-boundaries-remain` stieg von 10 auf 41 (dieselben Buildings, jetzt an einer echten,
-  unabhängigen Restlücke oder einem bereits bekannten `orientation-conflict`/
-  `solid-not-watertight` scheiternd, siehe `doc/DevelopmentLog.md` Eintrag 37). `CollinearCleanup|
+  entfernt NUR den Teilfall mit exakt identischer oder Teilmengen-Randvertexmenge (kanonische,
+  bereits global deduplizierte Vertex-IDs, kein Toleranzvergleich nötig), NUR für Blockpaare mit
+  bereits gleicher finaler `ComponentId` (verhindert eine versehentliche Solid-Verschmelzung). Läuft
+  zweimal im Guard-Loop: vor `HoleClosing` (Rohdaten-Duplikate) UND vor `Restitching` (Duplikate
+  zwischen einer echten Fläche und ihrem eigenen frisch erzeugten Lochschluss-Patch). Aggregat-
+  Dokumentation `RE_B_DUPLICATE_SURFACES_REMOVED`. **Erkennt NICHT den allgemeineren Fall reiner
+  Flächenüberdeckung ohne Vertex-Identität** (Stichprobe `DESNALK0q5003JmO`: zwei Wall-Flächen mit
+  Vertex-Mengen `{16,17,22,23}`/`{7,8,16,17}` überlappen sich geometrisch eindeutig -- beide beginnen
+  an derselben Unterkante 16-17 und reichen unterschiedlich weit nach oben -- enthalten einander aber
+  nicht als Teilmenge, bleiben also unverändert `hole-closing-failed`; siehe `doc/DevelopmentLog.md`
+  Eintrag 39). Eine echte Flächenüberdeckungs-Erkennung analog `SolidValidation` wäre dafür nötig,
+  aber bewusst nicht umgesetzt (höheres Fehlerpotenzial bei nur teilweiser Überdeckung, wer "gewinnt"
+  ist dann nicht mehr eindeutig -- noch nicht beauftragt). **Ergebnis auf DDn dadurch bescheiden
+  (5.061→5.058, +3 Buildings, siehe `doc/DevelopmentLog.md` Einträge 37-39 für die vollständige,
+  mehrfach korrigierte Herleitung):** die meisten betroffenen Buildings sind entweder der
+  Überdeckungs- statt Teilmengenfall (bleibt unverändert bestehen) oder haben nach erfolgreicher
+  Duplikat-Entfernung einen ZWEITEN, unabhängigen Defekt, der dadurch sichtbar wird -- `hole-closing-
+  failed` sank von 153 auf 113, aber `open-boundaries-remain` stieg von 10 auf 41. `CollinearCleanup|
   orientation-conflict` (62, aus `collinear-cleanup-failed` herausgelöst) hat denselben, bereits oben
   dokumentierten Charakter wie der reguläre `orientation-conflict` -- die lokale Neu-Triangulation
   nach einer Vertex-Entfernung macht hier lediglich einen bereits vorher latenten Wicklungsfehler
   sichtbar.
-- ~~Debug/Release-Divergenz bei `DESNALK0q8006S7u`~~ -- **widerlegt, kein Pipeline-Bug (18. Juli
-  2026):** war ein Artefakt der eigenen Testmethode, kein Nichtdeterminismus im Healer. `dotnet run
-  --project Analyzer -c Debug --no-build` OHNE explizites `-p:Platform=x64` löst wegen
-  `Analyzer.csproj`s `<Platforms>AnyCPU;x64</Platforms>` still die AnyCPU-Konfiguration auf -- ein
-  eigenes, separat gebautes Ausgabeverzeichnis (`Analyzer/bin/Debug/net10.0-windows/`), das zum
-  Testzeitpunkt seit dem 17. Juli 2026, 01:22 Uhr nicht mehr neu gebaut worden war. Verglichen wurde
-  dadurch unbemerkt veralteter Debug/AnyCPU-Code gegen aktuellen Release/x64-Code, nicht zwei
-  Konfigurationen desselben Codes. Mit explizitem `-p:Platform=x64` in BEIDEN Aufrufen ist das
-  Ergebnis für `DESNALK0q8006S7u` bytegenau identisch (verifiziert per Konsolen-Diff aller
-  Zwischenphasen-Zähler). Lehre: Analyzer-Aufrufe für Debug/Release-Vergleiche IMMER mit explizitem
-  `-p:Platform=x64` versehen, sonst greift `dotnet run` auf das separate AnyCPU-Verzeichnis zurück.
+- `Analyzer.csproj` fehlte in `CityGmlHealer.slnx` die `Release|x64`-Plattformzuordnung (nur
+  `Debug|x64` war gemappt, alle anderen Projekte nutzen korrekt den Wildcard `*|x64`) -- **behoben
+  (18. Juli 2026).** Dadurch baute ein Solution-weiter Release-Build das Analyzer-Projekt
+  stillschweigend als `AnyCPU` statt `x64` (eigenes, separates Ausgabeverzeichnis
+  `Analyzer/bin/Release/net10.0-windows/`), während `dotnet run --project Analyzer` ohne explizites
+  `-p:Platform=x64` ebenfalls auf das (davon unabhängige) `AnyCPU`-Standardverzeichnis auswich. Ein
+  dadurch entstandener, vermeintlicher Debug/Release-Nichtdeterminismus-Fund (`DESNALK0q8006S7u`,
+  vorheriger Stand dieses Dokuments) war ein Artefakt dieses Mappings (Vergleich von veraltetem
+  Debug/AnyCPU- gegen aktuellen Release/AnyCPU-Code, nicht zweier echter Konfigurationen) und ist
+  damit ebenfalls hinfällig -- nach dem Mapping-Fix sind Debug- und Release-Ergebnisse für dasselbe
+  Gebäude bytegenau identisch. **Lehre:** Analyzer-Aufrufe für Debug/Release-Vergleiche weiterhin mit
+  explizitem `-p:Platform=x64` versehen (Vorsichtsmaßnahme gegen künftige ähnliche
+  Solution-Mapping-Lücken), zusätzlich zur jetzt korrekten `.slnx`.
 - Steiner-Punkt-Kollision beim Constrainen in `SolidMesh.TryInsertSteinerPointOnEdge` (genutzt von
   `SurfaceMerge`): strukturell schwieriger zu beheben als die analoge `CoordinateRepair`-Kollision,
   aber durch ein bestehendes Sicherheitsnetz vor stiller Korruption geschützt.

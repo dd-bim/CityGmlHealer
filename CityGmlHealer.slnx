@@ -4,7 +4,7 @@
     <Platform Name="x64" />
   </Configurations>
   <Project Path="Analyzer/Analyzer.csproj" Id="f967d70c-55e0-47a8-84ae-bf3fee1cbae4">
-    <Platform Solution="Debug|x64" Project="x64" />
+    <Platform Solution="*|x64" Project="x64" />
   </Project>
   <Project Path="citygml2sqlite/citygml2sqlite.csproj" Id="7762b635-bfe4-48e3-907c-2457e3c78953">
     <Platform Solution="*|x64" Project="x64" />

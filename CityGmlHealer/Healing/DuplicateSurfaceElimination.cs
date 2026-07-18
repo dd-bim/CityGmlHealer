@@ -10,10 +10,21 @@ namespace CityGmlHealer.Healing;
 /// vereinigt wurden. Anders als der reguläre, akzeptierte Party-Wall-Fall (zwei Kopien für ZWEI
 /// SOLIDS, die getrennt bleiben sollen) deutet die Vereinigung in EINE Komponente auf eine echte
 /// doppelt vorhandene <c>Face</c> in den Rohdaten hin (Root-Cause-Analyse an realen <c>DDn</c>-
-/// Gebäuden, siehe <c>doc/DevelopmentLog.md</c>: Stichprobe <c>DESNALK0q5003JmO</c> zeigt zwei
-/// Wall-Flächen mit identischer Ebenennormale UND identischer Dreieckszahl). Ohne diese Erkennung
-/// bleibt die betroffene Randkante eine für <see cref="HoleClosing"/> prinzipiell unfüllbare
-/// entartete 2-Vertex-Schleife (ein "Loch" ohne Fläche).
+/// Gebäuden, Stichprobe <c>DESNALK0q800226M</c>, siehe <c>doc/DevelopmentLog.md</c>). Ohne diese
+/// Erkennung bleibt die betroffene Randkante eine für <see cref="HoleClosing"/> prinzipiell
+/// unfüllbare entartete 2-Vertex-Schleife (ein "Loch" ohne Fläche).
+///
+/// <b>Erkennt NUR exakte Vertex-Identität/-Teilmenge, KEINE reine Flächenüberdeckung:</b> zwei
+/// koplanare Flächen können sich in der Ebene erheblich überlappen, ohne dass eine Randvertexmenge
+/// Teilmenge der anderen ist -- z. B. wenn beide von derselben Unterkante ausgehen, aber
+/// unterschiedlich weit nach oben reichen und dabei unterschiedliche Zwischenpunkte verwenden
+/// (Stichprobe <c>DESNALK0q5003JmO</c>, siehe DevelopmentLog Eintrag 39: der zugehörige
+/// `hole-closing-failed`-Digon bleibt trotz eindeutig überlappender Geometrie bestehen, weil die
+/// Vertex-Mengen <c>{16,17,22,23}</c> und <c>{7,8,16,17}</c> einander nicht enthalten). Eine echte
+/// Flächenüberdeckungs-Erkennung (wie in <see cref="CityGmlHealer.Export.SolidValidation"/> für
+/// Solid-Komponenten) wäre dafür nötig, ist aber bewusst NICHT Teil dieses Moduls -- höheres
+/// Fehlerpotenzial (welche Fläche bei nur teilweiser statt vollständiger Überdeckung "gewinnt" ist
+/// nicht mehr eindeutig) und noch nicht beauftragt.
 ///
 /// Die Randvertexmenge wird über kanonische, bereits global deduplizierte Vertex-IDs verglichen
 /// (kein Toleranzvergleich nötig -- <see cref="InitialGeometry"/>s 3D-Dedup hat dieselbe physische
