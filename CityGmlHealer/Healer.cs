@@ -151,7 +151,7 @@ public static class Healer
                         return BuildStitchingFailure(
                             building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
                     if (!HoleClosing.TryAlignOpenBoundaries(
-                        in precision, mesh, openHalfEdges, log, out bool changed,
+                        in precision, mesh, openHalfEdges, log, out bool alignChanged,
                         out var alignmentFailure))
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, alignmentFailure.Reason,
@@ -159,7 +159,23 @@ public static class Healer
                             new QualityParameter("block", Invariant(alignmentFailure.Block)),
                             new QualityParameter("edge", Invariant(alignmentFailure.Edge)),
                             new QualityParameter("vertex", Invariant(alignmentFailure.Vertex)));
-                    if (!changed)
+
+                    // Erst NACH einem stabilen Boundary-Alignment prüfen (siehe
+                    // DuplicateSurfaceElimination-Typ-Doku): Randvertexmengen sind vor Abschluss der
+                    // kollinearen Randvereinheitlichung noch nicht final, ComponentId steht erst nach
+                    // dem TryStitchAll-Aufruf oben fest.
+                    bool duplicatesRemoved = false;
+                    if (!alignChanged)
+                    {
+                        if (!DuplicateSurfaceElimination.TryRemoveRedundantSurfaces(
+                            mesh, openHalfEdges, log, out duplicatesRemoved, out var eliminationFailure))
+                            return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
+                                currentPhase, eliminationFailure.Reason,
+                                new QualityParameter("iteration", Invariant(guard)),
+                                new QualityParameter("block", Invariant(eliminationFailure.Block)));
+                    }
+
+                    if (!alignChanged && !duplicatesRemoved)
                     {
                         boundariesAligned = true;
                         break;
@@ -188,9 +204,28 @@ public static class Healer
                 currentPhase = HealingPhase.Restitching;
                 using (metrics?.Measure(HealingPhase.Restitching) ?? default)
                 {
-                    if (!Stitching.TryStitchAll(mesh, out var remainingOpen, out var stitchingFailure))
-                        return BuildStitchingFailure(
-                            building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
+                    List<int> remainingOpen = [];
+                    // Derselbe Digon-Restfall wie im Boundary-Alignment-Guard-Loop oben kann auch
+                    // ZWISCHEN einer echten Fläche und ihrem EIGENEN, gerade erst von HoleClosing
+                    // erzeugten synthetischen Patch auftreten (siehe DuplicateSurfaceElimination-
+                    // Typ-Doku) -- deshalb dieselbe Erkennung erneut, bevor endgültig aufgegeben wird.
+                    for (int guard = 0; guard < 16; guard++)
+                    {
+                        if (!Stitching.TryStitchAll(mesh, out remainingOpen, out var stitchingFailure))
+                            return BuildStitchingFailure(
+                                building, surfaceOffsets, mesh, currentPhase.Value, stitchingFailure);
+                        if (remainingOpen.Count == 0)
+                            break;
+                        if (!DuplicateSurfaceElimination.TryRemoveRedundantSurfaces(
+                            mesh, remainingOpen, log, out bool duplicatesRemoved,
+                            out var eliminationFailure))
+                            return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
+                                currentPhase, eliminationFailure.Reason,
+                                new QualityParameter("iteration", Invariant(guard)),
+                                new QualityParameter("block", Invariant(eliminationFailure.Block)));
+                        if (!duplicatesRemoved)
+                            break;
+                    }
                     if (remainingOpen.Count != 0)
                         return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                             currentPhase, "open-boundaries-remain",
@@ -316,6 +351,9 @@ public static class Healer
             repairs.Add(Aggregate(QualityCodes.BuildingCoordinatesSnapped, target,
                 new QualityParameter("vertices", Invariant(log.CoordinatesMoved)),
                 new QualityParameter("maxShift", Meters(log.MaxCoordinateShift))));
+        if (log.DuplicateSurfacesRemoved > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingDuplicateSurfacesRemoved, target,
+                new QualityParameter("surfaces", Invariant(log.DuplicateSurfacesRemoved))));
         return [.. repairs];
 
         static RepairAction Aggregate(

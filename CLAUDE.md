@@ -94,9 +94,9 @@ Die Reihenfolge ist fachlich gesetzt:
 
 1. `InitialGeometry`: globale 3D-Deduplizierung und Plane-Fit.
 2. `SurfaceIngest`: unabhängige CDT jeder Surface mit gerichteter Winding-Klassifikation.
-3. `StitchingAndBoundaryAlignment`: Solid-Komponenten, Orientierung und kollineare Randsegmentierungen bestimmen.
+3. `StitchingAndBoundaryAlignment`: Solid-Komponenten, Orientierung und kollineare Randsegmentierungen bestimmen. Derselbe Guard-Loop entfernt danach auch vollständig deckungsgleiche Duplikat-Flächen innerhalb einer Solid-Komponente (`DuplicateSurfaceElimination`, siehe „Offene Punkte").
 4. `HoleClosing`: verbleibende echte Löcher schließen, planar als Surface oder nicht-planar über Ear-Clipping-Dreiecke.
-5. `Restitching`: nur nach tatsächlich erzeugten Lochflächen.
+5. `Restitching`: nur nach tatsächlich erzeugten Lochflächen; derselbe Duplikat-Check läuft hier erneut (Duplikate zwischen einer echten Fläche und ihrem eigenen frisch erzeugten Lochschluss-Patch).
 6. `SurfaceMerge`: direkt benachbarte kompatible Surfaces prüfen und vollständig neu triangulieren.
 7. `CollinearCleanup`: entbehrliche Solidkanten-Vertices entfernen und betroffene Surfaces transaktional neu triangulieren.
 8. `CoordinateRepair`: je virtueller Vertex-ID genau eine gerundete Endkoordinate bestimmen.
@@ -217,14 +217,14 @@ git diff --check
 `orientation-conflict`, 4x `solid-components-overlap`, siehe `doc/DevelopmentLog.md`). 35/35
 MSTest-Regressionsprüfungen erfolgreich (Debug und Release, x64).
 
-**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand (Release-Build):** 5.061 von
-82.937 Buildings fehlgeschlagen (6,10 %); davon entfallen nur 520 (0,63 %) auf Pipeline-Phasen VOR den
+**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand (Release-Build):** 5.058 von
+82.937 Buildings fehlgeschlagen (6,10 %); davon entfallen nur 513 (0,62 %) auf Pipeline-Phasen VOR den
 Solid-Validierungs-Invarianten -- der Rest sind von `SolidValidation` korrekt zurückgewiesene, echte
 Geometriedefekte in den Rohdaten, kein Pipeline-Bug (per Stichproben verifiziert, siehe
 `doc/DevelopmentLog.md`). Größte Fehlerkategorie: `solid-components-overlap` (4.484 Buildings), danach
-`orientation-conflict` (217). Die automatische Overlap-Musterklassifikation verteilt die 4.484 Fälle
+`orientation-conflict` (219). Die automatische Overlap-Musterklassifikation verteilt die 4.484 Fälle
 auf 3.494× `partial-overlap`, **978× `embedded-appendage`** (Schornstein-Muster, perspektivisch per
-Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle 57 `solid-not-watertight`-Fälle
+Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle 61 `solid-not-watertight`-Fälle
 klassifizieren sich als `GE_S_NON_MANIFOLD_EDGE` (Kante mit >2 Flächen), kein einziger als echte
 offene Kante. `SurfaceMerge|unexpected-exception` (`System.OverflowException`, siehe
 `doc/DevelopmentLog.md`) ist auf 0 behoben. Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde
@@ -250,23 +250,38 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   behebbarer Grenzfall.
 - `boundary-edge-not-splittable` (Restfall `DESNALK0q5003JVI`): kollineare Splitpunkte werden nicht
   auf die Nachbarkante umgeleitet.
-- `hole-closing-failed` (153 DDn) und der aus `collinear-cleanup-failed` herausgelöste
-  `CollinearCleanup|collinear-cleanup-residual-boundary` (24 DDn, siehe `doc/DevelopmentLog.md`
-  Eintrag 36) sind an mehreren Stichproben auf denselben Root Cause zurückgeführt: eine entartete
-  2-Vertex-Randschleife ("Digon") zwischen zwei koplanaren Flächen, die `Stitching.CanPair` korrekt
-  als deckungsgleich (Duplikat) ablehnt, deren beide Seiten aber bereits in DERSELBEN
-  Solid-Komponente vereinigt sind -- anders als der reguläre, dokumentierte Party-Wall-Fall (zwei
-  GETRENNTE Solids). Starker Hinweis auf eine echte doppelt vorhandene `Face` in den Rohdaten
-  (Stichprobe `DESNALK0q5003JmO`: `Face_0005BME_0_9`/`Face_0005BME_0_16`, identische Ebenennormale
-  UND identische Dreieckszahl). Bewusst KEIN automatischer Fix: beide Seiten stillschweigend zu
-  verbinden würde die vermutlich doppelte Fläche als geheilt melden, obwohl sie weiterhin doppelt im
-  exportierten Solid vorläge -- Invariante 5 prüft nur Überlappungen ZWISCHEN Komponenten, keine
-  Selbstüberdeckung innerhalb einer bereits vereinigten Komponente. Diagnose stattdessen erheblich
-  verbessert (`edge0`/`edge1`/... mit `GmlId:origin->dest` je betroffener Fläche, auch für
-  `open-boundaries-remain`). `StitchingAndBoundaryAlignment|orientation-conflict` (62 DDn, aus
-  `CollinearCleanup` herausgelöst) hat denselben, bereits oben dokumentierten Charakter wie der
-  reguläre `orientation-conflict` -- die lokale Neu-Triangulation nach einer Vertex-Entfernung macht
-  hier lediglich einen bereits vorher latenten Wicklungsfehler sichtbar.
+- `hole-closing-failed`, `open-boundaries-remain` und der aus `collinear-cleanup-failed`
+  herausgelöste `CollinearCleanup|collinear-cleanup-residual-boundary` teilten einen gemeinsamen
+  Root Cause: eine entartete 2-Vertex-Randschleife ("Digon") zwischen zwei koplanaren Flächen, die
+  `Stitching.CanPair` korrekt als deckungsgleich (Duplikat) ablehnt, deren beide Seiten aber bereits
+  in DERSELBEN Solid-Komponente vereinigt sind -- anders als der reguläre, dokumentierte
+  Party-Wall-Fall (zwei GETRENNTE Solids). `CityGmlHealer/Healing/DuplicateSurfaceElimination.cs`
+  entfernt diesen Fall jetzt automatisch: Randvertexmengen (kanonische, bereits global deduplizierte
+  Vertex-IDs, kein Toleranzvergleich nötig) werden paarweise auf Teilmenge/Gleichheit verglichen, NUR
+  für Blockpaare mit bereits gleicher finaler `ComponentId` (verhindert eine versehentliche
+  Solid-Verschmelzung -- ein Duplikat zwischen ZWEI Komponenten bleibt unverändert der akzeptierte
+  Party-Wall-Fall). Die redundante Fläche wird vollständig gelöscht statt ihre Digon-Kante künstlich
+  zu verbinden -- danach ist die verbleibende Randkante entweder bereits regulär gepaart oder eine
+  normale, von `HoleClosing` bereits beherrschte Einzel-Eigentümer-Randlücke. Läuft zweimal im
+  Guard-Loop: vor `HoleClosing` (Rohdaten-Duplikate) UND vor `Restitching` (Duplikate zwischen einer
+  echten Fläche und ihrem eigenen frisch erzeugten Lochschluss-Patch). Aggregat-Dokumentation
+  `RE_B_DUPLICATE_SURFACES_REMOVED`. **Ergebnis auf DDn ist bescheiden (5.061→5.058, +3 Buildings):**
+  die meisten betroffenen Buildings haben einen ZWEITEN, unabhängigen Defekt, der nach Entfernen des
+  Duplikats sofort sichtbar wird -- `hole-closing-failed` sank von 153 auf 113, aber
+  `open-boundaries-remain` stieg von 10 auf 41 (dieselben Buildings, jetzt an einer echten,
+  unabhängigen Restlücke oder einem bereits bekannten `orientation-conflict`/
+  `solid-not-watertight` scheiternd, siehe `doc/DevelopmentLog.md` Eintrag 37). `CollinearCleanup|
+  orientation-conflict` (62, aus `collinear-cleanup-failed` herausgelöst) hat denselben, bereits oben
+  dokumentierten Charakter wie der reguläre `orientation-conflict` -- die lokale Neu-Triangulation
+  nach einer Vertex-Entfernung macht hier lediglich einen bereits vorher latenten Wicklungsfehler
+  sichtbar.
+- **Debug/Release-Divergenz bei `DESNALK0q8006S7u` entdeckt (18. Juli 2026), noch NICHT
+  untersucht:** identischer Input, identische Precision, aber `Healer.Heal` liefert im Debug-Build
+  `Succeeded=true`, im Release-Build `Succeeded=false` (`HoleClosing|hole-closing-failed`). Vor
+  jeder Änderung an `DuplicateSurfaceElimination` reproduziert (Commit `e912aec`), also unabhängig
+  davon vorbestehend. Verdacht: Debug/Release-Codegen-Unterschied bei einer `double`-basierten
+  geometrischen Grenzfallentscheidung (kein `Int128`-abgesicherter Pfad). Bisher nur an diesem einen
+  Gebäude beobachtet, Umfang unbekannt -- eigene Root-Cause-Untersuchung steht noch aus.
 - Steiner-Punkt-Kollision beim Constrainen in `SolidMesh.TryInsertSteinerPointOnEdge` (genutzt von
   `SurfaceMerge`): strukturell schwieriger zu beheben als die analoge `CoordinateRepair`-Kollision,
   aber durch ein bestehendes Sicherheitsnetz vor stiller Korruption geschützt.
@@ -304,6 +319,7 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
 - Winding-CDT: `CityGmlHealer/Healing/SurfaceIngest.cs`
 - Solid-Komponenten und Orientierung: `CityGmlHealer/Healing/Stitching.cs`
 - Boundary-Alignment und Lochschluss: `CityGmlHealer/Healing/HoleClosing.cs`
+- Duplikat-Flächen-Erkennung: `CityGmlHealer/Healing/DuplicateSurfaceElimination.cs`
 - Winding-Merge: `CityGmlHealer/Healing/SurfaceMerge.cs`
 - Solidweite Vereinfachung: `CityGmlHealer/Healing/CollinearCleanup.cs`
 - Endkoordinaten: `CityGmlHealer/Healing/CoordinateRepair.cs`

@@ -32,4 +32,9 @@ public sealed class HealingLog
     /// des Aufgegangenen (−1 = synthetische Lochfläche). Kettenmerges erscheinen als mehrere
     /// Einträge mit demselben Überlebenden.</summary>
     public readonly List<(int SurvivorSourceIndex, int AbsorbedSourceIndex)> SurfaceMerges = [];
+
+    /// <summary>Vollständig deckungsgleiche Duplikat-Flächen, die
+    /// <c>Healing.DuplicateSurfaceElimination</c> entfernt hat (Randvertexmenge Teilmenge/gleich
+    /// einer anderen Fläche DERSELBEN finalen Solid-Komponente).</summary>
+    public int DuplicateSurfacesRemoved;
 }
