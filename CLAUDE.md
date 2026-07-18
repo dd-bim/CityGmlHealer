@@ -423,11 +423,19 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
   ab Dachhöhe modelliert (TestKlein: `DESNALK0pF001gmt`; DDn: 978 Buildings), `contained-overlap` =
   Grundriss enthalten bei abweichender Sockelhöhe (`DESNALK0pF001iaq`), `partial-overlap` =
   doppelt/inkonsistent erfasste Gebäudemasse (`DESNALK0pF001iMM`, `DESNALK0pF001hmm`; DDn: 3.493).
-  **Perspektive (Nutzer-Notiz, noch nicht beauftragt):** `embedded-appendage` wäre potenziell durch
-  die bereits oben angedachte spätere Solid-Vereinigung lösbar (siehe „Wichtigster offener Punkt"
-  oben) -- ein Schornstein UND sein Trägergebäude würden dann bewusst zu einem gemeinsamen Solid
-  verschmolzen statt als Überlappung abgelehnt; die automatische Klassifikation liefert dafür jetzt
-  die Kandidatenliste frei Haus.
+  **Perspektive -- Strategiediskussion begonnen, dann bewusst pausiert (18. Juli 2026):**
+  `embedded-appendage` wäre potenziell durch eine spätere Solid-Vereinigung lösbar (siehe
+  „Wichtigster offener Punkt" oben) -- ein Schornstein/Turmaufsatz UND sein Trägergebäude würden dann
+  bewusst zu einem gemeinsamen Solid verschmolzen statt als Überlappung abgelehnt; die automatische
+  Klassifikation liefert dafür bereits die Kandidatenliste frei Haus. Eine erste Strategieskizze
+  (siehe `doc/DevelopmentLog.md` für den vollständigen Stand) verwarf ein allgemeines 3D-CSG als zu
+  aufwändig/riskant zugunsten eines eng zugeschnittenen Verfahrens (vertikaler Schnitt des Anbaus
+  gegen die Trägerdachfläche(n), Loch-Differenz statt Union, Wiederverwendung der
+  Winding-CDT-/Boundary-Alignment-Technik). **Der Nutzer hat diese Arbeit ausdrücklich pausiert** --
+  möglicherweise existiert bereits eine passende Lösung in einem anderen, noch aufzuräumenden Projekt.
+  Kein Code für dieses Feature wurde geschrieben; nur die Strategieskizze ist dokumentiert. Vor einer
+  Wiederaufnahme: mit dem Nutzer klären, ob die externe Lösung übertragen werden soll oder die hier
+  skizzierte Eigenimplementierung weiterverfolgt wird.
 - Quality ADE-Integration: alle drei geplanten Stufen (A Fehlerklassifikation, B
   Heilungsdokumentation, C Lauf-Metadaten) sind umgesetzt, siehe „Fehler- und Qualitätsmodell".
   Restpunkte darüber hinaus: die Fehlercode-Abdeckung umfasst die aktuell tatsächlich erkennbare
