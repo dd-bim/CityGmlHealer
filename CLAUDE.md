@@ -217,16 +217,17 @@ git diff --check
 `orientation-conflict`, 4x `solid-components-overlap`, siehe `doc/DevelopmentLog.md`). 35/35
 MSTest-Regressionsprüfungen erfolgreich (Debug und Release, x64).
 
-**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand (Release-Build):** 5.065 von
-82.937 Buildings fehlgeschlagen (6,11 %); davon entfallen nur 526 (0,63 %) auf Pipeline-Phasen VOR den
+**DDn (Performance-/Datenqualitätsbenchmark), letzter bekannter Stand (Release-Build):** 5.061 von
+82.937 Buildings fehlgeschlagen (6,10 %); davon entfallen nur 520 (0,63 %) auf Pipeline-Phasen VOR den
 Solid-Validierungs-Invarianten -- der Rest sind von `SolidValidation` korrekt zurückgewiesene, echte
 Geometriedefekte in den Rohdaten, kein Pipeline-Bug (per Stichproben verifiziert, siehe
-`doc/DevelopmentLog.md`). Größte Fehlerkategorie: `solid-components-overlap` (4.483 Buildings), danach
-`orientation-conflict` (217). Die automatische Overlap-Musterklassifikation verteilt die 4.483 Fälle
-auf 3.493× `partial-overlap`, **978× `embedded-appendage`** (Schornstein-Muster, perspektivisch per
-Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle 56 `solid-not-watertight`-Fälle
+`doc/DevelopmentLog.md`). Größte Fehlerkategorie: `solid-components-overlap` (4.484 Buildings), danach
+`orientation-conflict` (217). Die automatische Overlap-Musterklassifikation verteilt die 4.484 Fälle
+auf 3.494× `partial-overlap`, **978× `embedded-appendage`** (Schornstein-Muster, perspektivisch per
+Solid-Vereinigung heilbar) und 12× `contained-overlap`; alle 57 `solid-not-watertight`-Fälle
 klassifizieren sich als `GE_S_NON_MANIFOLD_EDGE` (Kante mit >2 Flächen), kein einziger als echte
-offene Kante. Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde
+offene Kante. `SurfaceMerge|unexpected-exception` (`System.OverflowException`, siehe
+`doc/DevelopmentLog.md`) ist auf 0 behoben. Release-Performance (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` wurde
 seit der Building-weiten Heilung noch nicht formell neu gemessen.
 
 **Wichtigster offener Punkt (Algorithmus-Lücke, keine Datenqualität):** Zwei BuildingParts desselben
@@ -259,7 +260,7 @@ Weitere offene Punkte (Details und Herleitung in `doc/DevelopmentLog.md`):
 - `TestFehler/README.md`s Fehlertabelle ist veraltet; ein vollständiger Refresh steht noch aus.
 - Release-Performance-Messung (Laufzeit/Allokationen) gegen `doc/PerformanceBaseline.md` seit der
   Building-weiten Heilung steht noch aus.
-- `solid-components-overlap` ist mit 4.483 von 5.065 DDn-Fehlern (88 %) die mit Abstand größte
+- `solid-components-overlap` ist mit 4.484 von 5.061 DDn-Fehlern (89 %) die mit Abstand größte
   Einzelursache. Root-Cause-Fixes dafür (echte Datenfehler in den Rohdaten, siehe
   `doc/DevelopmentLog.md`) sind bewusst noch nicht angegangen. Die früher manuell identifizierten
   Muster werden **standardmäßig automatisch klassifiziert** (`pattern`-Parameter am `GE_SO_BUILDINGPARTS_OVERLAP`-Issue, siehe „Fehler- und

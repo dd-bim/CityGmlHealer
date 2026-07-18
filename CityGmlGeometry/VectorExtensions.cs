@@ -223,6 +223,17 @@ public static class VectorExtensions
     /// Liefert <c>false</c>, wenn die Strecken parallel sind oder der Schnittpunkt außerhalb einer der
     /// beiden Strecken liegt. Die Rundung erfolgt exakt im <see cref="Int128"/>-Bereich mit Banker's Rounding.
     /// </summary>
+    /// <remarks>
+    /// Die Determinante (<c>det</c>/<c>numA</c>/<c>numB</c>, ein 2D-Kreuzprodukt zweier Kantendeltas)
+    /// wird bewusst in <see cref="Int128"/> statt <c>long</c> berechnet -- ein reines
+    /// <c>long</c>-Kreuzprodukt kann bei einer hinreichend langen Kante überlaufen (Nutzer-Fund,
+    /// 18. Juli 2026: <c>System.OverflowException</c> in <c>SolidMesh.TryInsertSteinerPointOnEdge</c>,
+    /// ausgelöst über diese Funktion beim Steiner-Punkt-Einfügen an 6 realen <c>DDn</c>-Gebäuden).
+    /// Auffällig: die anschließende Positionsberechnung nutzte bereits vorher <see cref="Int128"/>/
+    /// <see cref="UInt128"/> -- nur die Determinante selbst hatte diese Absicherung noch nicht, obwohl
+    /// sie als Produkt zweier Deltas betragsmäßig am ehesten wächst. Reine Konsistenzangleichung an
+    /// das bereits etablierte Muster, keine Verhaltensänderung für Fälle, die vorher nicht überliefen.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool TryGetRoundedIntersection(
         Vector128<long> aSrc, Vector128<long> aTgt,
@@ -233,16 +244,16 @@ public static class VectorExtensions
         Vector128<long> dB = bTgt - bSrc;
         Vector128<long> dS = bSrc - aSrc;
 
-        Vector128<long> dAShuffled = Vector128.Shuffle(dA, MaskYX);
-        Vector128<long> dBShuffled = Vector128.Shuffle(dB, MaskYX);
+        Int128 dAx = dA.GetElement(0), dAy = dA.GetElement(1);
+        Int128 dBx = dB.GetElement(0), dBy = dB.GetElement(1);
+        Int128 dSx = dS.GetElement(0), dSy = dS.GetElement(1);
 
-        Vector128<long> prodDet = dBShuffled * dA;
-        Vector128<long> prodNumA = dBShuffled * dS;
-        Vector128<long> prodNumB = dAShuffled * dS;
-
-        long det = prodDet.GetElement(1) - prodDet.GetElement(0);
-        long numA = prodNumA.GetElement(1) - prodNumA.GetElement(0);
-        long numB = prodNumB.GetElement(1) - prodNumB.GetElement(0);
+        // Dieselben drei 2D-Kreuzprodukte wie zuvor (dB×dA, dB×dS, dA×dS), nur skalar in Int128 statt
+        // per Vector128-SIMD-Shuffle/Multiply in long -- bei nur drei Skalarprodukten je Aufruf lohnt
+        // die SIMD-Verpackung ohnehin kaum, exakte Breite ist hier wichtiger (siehe Typ-Doku oben).
+        Int128 det = (dBx * dAy) - (dBy * dAx);
+        Int128 numA = (dBx * dSy) - (dBy * dSx);
+        Int128 numB = (dAx * dSy) - (dAy * dSx);
 
         if (det == 0)
         {
@@ -250,27 +261,27 @@ public static class VectorExtensions
             return false;
         }
 
-        long signMask = (det >> 63) | 1;
-
-        det *= signMask;
-        numA *= signMask;
-        numB *= signMask;
+        if (det < 0)
+        {
+            det = -det;
+            numA = -numA;
+            numB = -numB;
+        }
 
         // Beide Parameter müssen im geschlossenen Intervall [0, det] liegen.
-        if ((ulong)numA > (ulong)det || (ulong)numB > (ulong)det)
+        if (numA < 0 || numA > det || numB < 0 || numB > det)
         {
             roundedPoint = default;
             return false;
         }
 
-        Int128 den128 = det;
         long bSrcX = bSrc.GetElement(0);
         long bSrcY = bSrc.GetElement(1);
         long dxB = dB.GetElement(0);
         long dyB = dB.GetElement(1);
 
-        long roundedX = RoundInt128ToLong(((Int128)bSrcX * den128) + ((Int128)dxB * (Int128)numB), det);
-        long roundedY = RoundInt128ToLong(((Int128)bSrcY * den128) + ((Int128)dyB * (Int128)numB), det);
+        long roundedX = RoundInt128ToLong(((Int128)bSrcX * det) + ((Int128)dxB * numB), det);
+        long roundedY = RoundInt128ToLong(((Int128)bSrcY * det) + ((Int128)dyB * numB), det);
 
         roundedPoint = Vector128.Create(roundedX, roundedY);
         return true;
@@ -278,7 +289,7 @@ public static class VectorExtensions
 
     /// <summary>Rundet <paramref name="numerator"/> / <paramref name="denominator"/> exakt mit Banker's Rounding (ToEven, .5 → gerade).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static long RoundInt128ToLong(Int128 numerator, long denominator)
+    private static long RoundInt128ToLong(Int128 numerator, Int128 denominator)
     {
         Debug.Assert(denominator > 0);
 
