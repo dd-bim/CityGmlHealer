@@ -733,8 +733,9 @@ public static class SurfaceExport
 
     /// <summary>
     /// Alle Boundary-Zyklen des Blocks (jede gerichtete Boundary-Kante genau einmal).
+    /// Intern auch für Pre-Commit von <c>EmbeddedAppendageMerge</c> (Export-Parität).
     /// </summary>
-    private static bool TryCollectAllSplitBoundaryVertexRings(
+    internal static bool TryCollectAllSplitBoundaryVertexRings(
         SolidMesh mesh, SurfaceBlock block, out List<List<int>> rings)
     {
         rings = [];

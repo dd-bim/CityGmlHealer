@@ -119,6 +119,12 @@ public sealed partial class SolidMesh
         if (snap.ResolvedPointsCopy.Length > 0)
             Array.Copy(snap.ResolvedPointsCopy, _resolvedPoints, snap.ResolvedPointsCopy.Length);
 
+        // HoleClosing / Merge / Wall-Split können NACH dem Snapshot neue SurfaceBlocks anhängen.
+        // Ohne Truncation bleiben Waisen-Blöcke mit verwaisten TriangleIndices im Mesh und
+        // erzeugen beim Export u. a. fixed-ring-invalid (DDn-Regression nach Appendage-Merge).
+        if (Blocks.Count > snap.Blocks.Length)
+            Blocks.RemoveRange(snap.Blocks.Length, Blocks.Count - snap.Blocks.Length);
+
         int n = Math.Min(Blocks.Count, snap.Blocks.Length);
         for (int i = 0; i < n; i++)
         {

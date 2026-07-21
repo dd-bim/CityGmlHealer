@@ -121,7 +121,8 @@ internal static class EmbeddedAppendageMerge
         {
             if (!IsFullyInsideCarrierVolume(appendage, carrier, cutZMin, in precision))
                 return false;
-            return TryCommitWithSnapshot(mesh, log, removed: true, () =>
+            var precB = precision;
+            return TryCommitWithSnapshot(mesh, log, removed: true, precB, () =>
             {
                 DeleteComponent(mesh, appendage.ComponentId);
                 return true;
@@ -136,12 +137,13 @@ internal static class EmbeddedAppendageMerge
     }
 
     /// <summary>
-    /// Snapshot → mutieren → Pre-Commit (Stitch watertight + Boundary-Ringe) → Commit oder Restore.
+    /// Snapshot → mutieren → Pre-Commit (Stitch/HoleClose + exportierbare Ringe) → Commit oder Restore.
     /// </summary>
     private static bool TryCommitWithSnapshot(
         SolidMesh mesh,
         HealingLog? log,
         bool removed,
+        Precision precision,
         Func<bool> mutate)
     {
         var snap = mesh.CaptureTopologySnapshot();
@@ -151,7 +153,7 @@ internal static class EmbeddedAppendageMerge
             return false;
         }
 
-        if (!PassesPreCommit(mesh))
+        if (!PassesPreCommit(mesh, log, precision))
         {
             mesh.RestoreTopologySnapshot(snap);
             return false;
@@ -168,14 +170,22 @@ internal static class EmbeddedAppendageMerge
     }
 
     /// <summary>
-    /// Commit nur wenn das Mesh wieder exportierbar und topologisch geschlossen ist:
-    /// Stitch ohne offene Halbkanten; jeder bewohnte Block hat sammelbare Exterior-Ringe
-    /// (sonst später <c>fixed-ring-invalid</c> / <c>block-has-no-boundary</c> im Export).
+    /// Commit nur wenn das Mesh wieder exportierbar und topologisch geschlossen ist.
+    /// Einmal Stitch → optional HoleClosing → erneutes Stitch; Ring-Sammlung wie im Export
+    /// (<see cref="Export.SurfaceExport"/>: Fixed-Rings bzw. Wall-Plane-Split-Zyklen).
     /// </summary>
-    private static bool PassesPreCommit(SolidMesh mesh)
+    private static bool PassesPreCommit(SolidMesh mesh, HealingLog? log, Precision precision)
     {
-        if (!Stitching.TryStitchAll(mesh, out var open, out _) || open.Count > 0)
+        if (!Stitching.TryStitchAll(mesh, out var open, out _))
             return false;
+        if (open.Count > 0)
+        {
+            // HoleClosing kann neue SurfaceBlocks anhängen — bei Fehlschlag stellt
+            // RestoreTopologySnapshot die Block-Liste wieder auf Snapshot-Länge.
+            _ = HoleClosing.TryCloseRemainingHoles(in precision, mesh, open, log);
+            if (!Stitching.TryStitchAll(mesh, out open, out _) || open.Count > 0)
+                return false;
+        }
 
         foreach (var block in mesh.Blocks)
         {
@@ -194,10 +204,26 @@ internal static class EmbeddedAppendageMerge
             if (!anyReal)
                 return false;
 
+            // Parität zu SurfaceExport.TryAddPolygonSurfaces:
+            // WallPlaneSplit → alle Boundary-Zyklen; sonst Exterior+Interior Fixed-Rings.
+            if (block.WallPlaneSplitException)
+            {
+                if (!Export.SurfaceExport.TryCollectAllSplitBoundaryVertexRings(mesh, block, out var rings)
+                    || rings.Count == 0)
+                    return false;
+                continue;
+            }
+
             if (block.ExteriorBoundaryRingStarts.Count == 0)
                 return false;
 
             foreach (int start in block.ExteriorBoundaryRingStarts)
+            {
+                if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring)
+                    || ring.Length < 3)
+                    return false;
+            }
+            foreach (int start in block.InteriorBoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring)
                     || ring.Length < 3)
@@ -252,10 +278,10 @@ internal static class EmbeddedAppendageMerge
         int carrierId = carrier.ComponentId;
         var footprint = appendage.FootprintRing;
 
-        return TryCommitWithSnapshot(mesh, log, removed: false, () =>
+        return TryCommitWithSnapshot(mesh, log, removed: false, prec, () =>
         {
-            // Walls kappen → Ground löschen → Dachloch → ComponentId vereinigen.
-            // HoleClosing nur als Hilfsmittel VOR Pre-Commit; Pre-Commit erzwingt open==0.
+            // Nur Geometrie mutieren — Stitch/HoleClose laufen ausschließlich in PassesPreCommit
+            // (einmal, mit anschließender Ring-Validierung; kein doppeltes Flip-Risiko).
             foreach (var block in appendageBlocks)
             {
                 if (block.SurfaceType != SurfaceType.Wall || block.TriangleIndices.Count == 0)
@@ -283,11 +309,7 @@ internal static class EmbeddedAppendageMerge
                 block.ComponentId = carrierId;
             }
 
-            // Optional: ein HoleClosing-Versuch, wenn nach Cut noch Ränder offen sind.
-            if (Stitching.TryStitchAll(mesh, out var open, out _) && open.Count > 0)
-                _ = HoleClosing.TryCloseRemainingHoles(in prec, mesh, open, log);
-
-            return true; // Commit entscheidet PassesPreCommit
+            return true;
         });
     }
 

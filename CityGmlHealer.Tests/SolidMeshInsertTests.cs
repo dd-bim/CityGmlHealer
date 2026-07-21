@@ -89,6 +89,56 @@ public sealed class SolidMeshInsertTests
         AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 1, expectedGhostTriangles: 3);
     }
 
+    [TestMethod]
+    public void TopologySnapshotRestoreRemovesBlocksAddedAfterCapture()
+    {
+        // Regression: HoleClosing in EmbeddedAppendageMerge-Pre-Commit kann neue SurfaceBlocks
+        // anhängen. Ohne Truncation blieben Waisen nach Rollback und Export scheiterte an
+        // fixed-ring-invalid (DDn 14 Gebäude).
+        Vector128<double>[] points =
+        [
+            Vector128.Create(0.0, 0.0),
+            Vector128.Create(10.0, 0.0),
+            Vector128.Create(0.0, 10.0),
+        ];
+        var mesh = CreateMesh(points, out _);
+        mesh.BuildInitialTriangle(0, 1, 2);
+
+        var original = new SurfaceBlock
+        {
+            Index = 0,
+            SourceSurfaceIndex = 0,
+            SurfaceType = CityGmlElements.Elements.SurfaceType.Wall,
+            Start = 0,
+            Plane = default,
+        };
+        mesh.Blocks.Add(original);
+        int triCountBefore = mesh.TriangleCount;
+
+        var snap = mesh.CaptureTopologySnapshot();
+        Assert.AreEqual(1, mesh.Blocks.Count);
+
+        var orphan = new SurfaceBlock
+        {
+            Index = 1,
+            SourceSurfaceIndex = -1,
+            SurfaceType = CityGmlElements.Elements.SurfaceType.None,
+            Start = 0,
+            Plane = default,
+        };
+        mesh.Blocks.Add(orphan);
+        mesh.AddGeneratedVertex(Vector256.Create(1.0, 1.0, 1.0, 0.0));
+        Assert.AreEqual(2, mesh.Blocks.Count);
+        Assert.AreEqual(1, mesh.GeneratedVertexCount);
+
+        mesh.RestoreTopologySnapshot(snap);
+
+        Assert.AreEqual(1, mesh.Blocks.Count);
+        Assert.AreSame(original, mesh.Blocks[0]);
+        Assert.AreEqual(0, mesh.GeneratedVertexCount);
+        Assert.AreEqual(triCountBefore, mesh.TriangleCount);
+    }
+
     private static SolidMesh CreateMesh(
         Vector128<double>[] points, out Vector128<long>[] gridPoints)
     {
