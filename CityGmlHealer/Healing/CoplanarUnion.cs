@@ -593,6 +593,8 @@ internal static class CoplanarUnion
         }
         offsets[^1] = index;
 
+        // Wie SurfaceMerge: Outlier-Budget aus Precision; 3-Punkt-Gruppen haben in TryGrouped
+        // ohnehin 0 erlaubte Outlier.
         if (!PlaneFit.TryGrouped(in precision, points, offsets, kind, out refitted))
             return false;
         if (kind != PlaneKind.Horizontal && refitted.NormalDot(survivorPlane) < 0)

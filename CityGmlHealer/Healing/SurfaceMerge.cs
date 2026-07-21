@@ -19,6 +19,13 @@ namespace CityGmlHealer.Healing;
 /// deren Erfolg werden beide alten Triangulationen ersetzt. Damit bleiben keine inneren Seam-Kanten,
 /// Constraints oder Dreiecke zurück; reine Seam-Vertices entfallen automatisch.
 ///
+/// <b>Koplanarität ohne Normalen-Zwang:</b> Der Joint-Fit behält das Outlier-Budget (Default 1/3;
+/// Dreiecke 0) für Mess-Ausreißer. Zusätzlich müssen die Endpunkte der <em>gemeinsamen Nahtkante(n)</em>
+/// innerhalb von <see cref="Precision.PlaneThreshold"/> auf der Joint-Ebene liegen
+/// (<see cref="JointPlaneContainsSharedSeam"/>). Firstdach-Falschmerges (DESNALK0pF001iSj) verwerfen
+/// genau die Firstnaht als Outlier und bauen eine Trauf-Ebene — die Nahtprüfung lehnt das ab.
+/// Reine Dieder-/Normalen-Tests entfallen bewusst: bei Sliver-Flächen ist die Normale unzuverlässig.
+///
 /// Ein erfolgreicher CDT-Aufbau des temporären Union-Blocks beweist allein noch nicht, dass die neue
 /// Fläche weiterhin exakt zu unveränderten Nachbarflächen passt: die Snap-Rounding-Konfliktauflösung
 /// beim Constrainen (<see cref="SolidMesh.TryConstrainSegmentSnapped"/>) kann in seltenen Fällen einen
@@ -37,6 +44,7 @@ public static class SurfaceMerge
         while (true)
         {
             bool mergedAny = false;
+            // Kandidaten sind nach CandidatePriority sortiert (None→Wall zuerst, dann Wall-Wall, …).
             foreach (var candidate in CollectCandidatePairs(mesh))
             {
                 if (!TryMergePair(in precision, mesh, candidate, log))
@@ -46,8 +54,203 @@ public static class SurfaceMerge
             }
 
             if (!mergedAny)
+                break;
+        }
+
+        // Zweiter Pass: koplanare Vertikal-Walls, die sich am Rand berühren (auch ohne
+        // bereits gepaarte Fixed-Naht), zusammenziehen — reduziert doppelte Extrusions-Ebenen im CR.
+        ConsolidateCoplanarWalls(in precision, mesh, log);
+    }
+
+    /// <summary>
+    /// Merged Wall-Wall-Paare derselben Solid-Komponente, wenn beide Vertikalebenen koplanar sind und
+    /// mindestens zwei Randvertices teilen. Nutzen die bestehenden Fit-/Naht-Pfade von
+    /// <see cref="TryMergePair"/>; zusaetzlich erlaubt <see cref="JointPlaneContainsSharedSeam"/> bei
+    /// Wall-Wall gemeinsame Randvertices ohne Fixed-Naht.
+    /// </summary>
+    public static void ConsolidateCoplanarWalls(in Precision precision, SolidMesh mesh, HealingLog? log = null)
+    {
+        while (true)
+        {
+            bool mergedAny = false;
+            foreach (var candidate in CollectCoplanarWallPairs(mesh, in precision))
+            {
+                if (!TryMergePair(in precision, mesh, candidate, log))
+                    continue;
+                mergedAny = true;
+                break;
+            }
+            if (!mergedAny)
                 return;
         }
+    }
+
+    /// <summary>
+    /// Wall-Paare: gleiche Komponente, koplanare Vertikalebenen, ≥2 gemeinsame Randvertices.
+    /// </summary>
+    private static List<CandidatePair> CollectCoplanarWallPairs(SolidMesh mesh, in Precision precision)
+    {
+        var walls = new List<int>();
+        for (int i = 0; i < mesh.Blocks.Count; i++)
+        {
+            var b = mesh.Blocks[i];
+            if (b.SurfaceType != SurfaceType.Wall || b.TriangleIndices.Count == 0 || b.ComponentId < 0)
+                continue;
+            walls.Add(i);
+        }
+
+        var unique = new HashSet<(int first, int second)>();
+        for (int i = 0; i < walls.Count; i++)
+        {
+            var a = mesh.Blocks[walls[i]];
+            for (int j = i + 1; j < walls.Count; j++)
+            {
+                var b = mesh.Blocks[walls[j]];
+                if (a.ComponentId != b.ComponentId)
+                    continue;
+                if (!AreCoplanarVerticalWalls(in precision, a, b))
+                    continue;
+                if (CountSharedBoundaryVertices(mesh, a, b) < 2)
+                    continue;
+                int first = Math.Min(a.Index, b.Index);
+                int second = Math.Max(a.Index, b.Index);
+                unique.Add((first, second));
+            }
+        }
+
+        var result = new List<CandidatePair>(unique.Count);
+        foreach (var (first, second) in unique.OrderBy(static p => p.first).ThenBy(static p => p.second))
+            result.Add(new CandidatePair(first, second));
+        return result;
+    }
+
+    private static bool AreCoplanarVerticalWalls(in Precision precision, SurfaceBlock a, SurfaceBlock b)
+    {
+        // Beide sollten vertikal sein; |n·n| und Abstand der Origins.
+        // Bewusst enger als PlaneThreshold: ein Wall-Wall-Merge mit dm/cm-Offset erzeugt
+        // export-seitig non-planare Polygone (SV maxOffset ≈ 0,87 mm bei decimals=3),
+        // siehe TestKlein g4s/iMM (RE_S_MERGED → solid-surface-not-planar).
+        double dot = Math.Abs(a.Plane.NormalDot(b.Plane));
+        if (dot < 0.995)
+            return false;
+        double dist = Math.Abs(b.Plane.DistanceToPoint(a.Plane.Origin));
+        return dist <= WallMergeMaxResidual(in precision);
+    }
+
+    /// <summary>
+    /// Max. Punktabstand zur Joint-Vertikalebene vor einem Wall-Wall-Merge.
+    /// Unter SV-Toleranz bleibt Spielraum für CR-Mehrebenen-Snap, aber cm-Offset-Merges entfallen.
+    /// </summary>
+    private static double WallMergeMaxResidual(in Precision precision)
+    {
+        double exportTol = Math.Sqrt(3.0) / 2.0 * precision.DecimalsThreshold;
+        // ~4× Export-Toleranz, hart gekappt bei 4 mm und ≤ ½ PlaneThreshold.
+        return Math.Max(4.0 * exportTol, Math.Min(precision.PlaneThreshold * 0.5, 0.004));
+    }
+
+    private static int CountSharedBoundaryVertices(SolidMesh mesh, SurfaceBlock a, SurfaceBlock b)
+    {
+        var vertsA = CollectBoundaryVertices(mesh, a);
+        if (vertsA.Count == 0)
+            return 0;
+        int shared = 0;
+        foreach (int v in CollectBoundaryVertices(mesh, b))
+            if (vertsA.Contains(v))
+                shared++;
+        return shared;
+    }
+
+    /// <summary>
+    /// Zero-Outlier-Vertikal-Fit über alle Union-Suchpunkte; lehnt den Merge ab, wenn max.
+    /// Residuum &gt; <see cref="WallMergeMaxResidual"/>. Ersetzt <paramref name="plane"/> bei Erfolg.
+    /// </summary>
+    private static bool TryRefineWallUnionPlane(
+        in Precision precision,
+        SolidMesh mesh,
+        SurfaceBlock primary,
+        SurfaceBlock secondary,
+        ref Plane plane)
+    {
+        var seen = new BitSet(mesh.VertexCount);
+        // Typische Wall-Paare: wenige Dutzend Vertices — fester Scratch reicht.
+        Span<Vector256<double>> scratch = stackalloc Vector256<double>[256];
+        int count = 0;
+        if (!AppendBlockSearchPoints(mesh, primary, seen, scratch, ref count)
+            || !AppendBlockSearchPoints(mesh, secondary, seen, scratch, ref count)
+            || count < 3)
+            return false;
+
+        var points = scratch[..count];
+        var indices = new BitSet();
+        for (int i = 0; i < count; i++)
+            indices.Add(i);
+
+        // Kein Outlier-Budget: jeder Punkt muss auf die Joint-Ebene.
+        var strict = new Precision(
+            precision.Decimals, precision.PointThreshold, precision.PlaneThreshold,
+            maxPlaneOutlierRatio: 0.0);
+
+        Plane fitted;
+        if (!PlaneFit.TryVertical(in strict, points, indices, out fitted))
+        {
+            // Notfalls erzwingen (nur Richtung), Residuum prüfen wir explizit.
+            var force = new Precision(
+                precision.Decimals, precision.PointThreshold, planeThreshold: 1e6,
+                maxPlaneOutlierRatio: 0.0);
+            if (!PlaneFit.TryVertical(in force, points, indices, out fitted))
+                return false;
+        }
+
+        if (plane.Normal != default && fitted.NormalDot(plane) < 0)
+            fitted = fitted.Flipped();
+
+        double maxRes = 0;
+        for (int i = 0; i < count; i++)
+            maxRes = Math.Max(maxRes, Math.Abs(fitted.DistanceToPoint(points[i])));
+
+        if (maxRes > WallMergeMaxResidual(in precision))
+            return false;
+
+        plane = fitted;
+        return true;
+    }
+
+    private static bool AppendBlockSearchPoints(
+        SolidMesh mesh,
+        SurfaceBlock block,
+        BitSet seen,
+        Span<Vector256<double>> scratch,
+        ref int count)
+    {
+        foreach (int triangle in block.TriangleIndices)
+        {
+            if (mesh.IsGhostTriangle(triangle))
+                continue;
+            int baseV = triangle * 3;
+            for (int c = 0; c < 3; c++)
+            {
+                int v = mesh.TriVerts[baseV + c];
+                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                    continue;
+                if (count >= scratch.Length)
+                    return count >= 3;
+                scratch[count++] = mesh.GetSearchPoint(v);
+            }
+        }
+        return true;
+    }
+
+    private static HashSet<int> CollectBoundaryVertices(SolidMesh mesh, SurfaceBlock block)
+    {
+        var set = new HashSet<int>();
+        foreach (int start in block.BoundaryRingStarts)
+        {
+            if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges))
+                continue;
+            foreach (int edge in ringEdges)
+                set.Add(mesh.OriginVertex(edge));
+        }
+        return set;
     }
 
     /// <summary>Sammelt ausschließlich durch eine exakt gepaarte Fixed-Kante direkte Nachbarn.</summary>
@@ -84,11 +287,49 @@ public static class SurfaceMerge
                 unique.Add((first, second));
         }
 
+        // Domäne: None-Patches (Lochschluss) zuerst in Wall/Ground ziehen, bevor ein zufälliger
+        // Roof-Nachbar sie absorbiert; Wall-Wall vor Roof-Roof, damit Fassaden konsolidieren.
         var result = new List<CandidatePair>(unique.Count);
-        foreach (var (first, second) in unique.OrderBy(static pair => pair.first).ThenBy(static pair => pair.second))
+        foreach (var (first, second) in unique
+            .OrderByDescending(pair => CandidatePriority(mesh.Blocks[pair.first].SurfaceType,
+                mesh.Blocks[pair.second].SurfaceType))
+            .ThenBy(static pair => pair.first)
+            .ThenBy(static pair => pair.second))
             result.Add(new CandidatePair(first, second));
         return result;
     }
+
+    /// <summary>
+    /// Höher = früher mergen. <see cref="SurfaceType.None"/>+Wall vor None+Roof; Wall-Wall vor Roof-Roof.
+    /// </summary>
+    private static int CandidatePriority(SurfaceType first, SurfaceType second)
+    {
+        if (first == SurfaceType.None && second != SurfaceType.None)
+            return NoneMergePriority(second);
+        if (second == SurfaceType.None && first != SurfaceType.None)
+            return NoneMergePriority(first);
+        if (first == second)
+        {
+            return first switch
+            {
+                SurfaceType.Wall => 80,
+                SurfaceType.Ground => 70,
+                SurfaceType.Roof => 50,
+                SurfaceType.None => 20,
+                _ => 10,
+            };
+        }
+        return 0;
+    }
+
+    private static int NoneMergePriority(SurfaceType semantic)
+        => semantic switch
+        {
+            SurfaceType.Wall => 100,
+            SurfaceType.Ground => 90,
+            SurfaceType.Roof => 60,
+            _ => 30,
+        };
 
     private static bool TryMergePair(
         in Precision precision, SolidMesh mesh, CandidatePair candidate, HealingLog? log)
@@ -112,7 +353,34 @@ public static class SurfaceMerge
         var groups = new List<PlaneFitGroup>(primary.PlaneFitGroups.Count + secondary.PlaneFitGroups.Count);
         groups.AddRange(primary.PlaneFitGroups);
         groups.AddRange(secondary.PlaneFitGroups);
-        if (!TryFitGroups(in precision, mesh, groups, kind, primary.Plane, out var refitted))
+
+        // Koplanare Vertikal-Walls: Survivor-Ebene statt Outlier-Fit (Fassaden-Konsolidierung),
+        // aber nur wenn ALLE Union-Punkte innerhalb WallMergeMaxResidual liegen.
+        Plane refitted;
+        bool wallWall = mergedType == SurfaceType.Wall
+            && first.SurfaceType == SurfaceType.Wall
+            && second.SurfaceType == SurfaceType.Wall;
+        if (wallWall && AreCoplanarVerticalWalls(in precision, primary, secondary))
+        {
+            refitted = primary.Plane;
+            if (refitted.Kind != PlaneKind.Vertical)
+            {
+                // Fit-Kind war General, aber Flaechen sind vertikal-koplanar — Vertical erzwingen.
+                if (!TryFitGroups(in precision, mesh, groups, PlaneKind.Vertical, primary.Plane, out refitted))
+                    refitted = primary.Plane;
+            }
+            if (!TryRefineWallUnionPlane(in precision, mesh, primary, secondary, ref refitted))
+                return false;
+        }
+        else if (!TryFitGroups(in precision, mesh, groups, kind, primary.Plane, out refitted))
+            return false;
+        else if (wallWall
+            && !TryRefineWallUnionPlane(in precision, mesh, primary, secondary, ref refitted))
+            return false;
+
+        // Outlier-toleranter Fit ok, aber die gemeinsame Naht muss auf der Joint-Ebene bleiben
+        // (PlaneThreshold, keine Normalen — sliver-sicher).
+        if (!JointPlaneContainsSharedSeam(in precision, mesh, primary, secondary, refitted))
             return false;
         if (!TryBuildUnionSurfaceData(mesh, primary, secondary, refitted, out var data))
             return false;
@@ -197,10 +465,11 @@ public static class SurfaceMerge
     }
 
     /// <summary>
-    /// Eine synthetische Lochfläche entfällt immer zugunsten einer semantischen Surface. Bei zwei
-    /// Original-Surfaces gleichen Typs bleibt die frühere Eingabe-Surface bestehen; damit sind ID
-    /// und die vorerst nicht ausgewerteten Attribute unabhängig von Hash-/Kandidatenreihenfolgen
-    /// deterministisch. Der Blockindex dient nur für synthetische bzw. gleichrangige Restfälle.
+    /// Eine synthetische Lochfläche (<see cref="SurfaceType.None"/> oder SourceSurfaceIndex &lt; 0)
+    /// entfällt zugunsten einer originalen semantischen Surface. Bei zwei Original-Surfaces gleichen
+    /// Typs bleibt die frühere Eingabe-Surface bestehen; damit sind ID und Attribute deterministisch.
+    /// Synthetische Wall/Ground/Roof-Fills (semantisches HoleClosing) weichen ebenfalls vor echten
+    /// CityGML-Flächen desselben Typs.
     /// </summary>
     private static (SurfaceBlock primary, SurfaceBlock secondary) SelectSurvivor(
         SurfaceBlock first, SurfaceBlock second)
@@ -209,6 +478,12 @@ public static class SurfaceMerge
             return (second, first);
         if (second.SurfaceType == SurfaceType.None && first.SurfaceType != SurfaceType.None)
             return (first, second);
+
+        // Synthetischer Fill (kein CityGML-Ursprung) weicht vor Original-Surface.
+        bool firstSynth = first.SourceSurfaceIndex < 0;
+        bool secondSynth = second.SourceSurfaceIndex < 0;
+        if (firstSynth != secondSynth)
+            return firstSynth ? (second, first) : (first, second);
 
         int firstSource = first.SourceSurfaceIndex >= 0 ? first.SourceSurfaceIndex : int.MaxValue;
         int secondSource = second.SourceSurfaceIndex >= 0 ? second.SourceSurfaceIndex : int.MaxValue;
@@ -248,11 +523,104 @@ public static class SurfaceMerge
         }
         offsets[^1] = index;
 
+        // Outlier-Budget aus Precision (Default 1/3; 3-Punkt-Gruppen: 0 in TryGrouped).
+        // Firstdach-Schutz: JointPlaneContainsSharedSeam nach dem Fit.
         if (!PlaneFit.TryGrouped(in precision, points, offsets, kind, out refitted))
             return false;
         if (kind != PlaneKind.Horizontal && refitted.NormalDot(primaryPlane) < 0)
             refitted = refitted.Flipped();
         return true;
+    }
+
+    /// <summary>
+    /// Jede Kante, die primär und sekundär als Fixed-Naht teilen, muss mit beiden Endpunkten
+    /// innerhalb von <see cref="Precision.PlaneThreshold"/> auf der Joint-Ebene liegen.
+    /// Unabhängig von Flächennormalen (Sliver-sicher): ein Falschmerge, der die Naht als Outlier
+    /// verwirft (First → Trauf-Ebene), scheitert hier, weil die Firstpunkte Meter von der
+    /// Joint-Ebene entfernt sind. Koplanare Splits mit Ausreißern abseits der Naht bleiben ok.
+    /// Wall-Wall-Konsolidierung: fehlen gepaarte Fixed-Nähte, reichen ≥2 gemeinsame Randvertices
+    /// auf der Joint-Ebene (koplanare Fassaden-Splitter ohne bereits gepaarte Naht).
+    /// </summary>
+    private static bool JointPlaneContainsSharedSeam(
+        in Precision precision, SolidMesh mesh,
+        SurfaceBlock primary, SurfaceBlock secondary, in Plane joint)
+    {
+        double maxDistance = precision.PlaneThreshold;
+        bool foundShared = false;
+
+        foreach (int triangle in primary.TriangleIndices)
+        {
+            if (mesh.IsGhostTriangle(triangle))
+                continue;
+            int baseEdge = triangle * 3;
+            for (int corner = 0; corner < 3; corner++)
+            {
+                int edge = baseEdge + corner;
+                if (!mesh.IsFixed(edge))
+                    continue;
+                int a = mesh.OriginVertex(edge);
+                int b = mesh.DestVertex(edge);
+                if (!BlockHasFixedEdge(mesh, secondary, a, b))
+                    continue;
+
+                foundShared = true;
+                if (!VertexWithinPlaneThreshold(mesh, a, joint, maxDistance)
+                    || !VertexWithinPlaneThreshold(mesh, b, joint, maxDistance))
+                    return false;
+            }
+        }
+
+        if (foundShared)
+            return true;
+
+        // Wall-Wall ohne gepaarte Fixed-Naht: gemeinsame Randvertices auf der Joint-Ebene.
+        if (primary.SurfaceType == SurfaceType.Wall && secondary.SurfaceType == SurfaceType.Wall)
+        {
+            var shared = new List<int>();
+            var vertsB = CollectBoundaryVertices(mesh, secondary);
+            foreach (int v in CollectBoundaryVertices(mesh, primary))
+            {
+                if (!vertsB.Contains(v))
+                    continue;
+                if (!VertexWithinPlaneThreshold(mesh, v, joint, maxDistance))
+                    return false;
+                shared.Add(v);
+            }
+            return shared.Count >= 2;
+        }
+
+        return false;
+    }
+
+    private static bool BlockHasFixedEdge(SolidMesh mesh, SurfaceBlock block, int vertexA, int vertexB)
+    {
+        int lo = Math.Min(vertexA, vertexB);
+        int hi = Math.Max(vertexA, vertexB);
+        foreach (int triangle in block.TriangleIndices)
+        {
+            if (mesh.IsGhostTriangle(triangle))
+                continue;
+            int baseEdge = triangle * 3;
+            for (int corner = 0; corner < 3; corner++)
+            {
+                int edge = baseEdge + corner;
+                if (!mesh.IsFixed(edge))
+                    continue;
+                int a = mesh.OriginVertex(edge);
+                int b = mesh.DestVertex(edge);
+                if (Math.Min(a, b) == lo && Math.Max(a, b) == hi)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool VertexWithinPlaneThreshold(
+        SolidMesh mesh, int vertex, in Plane plane, double maxDistance)
+    {
+        // Dieselbe Punktquelle wie der Joint-Fit für generierte/Suchpunkte.
+        var point = mesh.GetSearchPoint(vertex);
+        return Math.Abs(plane.DistanceToPoint(point)) <= maxDistance;
     }
 
     /// <summary>

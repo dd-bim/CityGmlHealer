@@ -17,28 +17,34 @@ namespace CityGmlHealer.Healing;
 /// zu geschlossenen Zyklen zusammengesetzt; Kanten verschiedener Solids dürfen niemals gemeinsam
 /// ein Loch bilden.
 ///
-/// Design (Nutzer-Vorgabe): ein Loch wird GENAU WIE eine normale Flächen-Erzeugung behandelt (siehe
-/// <see cref="SurfaceIngest"/>) -- die Kette der offenen Randkanten gibt direkt die Polygongrenze vor,
-/// ihre (bereits vorhandenen, globalen) Punkte bestimmen die Ebene (<see cref="PlaneKind.General"/>).
-/// Lässt sich KEINE gemeinsame Ebene für den ganzen Rand fitten (komplexer, nicht-planarer Defekt --
-/// häufig bei größeren fehlenden Bereichen), greift <see cref="TryEarClip"/>: Erst wird die GESAMTE
-/// Triangulation validiert, danach wird JEDES Ohr eine eigene, trivial plane Dreiecksfläche --
-/// beim nachfolgenden <see cref="SurfaceMerge"/> sollte der Großteil dieser Splitter-Dreiecke mit
-/// ihren jeweiligen Nachbarn wieder zu wenigen echten Flächen verschmelzen.
+/// Design: ein Loch wird wie eine normale Flächen-Erzeugung behandelt (siehe <see cref="SurfaceIngest"/>).
+/// Der Typ und die Ebenenart werden aus den angrenzenden Surfaces abgeleitet (LOD2-Domäne):
+/// <list type="bullet">
+/// <item>Wall(+Ground)-Umkreis → <see cref="SurfaceType.Wall"/> + <see cref="PlaneFit.TryVertical"/>.</item>
+/// <item>nur Ground → <see cref="SurfaceType.Ground"/> + <see cref="PlaneFit.TryHorizontal"/>.</item>
+/// <item>nur Roof → <see cref="SurfaceType.Roof"/> + <see cref="PlaneFit.TryGeneral"/>.</item>
+/// <item>unklar → <see cref="SurfaceType.None"/> + General (Merge mit jedem Nachbarn).</item>
+/// </list>
+/// Ear-Clipping nur für Roof/None (nicht-planar ok, TIN später erlaubt). Wall/Ground-Löcher ohne
+/// passenden H/V-Fit scheitern lieber als in N General-Dreiecksebenen zu zerfallen (CR-Überlast).
 ///
-/// Neue Flächen bekommen <see cref="SurfaceType.None"/>: sie dürfen beim Merge mit JEDEM Nachbarn
-/// verschmelzen (nicht nur gleichartigen), fallen dabei immer selbst weg und der überlebende Nachbar
-/// behält seinen eigenen Typ (Nutzer-Vorgabe, siehe <see cref="SurfaceBlock.SurfaceType"/>-Doku).
-///
-/// Die neue Fläche muss die Randschleife GEGENÜBER der Reihenfolge traversieren, in der die
-/// bestehenden Nachbarn ihre offenen Kanten selbst führen (derselbe "benachbarte Flächen durchlaufen
-/// eine gemeinsame Kante entgegengesetzt"-Grundsatz wie beim Stitching) -- deshalb wird der
-/// eingesammelte Zyklus vor der Einfügung umgekehrt.
+/// Die neue Fläche muss die Randschleife GEGENÜBER der Reihenfolge der Nachbarn traversieren --
+/// der eingesammelte Zyklus wird vor der Einfügung umgekehrt.
 /// </summary>
 public static class HoleClosing
 {
     private sealed record BoundarySplitPlan(int Block, int Origin, int Destination, List<(double t, int vertex)> Vertices);
     private sealed record BoundaryReplacement(SurfaceBlock Original, SurfaceBlock Temporary);
+    private sealed record HoleCycle(List<int> Vertices, List<int> OpenHalfEdges);
+
+    /// <summary>Abgeleitete Loch-Semantik aus den angrenzenden offenen Kanten.</summary>
+    private enum HoleFillKind
+    {
+        None,
+        Wall,
+        Ground,
+        Roof,
+    }
 
     internal readonly record struct BoundaryAlignmentFailure(
         string Reason, int Block = -1, int Edge = -1, int Vertex = -1);
@@ -681,9 +687,9 @@ public static class HoleClosing
     /// Gruppiert offene Randkanten zu geschlossenen Zyklen: von <c>Dest(edge)</c> aus wird die
     /// nächste offene Kante mit demselben Ursprung gesucht (Vertex-Kettung, solid-weit über alle
     /// beteiligten Flächen hinweg -- ein Loch kann von mehreren Nachbarflächen gemeinsam umrandet
-    /// sein). Liefert je Zyklus die geordnete Liste globaler Vertex-Indizes.
+    /// sein). Liefert je Zyklus Vertices und die beteiligten offenen Halbkanten (für Typinferenz).
     /// </summary>
-    private static List<List<int>> GroupIntoCycles(SolidMesh mesh, List<int> openHalfEdges)
+    private static List<HoleCycle> GroupIntoCycles(SolidMesh mesh, List<int> openHalfEdges)
     {
         var byOrigin = new Dictionary<int, List<int>>();
         foreach (int he in openHalfEdges)
@@ -695,7 +701,7 @@ public static class HoleClosing
         }
 
         var consumed = new HashSet<int>();
-        var cycles = new List<List<int>>();
+        var cycles = new List<HoleCycle>();
 
         foreach (int start in openHalfEdges)
         {
@@ -703,6 +709,7 @@ public static class HoleClosing
                 continue;
 
             var vertices = new List<int> { mesh.OriginVertex(start) };
+            var cycleEdges = new List<int> { start };
             int current = start;
             int guard = openHalfEdges.Count + 16;
             bool closed = false;
@@ -720,11 +727,7 @@ public static class HoleClosing
                 if (!byOrigin.TryGetValue(dest, out var candidates))
                     return []; // sollte bei einer echten Loch-Randschleife nie passieren
 
-                // An einer Verzweigung (Vertex mit mehreren offenen Kanten, z. B. eine Ecke, an der
-                // mehrere Löcher gleichzeitig angrenzen) ist "die erste unverbrauchte" willkürlich und
-                // kann faelschlich zwei getrennte Löcher zu einem Riesenzyklus zusammenkleben.
-                // Stattdessen: die Fortsetzung waehlen, die am wenigsten "abbiegt" (groesstes
-                // Skalarprodukt der Richtung mit der eingehenden Kante).
+                // An einer Verzweigung: Fortsetzung mit groesstem Skalarprodukt (wenigste Abbiegung).
                 var incomingDirRaw = mesh.GetSearchPoint(dest) - mesh.GetSearchPoint(mesh.OriginVertex(current));
                 double incomingLen = Math.Sqrt(Vector256.Sum(incomingDirRaw * incomingDirRaw));
                 var incomingDir = incomingLen > 1e-12 ? incomingDirRaw / Vector256.Create(incomingLen) : incomingDirRaw;
@@ -747,41 +750,155 @@ public static class HoleClosing
                     return [];
 
                 consumed.Add(next);
+                cycleEdges.Add(next);
                 current = next;
             }
 
             if (!closed)
                 return [];
-            cycles.Add(vertices);
+            cycles.Add(new HoleCycle(vertices, cycleEdges));
         }
 
         return consumed.Count == openHalfEdges.Count ? cycles : [];
     }
 
     /// <summary>
-    /// Versucht zuerst EINE gemeinsame Ebene für die ganze Randschleife (Normalfall). Gelingt das
-    /// nicht, greift <see cref="TryEarClip"/> (siehe Typ-Doku).
+    /// Domänen-Typ aus den SurfaceTypes der den Zyklus umrandenden offenen Kanten.
+    /// Wall+Ground (fehlende Fassade) → Wall; reines Dachloch → Roof; unklar → None.
+    /// </summary>
+    private static HoleFillKind InferFillKind(SolidMesh mesh, List<int> openHalfEdges)
+    {
+        int wall = 0, ground = 0, roof = 0;
+        foreach (int he in openHalfEdges)
+        {
+            int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(he)];
+            if ((uint)blockIndex >= (uint)mesh.Blocks.Count)
+                continue;
+            switch (mesh.Blocks[blockIndex].SurfaceType)
+            {
+                case SurfaceType.Wall: wall++; break;
+                case SurfaceType.Ground: ground++; break;
+                case SurfaceType.Roof: roof++; break;
+            }
+        }
+
+        // Typische LOD2-Fassadenlücke: Wall und/oder Ground, kein Roof.
+        if (wall > 0 && roof == 0)
+            return HoleFillKind.Wall;
+        if (ground > 0 && wall == 0 && roof == 0)
+            return HoleFillKind.Ground;
+        if (roof > 0 && wall == 0)
+            return HoleFillKind.Roof;
+        // Gemischt Wall+Roof (Traufe/Giebel): Wall-Mehrheit → vertikale Patch-Priorität.
+        if (wall > roof)
+            return HoleFillKind.Wall;
+        if (roof > 0)
+            return HoleFillKind.Roof;
+        return HoleFillKind.None;
+    }
+
+    /// <summary>
+    /// Fit nach <see cref="HoleFillKind"/>; Ear-Clip nur wenn hier false und Kind Roof/None.
+    /// </summary>
+    private static bool TryFitHolePlane(
+        in Precision precision,
+        Vector256<double>[] points3d,
+        BitSet localIndices,
+        HoleFillKind kind,
+        out Plane plane,
+        out SurfaceType surfaceType)
+    {
+        plane = default;
+        surfaceType = SurfaceType.None;
+        return kind switch
+        {
+            HoleFillKind.Wall => TryFitWallHole(in precision, points3d, localIndices, out plane, out surfaceType),
+            HoleFillKind.Ground => TryFitGroundHole(in precision, points3d, localIndices, out plane, out surfaceType),
+            HoleFillKind.Roof => PlaneFit.TryGeneral(
+                in precision, points3d.AsSpan(), localIndices, out plane, new BitSet())
+                && (surfaceType = SurfaceType.Roof) == SurfaceType.Roof,
+            _ => PlaneFit.TryGeneral(
+                in precision, points3d.AsSpan(), localIndices, out plane, new BitSet())
+                && (surfaceType = SurfaceType.None) == SurfaceType.None,
+        };
+    }
+
+    private static bool TryFitWallHole(
+        in Precision precision,
+        Vector256<double>[] points3d,
+        BitSet localIndices,
+        out Plane plane,
+        out SurfaceType surfaceType)
+    {
+        surfaceType = SurfaceType.None;
+        if (PlaneFit.TryVertical(in precision, points3d.AsSpan(), localIndices, out plane))
+        {
+            surfaceType = SurfaceType.Wall;
+            return true;
+        }
+
+        // Planar, aber nicht vertikal: lieber None+General (Merge kann in Wall ziehen) als
+        // Ear-Clip-Splitter. Kein Wall-Label ohne Vertical-Fit (CR/Extrusion).
+        if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out plane, new BitSet()))
+        {
+            surfaceType = SurfaceType.None;
+            return true;
+        }
+
+        plane = default;
+        return false;
+    }
+
+    private static bool TryFitGroundHole(
+        in Precision precision,
+        Vector256<double>[] points3d,
+        BitSet localIndices,
+        out Plane plane,
+        out SurfaceType surfaceType)
+    {
+        surfaceType = SurfaceType.None;
+        if (PlaneFit.TryHorizontal(in precision, points3d.AsSpan(), localIndices, out plane))
+        {
+            surfaceType = SurfaceType.Ground;
+            return true;
+        }
+
+        if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out plane, new BitSet()))
+        {
+            surfaceType = SurfaceType.None;
+            return true;
+        }
+
+        plane = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Versucht domänen-passenden Ebenen-Fit; Ear-Clip nur für Roof/None-Löcher.
     /// </summary>
     private static bool TryFillHole(
-        in Precision precision, SolidMesh mesh, List<int> cycle, int componentId, HealingLog? log)
+        in Precision precision, SolidMesh mesh, HoleCycle cycle, int componentId, HealingLog? log)
     {
-        if (cycle.Count < 3)
+        var vertices = cycle.Vertices;
+        if (vertices.Count < 3)
             return false;
 
-        // Traversierungsrichtung umkehren -- siehe Typ-Doku. Gilt für BEIDE Pfade (gemeinsame Ebene
-        // UND Ear-Clipping), deshalb hier zentral vor der Verzweigung.
-        cycle.Reverse();
+        HoleFillKind kind = InferFillKind(mesh, cycle.OpenHalfEdges);
 
-        var points3d = new Vector256<double>[cycle.Count];
-        for (int i = 0; i < cycle.Count; i++)
-            points3d[i] = mesh.GetSearchPoint(cycle[i]);
+        // Traversierungsrichtung umkehren -- siehe Typ-Doku.
+        vertices.Reverse();
+
+        var points3d = new Vector256<double>[vertices.Count];
+        for (int i = 0; i < vertices.Count; i++)
+            points3d[i] = mesh.GetSearchPoint(vertices[i]);
 
         var localIndices = new BitSet();
-        for (int i = 0; i < cycle.Count; i++) localIndices.Add(i);
+        for (int i = 0; i < vertices.Count; i++) localIndices.Add(i);
 
-        if (PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
+        if (TryFitHolePlane(in precision, points3d, localIndices, kind, out var plane, out var surfaceType))
         {
-            bool built = TryBuildSurfaceFromRing(in precision, mesh, cycle, plane, componentId);
+            bool built = TryBuildSurfaceFromRing(
+                in precision, mesh, vertices, plane, componentId, surfaceType);
             if (built && log is not null) log.HolesFilledViaPlane++;
 #if DEBUG
             if (!built) HealerDiagnostics.HoleFillFailed++;
@@ -789,13 +906,20 @@ public static class HoleClosing
             return built;
         }
 
+        // Wall/Ground: kein Ear-Clip (N General-Ebenen → CR-Überlast, Wall-TIN-Verbot).
+        if (kind is HoleFillKind.Wall or HoleFillKind.Ground)
+        {
+#if DEBUG
+            HealerDiagnostics.HoleFillFailed++;
+#endif
+            return false;
+        }
+
+        SurfaceType earType = kind == HoleFillKind.Roof ? SurfaceType.Roof : SurfaceType.None;
         int blocksBeforeEarClip = mesh.Blocks.Count;
-        bool earClipped = TryEarClip(in precision, mesh, cycle, componentId);
+        bool earClipped = TryEarClip(in precision, mesh, vertices, componentId, earType);
         if (earClipped)
         {
-            // Fuer die Heilungsdokumentation die neu entstandenen Ohr-Bloecke markieren (der Export
-            // uebersetzt das in RE_S_HOLE_FILLED mit method=ear-clip; per-Ebene-Bloecke behalten den
-            // Default false = method=plane).
             for (int blockIndex = blocksBeforeEarClip; blockIndex < mesh.Blocks.Count; blockIndex++)
                 mesh.Blocks[blockIndex].HoleFilledViaEarClip = true;
             if (log is not null) log.HolesFilledViaEarClip++;
@@ -807,20 +931,22 @@ public static class HoleClosing
     }
 
     /// <summary>
-    /// Baut aus einer (bereits Vertex-Zyklus-geordneten, fürs Constrain unangetasteten) Randschleife
-    /// eine neue Fläche mit der übergebenen, bereits gefitteten Ebene -- mechanisch identisch zu
-    /// <see cref="SurfaceIngest"/>, nur ohne vorgelagerten 3D-Dedup (die Punkte sind bereits global
-    /// dedupliziert). Die Einfüge-Reihenfolge fürs Startdreieck wird auf einer eigenen Kopie
-    /// vertauscht, damit die Ring-Adjazenz von <paramref name="ring"/> selbst nicht zerstört wird.
+    /// Baut aus einer (bereits Vertex-Zyklus-geordneten) Randschleife eine neue Fläche mit der
+    /// übergebenen Ebene und dem abgeleiteten <paramref name="surfaceType"/>.
     /// </summary>
     private static bool TryBuildSurfaceFromRing(
-        in Precision precision, SolidMesh mesh, List<int> ring, Plane plane, int componentId)
+        in Precision precision,
+        SolidMesh mesh,
+        List<int> ring,
+        Plane plane,
+        int componentId,
+        SurfaceType surfaceType)
     {
         var block = new SurfaceBlock
         {
             Index = mesh.Blocks.Count,
             SourceSurfaceIndex = -1,
-            SurfaceType = SurfaceType.None,
+            SurfaceType = surfaceType,
             Start = mesh.TriangleCount,
             Plane = plane,
             ComponentId = componentId,
@@ -832,23 +958,22 @@ public static class HoleClosing
         Array.Fill(originals, -1);
         var polygon = new SurfacePolygonData(new VertexRing([.. ring], originals), []);
         if (!SurfaceIngest.TryIngestOne(
-            in precision, mesh, block, new SurfaceRingData(plane, [polygon], SurfaceType.None)))
+            in precision, mesh, block, new SurfaceRingData(plane, [polygon], surfaceType)))
             return false;
         block.Count = mesh.TriangleCount - block.Start;
         return true;
     }
 
     /// <summary>
-    /// Fallback für Randschleifen ohne gemeinsame Ebene (Nutzer-Vorgabe): klassisches Ear-Clipping.
-    /// Die Ohr-ENTSCHEIDUNG (konvex? kein anderer Randpunkt im Dreieck?) läuft in EINER konsistenten
-    /// 2D-Projektion senkrecht zur Newell-Normalen der gesamten (ggf. nicht-planaren) Schleife -- das
-    /// ist die einzige Stelle, an der direkt mit rohen 3D-Koordinaten gerechnet wird (Nutzer-Anmerkung),
-    /// aber unproblematisch, weil eine Newell-Normale (anders als ein Ebenen-Fit) für JEDE geschlossene
-    /// Punktfolge existiert, planar oder nicht. Jedes abgeschnittene Ohr wird einzeln über
-    /// <see cref="TryBuildSurfaceFromRing"/> mit den ECHTEN 3D-Koordinaten seiner drei Punkte und einer
-    /// dafür frisch (trivial, 3 Punkte fitten immer exakt) gefitteten Ebene eingefügt.
+    /// Fallback nur für Roof/None: Ear-Clipping in 2D-Newell-Projektion; jedes Ohr eine eigene
+    /// planare Fläche mit <paramref name="surfaceType"/>.
     /// </summary>
-    private static bool TryEarClip(in Precision precision, SolidMesh mesh, List<int> cycle, int componentId)
+    private static bool TryEarClip(
+        in Precision precision,
+        SolidMesh mesh,
+        List<int> cycle,
+        int componentId,
+        SurfaceType surfaceType)
     {
         if (cycle.Count < 3)
             return false;
@@ -857,8 +982,6 @@ public static class HoleClosing
         if (normal is not { } n)
             return false;
 
-        // Beliebige, zu n orthogonale 2D-Basis (axisX = n × Welt-Z, oder Welt-X als Ausweichrichtung
-        // falls n fast parallel zu Welt-Z ist).
         var worldZ = Vector256.Create(0.0, 0.0, 1.0, 0.0);
         var axisX = n.CrossProduct(worldZ);
         if (Vector256.Sum(axisX * axisX) < 1e-20)
@@ -874,8 +997,6 @@ public static class HoleClosing
             proj.Add(Vector128.Create(Vector256.Dot(p, axisX), Vector256.Dot(p, axisY)));
         }
 
-        // Polygon in der Projektion auf CCW normieren (Ear-Clipping-Konvention) -- signierte Flaeche
-        // per Shoelace-Formel.
         double signedArea = 0;
         for (int i = 0; i < proj.Count; i++)
         {
@@ -895,7 +1016,7 @@ public static class HoleClosing
         {
             int earIndex = FindEar(proj);
             if (earIndex < 0)
-                return false; // keine gueltige Ohr-Konfiguration mehr -- echte Selbstueberschneidung
+                return false;
 
             int prevIdx = (earIndex - 1 + remaining.Count) % remaining.Count;
             int nextIdx = (earIndex + 1) % remaining.Count;
@@ -910,9 +1031,8 @@ public static class HoleClosing
             return false;
         triangles.Add((remaining[0], remaining[1], remaining[2]));
 
-        // Erst nachdem das GESAMTE Ear-Clipping geometrisch validiert wurde, werden Surfaces erzeugt.
         foreach (var (a, b, c) in triangles)
-            if (!TryBuildTriangleSurface(in precision, mesh, a, b, c, componentId))
+            if (!TryBuildTriangleSurface(in precision, mesh, a, b, c, componentId, surfaceType))
                 return false;
         return true;
     }
@@ -989,7 +1109,13 @@ public static class HoleClosing
 
     /// <summary>Baut ein einzelnes Ohr-Dreieck als eigene, triviale (immer plane) Fläche.</summary>
     private static bool TryBuildTriangleSurface(
-        in Precision precision, SolidMesh mesh, int a, int b, int c, int componentId)
+        in Precision precision,
+        SolidMesh mesh,
+        int a,
+        int b,
+        int c,
+        int componentId,
+        SurfaceType surfaceType)
     {
         var points3d = new[] { mesh.GetSearchPoint(a), mesh.GetSearchPoint(b), mesh.GetSearchPoint(c) };
         var localIndices = new BitSet();
@@ -998,6 +1124,6 @@ public static class HoleClosing
         if (!PlaneFit.TryGeneral(in precision, points3d.AsSpan(), localIndices, out var plane, new BitSet()))
             return false;
 
-        return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], plane, componentId);
+        return TryBuildSurfaceFromRing(in precision, mesh, [a, b, c], plane, componentId, surfaceType);
     }
 }

@@ -99,7 +99,7 @@ Die Reihenfolge ist fachlich gesetzt:
 5. `Restitching`: nur nach tatsächlich erzeugten Lochflächen; derselbe `CoplanarUnion`-Aufruf läuft hier erneut (deckt u. a. Überdeckung zwischen einer echten Fläche und ihrem eigenen frisch erzeugten Lochschluss-Patch ab), danach höchstens EIN erneuter `HoleClosing`-Versuch (nicht je Guard-Iteration, siehe `CoplanarUnion`-Abschnitt).
 6. `SurfaceMerge`: direkt benachbarte kompatible Surfaces prüfen und vollständig neu triangulieren.
 7. `CollinearCleanup`: entbehrliche Solidkanten-Vertices entfernen und betroffene Surfaces transaktional neu triangulieren.
-8. `CoordinateRepair`: je virtueller Vertex-ID genau eine gerundete Endkoordinate bestimmen.
+8. `CoordinateRepair`: je virtueller Vertex-ID genau eine gerundete Endkoordinate; bei Konflikten zuerst **topologie-feste Ausgleichung** mit semantischen `PlaneKind`s (Horizontal/Vertical/General), erst danach optionale Ebenenlockerung.
 9. `SurfaceExport`: nach Solid-Komponenten gruppierte BuildingParts erzeugen; dabei Zusammenhang je Surface prüfen und bei Bedarf neue Surfaces anlegen (s. Solid-Validierungs-Invariante 4).
 
 Ein früherer separater `OverlapResolution`-Schritt ist nicht wieder einzuführen. Überlappungen und Orientierungsfehler innerhalb einer Surface sind Aufgabe der initialen Winding-CDT; Überlappungen beim Merge werden ebenfalls durch die Winding-Union behandelt.
@@ -210,8 +210,9 @@ Das ist keine zweite allgemeine Punktdeduplizierung und erzeugt keine neue Koord
 - Es werden nur direkt benachbarte Surfaces geprüft; die alte fehleranfällige geometrische Vorfilterung bleibt entfernt.
 - Reguläre Merges sind nur zwischen gleichen Surface-Typen erlaubt. Synthetische Lochflächen mit `SurfaceType.None` dürfen in einen semantischen Nachbarn eingehen und selbst entfallen.
 - Attribute werden derzeit fachlich ignoriert. Bei zwei Original-Surfaces bleibt deterministisch die frühere `SourceSurfaceIndex`-Surface mit ID und Attributen erhalten.
-- Entscheidend sind `PlaneThreshold` und die Outlier-Grenze je unabhängiger `PlaneFitGroup`, nicht nur über die Gesamtmenge aller Merge-Punkte.
-- Für eine dreieckige Teil-Surface sind keine Plane-Fit-Outlier zulässig.
+- Joint-Fit mit `PlaneThreshold` und Outlier-Grenze je `PlaneFitGroup` (`MaxPlaneOutlierRatio`, Default 1/3) für echte Mess-Outlier auf ansonsten koplanaren Flächen.
+- **Naht-Pflicht auf der Joint-Ebene** (`JointPlaneContainsSharedSeam`): die Endpunkte jeder gemeinsamen Fixed-Naht müssen innerhalb von `PlaneThreshold` auf der Joint-Ebene liegen. Verhindert Firstdach-Falschmerges (DESNALK0pF001iSj: Outlier-Budget verwirft den First und passt eine Trauf-Ebene — die Firstnaht liegt dann Meter daneben). Kein reiner Dieder-/Normalen-Test (bei Slivern unzuverlässig).
+- Für eine dreieckige Teil-Surface (genau 3 Fit-Punkte) sind keine Plane-Fit-Outlier zulässig (`TryGrouped`).
 - Nach erfolgreichem Merge entfallen Naht und alte innere Triangulation vollständig. Die Union wird aus allen gerichteten Randconstraints per Winding neu trianguliert.
 - Vertices dürfen durch den Merge entfallen, die Originalpunktquelle selbst jedoch nicht.
 
@@ -271,9 +272,13 @@ mindestens einer offenen Halbkante.
 
 - Am Ende existiert genau eine Endkoordinate je verwendeter virtueller Vertex-ID.
 - Endkoordinaten liegen bereits auf dem durch `Precision.Decimals` festgelegten Raster.
-- Höchstens drei aktive Ebenen werden direkt geschnitten. Der Kandidat muss anschließend innerhalb der Rundungstoleranz aller weiterhin verbindlichen Ebenen liegen.
-- Nicht gemeinsam erfüllbare Ebenenzwänge werden deterministisch gelockert: billige Dreiecke zuerst, danach synthetische Flächen, Roof, Ground und zuletzt Wall; innerhalb einer Klasse nach Fläche.
-- Eine gelockerte nicht-dreieckige Surface wird als **eine** `SurfaceGeometry` mit `GeometryType.TriangulatedSurface` exportiert (eine `PosList` je reales CDT-Dreieck desselben Blocks, kein Polygon je Dreieck mehr — spart erheblich Ausgabegröße). Surface-ID, Typ und Attribute bleiben erhalten.
+- **Baseline:** Ebenen-Slabs + Raster; Toleranz mindestens Export-Planaritaet (sqrt(3)/2 * decimals).
+- **Adjustment:** Soft-LS + Gitter-Nachbarschaft, topologie-fest. PlaneKind steuert Projektionsstil/Gewichte; Fit-Normal/D bleiben die Zwangsgleichungen.
+- **Wall–Ground-Extrusion:** \WallGroundLinking\ verknuepft Walls mit der laengsten gemeinsamen Fixed-Kante zur Ground. CR nutzt die vertikale Extrusionsebene (hohes Gewicht); Roof-Gewicht niedrig (DOM).
+- **Wall–Roof-Traufe:** gemeinsame Fixed-Kante Wall/Roof mit |Δz| klein → horizontale Traufe; Z nur als weicher Prior fuer Trauf-Vertices (nicht fuer Giebel). Giebelkanten (schraeg) werden nicht verlinkt.
+- **Relaxation nur Roof/None** (nie Wall/Ground). Gelockerte Roof/None optional als TIN. Wall/Ground unloesbar = coordinate-repair-failed.
+- Eine gelockerte nicht-dreieckige Roof/None-Surface wird als **eine** `SurfaceGeometry` mit `GeometryType.TriangulatedSurface` exportiert (eine `PosList` je reales CDT-Dreieck desselben Blocks — spart Ausgabegröße; semantische Markierung „nicht mehr planar garantiert“ in der DB). Surface-ID, Typ und Attribute bleiben erhalten.
+- **Wall und Ground: nie plane-relax, nie TIN, nie Dreiecksfragment-Export** (grosse planare H/V-Flaechen). Export bricht ab, falls ExportAsTriangles an Wall/Ground gesetzt waere.
 - Ein solches Dreieck wird anhand seiner echten 3D-Fläche validiert. Die gelockerte alte Surface-Ebene darf nicht erneut als Planaritätsbedingung missbraucht werden; sie dient nur noch als Orientierungshinweis.
 - In SQLite darf ein Building nur dann valid sein, wenn alle seine BuildingParts vollständig aus validen Solids bestehen. Bei einem Fehler wird der Pfad bis zur Fehlerquelle invalid geschrieben; valide Nebenpfade des invaliden Buildings dürfen entfallen.
 - **Gml-Id-Schema neu erzeugter Elemente:** Ids folgen dem Schema `{BuildingGmlId}_{PartIndex}_Part` (BuildingParts), `{BuildingGmlId}_{PartIndex}_{SurfaceIndex}_Face` (Surfaces), `..._Poly`/`..._TIN` (Geometrie) -- aber **ausdrücklich nur für tatsächlich neu erzeugte Elemente**. Ein Element, das 1:1 unverändert einem Original-Element entspricht, behält dessen Original-Id. "Neu" heißt konkret: (a) eine BuildingPart-Komponente, die entweder mehrere Original-BuildingParts umfasst oder bei der das zugehörige Original-Teil selbst in mehrere Solids zerfallen ist; (b) jede Surface-Komponente ab der zweiten einer Ursprungs-Surface; (c) jede synthetische Lochfläche ohne Ursprungs-Surface; (d) bei einer gelockerten, als Dreiecke exportierten Fläche IMMER die Geometrie-Id (nicht die Surface-Id).

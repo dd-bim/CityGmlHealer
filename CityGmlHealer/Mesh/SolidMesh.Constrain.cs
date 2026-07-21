@@ -172,8 +172,11 @@ public sealed partial class SolidMesh
             int exitSide = sign > 0 ? currRight : NextInTriangle(currRight);
             int entrySide = Twin(exitSide);
 
+            // Segment-Walk hat die Hülle getroffen, bevor target erreicht wurde: Constraint ist
+            // unvollständig. Früher soft-success bei _transversalEdges.Count > 0 erzeugte stille
+            // Lücken (Winding-Rand ≠ Polygonrand → Pseudo-Löcher / unconstrained-boundary).
             if (IsGhostTriangle(TriangleOf(exitSide)) || IsGhostTriangle(TriangleOf(entrySide)))
-                return _transversalEdges.Count > 0;
+                return false;
 
             if (!(IsFixed(exitSide) || IsFixed(entrySide)))
             {

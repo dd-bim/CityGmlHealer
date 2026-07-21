@@ -14,6 +14,7 @@ public enum HealingPhase : byte
     SurfaceMerge,
     CollinearCleanup,
     CoordinateRepair,
+    EmbeddedAppendageMerge,
     SurfaceExport,
     SolidValidation,
 }

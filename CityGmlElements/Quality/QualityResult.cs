@@ -164,6 +164,12 @@ public static class QualityCodes
     public const string SurfacePlaneRelaxed = "RE_S_PLANE_RELAXED";
     /// <summary>Neu erzeugte Surface für eine weitere, nicht zusammenhängende Komponente einer Ursprungs-Surface (Invariante 4); Parameter `originalSurface`.</summary>
     public const string SurfaceSplitComponent = "RE_S_SPLIT_COMPONENT";
+    /// <summary>
+    /// Ausnahme: Wall war vor CoordinateRepair klar nicht-planar und wurde in koplanare Patches
+    /// zerlegt (nicht der Normalfall). Parameter: `reason=nonplanar-exception`, `maxResidual`,
+    /// `patches`, optional `originalSurface`.
+    /// </summary>
+    public const string SurfaceWallPlaneSplit = "RE_S_WALL_PLANE_SPLIT";
     /// <summary>Synthetische Fläche, die ein echtes Loch im Solid schließt; Parameter `method` = plane|ear-clip.</summary>
     public const string SurfaceHoleFilled = "RE_S_HOLE_FILLED";
     /// <summary>Eine als Roof getaggte, aber tatsächlich vertikale Fläche wurde zu Wall umklassifiziert (physikalisch kann ein Dach nicht senkrecht sein); Parameter `from`, `to`.</summary>
@@ -178,4 +184,8 @@ public static class QualityCodes
     public const string BuildingEdgesSimplified = "RE_B_EDGES_SIMPLIFIED";
     /// <summary>Aggregat: Endkoordinaten wurden über die reine Rasterrundung hinaus verschoben (Mehrebenen-Zwang); Parameter `vertices`, `maxShift`.</summary>
     public const string BuildingCoordinatesSnapped = "RE_B_COORDINATES_SNAPPED";
+    /// <summary>Aggregat: eingebetteter Aufsatz (Schornstein) durchstieß das Trägerdach und wurde per Dachschnitt in ein Solid gemerged; Parameter `count`.</summary>
+    public const string BuildingEmbeddedAppendageMerged = "RE_B_EMBEDDED_APPENDAGE_MERGED";
+    /// <summary>Aggregat: volumetrisch vollständig im Träger liegendes Anbau-Solid entfernt; Parameter `count`.</summary>
+    public const string BuildingEmbeddedAppendageRemoved = "RE_B_EMBEDDED_APPENDAGE_REMOVED";
 }

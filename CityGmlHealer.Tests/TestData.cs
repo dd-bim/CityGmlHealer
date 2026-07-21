@@ -103,6 +103,28 @@ internal static class TestData
             Surface("WallSurface", "west",
                 "0 10 0 0 0 0 0 0 5 0 0 10 0 10 10 0 10 0"));
 
+    /// <summary>
+    /// Satteldach-Solid: zwei Roof-Flächen teilen die Firstkante, sind aber nicht koplanar
+    /// (wie DESNALK0pF001iSj). SurfaceMerge darf sie nicht verschmelzen.
+    /// </summary>
+    public static string ClosedGableWithTwoRoofPlanesGeometry()
+        => string.Concat(
+            Surface("GroundSurface", "ground",
+                "0 0 0 10 0 0 10 6 0 0 6 0 0 0 0"),
+            Surface("WallSurface", "south",
+                "0 0 0 10 0 0 10 0 5 0 0 5 0 0 0"),
+            Surface("WallSurface", "north",
+                "10 6 0 0 6 0 0 6 5 10 6 5 10 6 0"),
+            Surface("WallSurface", "west",
+                "0 0 0 0 0 5 0 3 8 0 6 5 0 6 0 0 0 0"),
+            Surface("WallSurface", "east",
+                "10 0 0 10 6 0 10 6 5 10 3 8 10 0 5 10 0 0"),
+            Surface("RoofSurface", "roof-south",
+                "0 0 5 10 0 5 10 3 8 0 3 8 0 0 5"),
+            Surface("RoofSurface", "roof-north",
+                "0 6 5 0 3 8 10 3 8 10 6 5 0 6 5"));
+
+
     public static string OversizedClosedBoxGeometry()
     {
         const string w = "200000000";

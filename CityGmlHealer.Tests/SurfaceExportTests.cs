@@ -74,6 +74,63 @@ public sealed class SurfaceExportTests
         Assert.IsTrue(exported[0].HasValidLayout());
     }
 
+    [TestMethod]
+    public void StructuralWallOrGroundWithExportAsTrianglesFailsExport()
+    {
+        // Policy: Wall/Ground duerfen nicht als TIN/Dreiecksfragment exportiert werden —
+        // Export schlaegt hart fehl statt still umzudeuten.
+        using var temporary = new TemporaryDirectory();
+        string path = temporary.Write("wall-box.gml", TestData.CityModel(
+            TestData.Building("wall-box", TestData.BuildingPart(
+                TestData.ClosedBoxWithCollinearEdgeGeometry(), "box-part"), "1000")));
+        BuildingPart original = ReadPart(path);
+        var building = Building.FromSingleBuildingPart(original);
+        var mesh = new SolidMesh(original.Points, original.Anchor);
+
+        Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, building, mesh, out var rings));
+        Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, building, rings));
+        foreach (var block in mesh.Blocks)
+            block.ComponentId = 0;
+
+        Assert.IsTrue(CoordinateRepair.TryRecalculateMultiPlanePoints(in Precision, mesh));
+        foreach (var block in mesh.Blocks)
+        {
+            if (block.SurfaceType != SurfaceType.Wall)
+                continue;
+            block.ExportAsTriangles = true;
+        }
+
+        Assert.IsFalse(SurfaceExport.TryCreateHealedBuildingParts(
+            in Precision, building, mesh, out _));
+    }
+
+    [TestMethod]
+    public void CoordinateRepairDoesNotMarkWallOrGroundForTriangleExport()
+    {
+        using var temporary = new TemporaryDirectory();
+        string path = temporary.Write("wall-coord.gml", TestData.CityModel(
+            TestData.Building("wall-coord", TestData.BuildingPart(
+                TestData.ClosedBoxWithCollinearEdgeGeometry(), "box-part"), "1000")));
+        BuildingPart original = ReadPart(path);
+        var building = Building.FromSingleBuildingPart(original);
+        var mesh = new SolidMesh(original.Points, original.Anchor);
+
+        Assert.IsTrue(InitialGeometry.TryPrepare(in Precision, building, mesh, out var rings));
+        Assert.IsTrue(SurfaceIngest.TryIngestAll(in Precision, mesh, building, rings));
+        foreach (var block in mesh.Blocks)
+            block.ComponentId = 0;
+
+        Assert.IsTrue(CoordinateRepair.TryRecalculateMultiPlanePoints(in Precision, mesh));
+
+        foreach (var block in mesh.Blocks)
+        {
+            if (block.SurfaceType is not (SurfaceType.Wall or SurfaceType.Ground))
+                continue;
+            Assert.IsFalse(block.ExportAsTriangles, $"block {block.Index} type={block.SurfaceType}");
+            Assert.IsFalse(block.PlaneConstraintRelaxed, $"block {block.Index} type={block.SurfaceType}");
+        }
+    }
+
     private static BuildingPart ReadPart(string path)
     {
         Assert.IsTrue(ReadCityGml.TryOpenCityGmlFile(

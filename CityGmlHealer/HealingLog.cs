@@ -34,4 +34,17 @@ public sealed class HealingLog
     /// aus Sicht der Heilungsdokumentation ist eine Winding-Vereinigung dieselbe Aktion wie ein
     /// regulärer Nachbar-Merge (Flächen absorbiert, eine überlebt), nur mit anderem Auslöser.</summary>
     public readonly List<(int SurvivorSourceIndex, int AbsorbedSourceIndex)> SurfaceMerges = [];
+
+    /// <summary>
+    /// Ausnahme: nicht-planare Wall vor CR in koplanare Patches zerlegt.
+    /// (SourceSurfaceIndex global, Patch-Anzahl inkl. Survivor, max. Residuum in Metern).
+    /// → Export <c>RE_S_WALL_PLANE_SPLIT</c>.
+    /// </summary>
+    public readonly List<(int SourceSurfaceIndex, int PatchCount, double MaxResidualMeters)> WallPlaneSplits = [];
+
+    /// <summary>Anzahl durchstoßender Anbauten, die per Dachschnitt in den Träger gemerged wurden.</summary>
+    public int EmbeddedAppendagesMerged;
+
+    /// <summary>Anzahl volumetrisch vollständig im Träger liegender Anbau-Solids, die entfernt wurden.</summary>
+    public int EmbeddedAppendagesRemoved;
 }

@@ -39,11 +39,10 @@ public sealed class SurfaceBlock
 
     /// <summary>
     /// Gecachte Kopie des Flächentyps -- vermeidet die Indirektion über <c>BuildingPart.Surfaces[SourceSurfaceIndex]</c>
-    /// (die für synthetische Löcher ohnehin ins Leere liefe). Eine per <c>HoleClosing</c> neu
-    /// geschlossene Fläche bekommt <see cref="SurfaceType.None"/>: sie ist ihrer Ebenenart nach immer
-    /// <c>General</c>, darf aber beim Merge mit JEDEM Nachbarn verschmelzen (nicht nur gleichartigen) --
-    /// sie fällt dabei immer selbst weg und der überlebende Nachbar behält seinen eigenen Typ
-    /// (Nutzer-Vorgabe).
+    /// (die für synthetische Löcher ohnehin ins Leere liefe). <c>HoleClosing</c> setzt den Typ domänen-
+    /// abgeleitet (Wall/Ground/Roof wenn der Lochrand das hergibt, sonst <see cref="SurfaceType.None"/>).
+    /// <see cref="SurfaceType.None"/> darf beim Merge mit JEDEM Nachbarn verschmelzen und fällt dabei
+    /// selbst weg; semantische Fills mergen nur typgleich und weichen als Synthetics vor Original-IDs.
     /// </summary>
     public required SurfaceType SurfaceType;
 
@@ -76,15 +75,15 @@ public sealed class SurfaceBlock
     public readonly List<PlaneFitGroup> PlaneFitGroups = [];
 
     /// <summary>
-    /// Die urspruengliche Blockebene ist fuer die finale Koordinate nicht mehr verbindlich. Bei
-    /// bereits dreieckigen Polygonen genuegt diese Markierung; groessere Polygone setzen zusaetzlich
-    /// <see cref="ExportAsTriangles"/>.
+    /// Die urspruengliche Blockebene ist fuer die finale Koordinate nicht mehr verbindlich.
+    /// Nur Roof/None (nicht Wall/Ground). Dreieckige Bloecke brauchen kein
+    /// <see cref="ExportAsTriangles"/>; groessere setzen es fuer TIN-Export.
     /// </summary>
     public bool PlaneConstraintRelaxed;
 
     /// <summary>
-    /// Exportiert jedes reale CDT-Dreieck als eigenes Polygon innerhalb derselben semantischen
-    /// CityGML-Surface. Surface-ID, Typ und Attribute bleiben dabei erhalten.
+    /// Export als <c>GeometryType.TriangulatedSurface</c> (ein PosList je CDT-Dreieck).
+    /// Nur fuer gelockerte Roof/None — nie Wall (Vertical) oder Ground (Horizontal).
     /// </summary>
     public bool ExportAsTriangles;
 
@@ -104,6 +103,46 @@ public sealed class SurfaceBlock
     /// dient nur der Heilungsdokumentation (<c>RE_S_SURFACE_TYPE_RECLASSIFIED</c>) beim Export.
     /// </summary>
     public bool ReclassifiedFromRoof;
+
+    /// <summary>
+    /// Ausnahme: Wall wurde vor CoordinateRepair in koplanare Patches zerlegt, weil sie klar
+    /// nicht-planar war (<c>BlockPlaneRefit.SplitNonPlanarWallsException</c>). Normalfall = false.
+    /// Export → <c>RE_S_WALL_PLANE_SPLIT</c>.
+    /// </summary>
+    public bool WallPlaneSplitException;
+
+    /// <summary>Max. Residuum (m) der Wall vor dem Ausnahme-Split; 0 wenn kein Split.</summary>
+    public double WallPlaneSplitMaxResidual;
+
+    /// <summary>
+    /// Domänenmodell LOD2: Wall oft senkrechte Extrusion einer Ground-Kante (Kataster-Grundriss).
+    /// Gesetzt von <c>WallGroundLinking</c>: koplanare Walls derselben Solid-Komponente teilen die
+    /// laengste Ground-Naht der Fassaden-Gruppe (<see cref="ExtrusionGroundVertexA"/>–
+    /// <see cref="ExtrusionGroundVertexB"/>). −1 = keine Zuordnung. CoordinateRepair nutzt die Kante
+    /// fuer eine stabile Vertikalebene (eine pro Fassadenrichtung, nicht pro Splitter-Block).
+    /// </summary>
+    public int ExtrusionGroundVertexA = -1;
+
+    /// <summary>Siehe <see cref="ExtrusionGroundVertexA"/>.</summary>
+    public int ExtrusionGroundVertexB = -1;
+
+    public bool HasExtrusionGroundEdge =>
+        ExtrusionGroundVertexA >= 0 && ExtrusionGroundVertexB >= 0
+        && ExtrusionGroundVertexA != ExtrusionGroundVertexB;
+
+    /// <summary>
+    /// Optionale horizontale Traufkante Wall/Roof (gemeinsame Fixed-Kante mit naeherungsweise
+    /// gleichem Z). Giebelkanten (schraeg) werden nicht gesetzt. CoordinateRepair nutzt sie als
+    /// Z-Anker nur fuer Vertices auf dieser Kante — nicht fuer die ganze Wandflaeche.
+    /// </summary>
+    public int EavesRoofVertexA = -1;
+
+    /// <summary>Siehe <see cref="EavesRoofVertexA"/>.</summary>
+    public int EavesRoofVertexB = -1;
+
+    public bool HasEavesRoofEdge =>
+        EavesRoofVertexA >= 0 && EavesRoofVertexB >= 0
+        && EavesRoofVertexA != EavesRoofVertexB;
 
     /// <summary>
     /// Kompatible Gesamtsicht aller klassifizierten Surface-Ränder: zuerst Exterior-, danach

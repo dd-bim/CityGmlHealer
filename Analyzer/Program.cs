@@ -29,7 +29,16 @@ internal class Program
             ?? @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml";
         // Defaults decken sich bewusst mit citygml2sqlite (siehe dessen ParseArguments): abweichende
         // Toleranzen wuerden denselben Fall anders heilen als der tatsaechliche Produktionslauf.
-        var precision = new Precision(3, 0.001, 0.001);
+        // Optional: POINT_THRESHOLD / PLANE_THRESHOLD / DECIMALS (z. B. TestKlein-Benchmark 0.05/0.02).
+        int decimals = int.TryParse(Environment.GetEnvironmentVariable("DECIMALS"), out var d) ? d : 3;
+        double pointThr = double.TryParse(Environment.GetEnvironmentVariable("POINT_THRESHOLD"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var pt) ? pt : 0.001;
+        double planeThr = double.TryParse(Environment.GetEnvironmentVariable("PLANE_THRESHOLD"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var pl) ? pl : 0.001;
+        var precision = new Precision(decimals, pointThr, planeThr);
+        Console.WriteLine($"Precision: decimals={decimals} point={pointThr} plane={planeThr}");
 
         if (args.Length == 0)
         {

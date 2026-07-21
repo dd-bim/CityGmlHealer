@@ -242,6 +242,9 @@ internal static class SolidValidation
                             new QualityParameter("maxDistance",
                                 maxOffset.ToString("0.######", CultureInfo.InvariantCulture)),
                         ]);
+                    if (Environment.GetEnvironmentVariable("DIAG_PLANARITY") == "1")
+                        DumpPlanarityFailure(surface, i, ringCount, posListEnd - posListStart,
+                            allPoints, normal, d, distance, maxOffset, in precision);
                     return false;
                 }
             }
@@ -297,6 +300,76 @@ internal static class SolidValidation
         }
         d = (max + min) / 2;
         return (max - min) / 2;
+    }
+
+    private static void DumpPlanarityFailure(
+        Surface surface, int surfaceIndex, int ringCount, int posListCount,
+        ReadOnlySpan<Vector256<double>> allPoints, Vector256<double> minimaxNormal, double minimaxD,
+        double distance, double maxOffset, in Precision precision)
+    {
+        Console.WriteLine(
+            $"[DIAG_PLANARITY] surface={surfaceIndex} gml={surface.GmlId} type={surface.SurfaceType} " +
+            $"ringPts={ringCount} posLists={posListCount} pts={allPoints.Length} " +
+            $"dist={distance:F6} max={maxOffset:F6}");
+        Console.WriteLine(
+            $"  minimax n=({minimaxNormal[0]:F6},{minimaxNormal[1]:F6},{minimaxNormal[2]:F6}) d={minimaxD:F6}");
+
+        var candidates = new BitSet(allPoints.Length);
+        for (int k = 0; k < allPoints.Length; k++) candidates.Set(k);
+        if (PlaneFit.TryVertical(in precision, allPoints, candidates, out var vert))
+        {
+            double vmax = 0;
+            for (int k = 0; k < allPoints.Length; k++)
+                vmax = Math.Max(vmax, Math.Abs(vert.DistanceToPoint(allPoints[k])));
+            Console.WriteLine(
+                $"  TryVertical maxRes={vmax:F6} n=({vert.Normal[0]:F6},{vert.Normal[1]:F6},{vert.Normal[2]:F6}) d={vert.D:F6}");
+        }
+        else
+            Console.WriteLine("  TryVertical: fail");
+
+        if (PlaneFit.TryHorizontal(in precision, allPoints, candidates, out var horiz))
+        {
+            double hmax = 0;
+            for (int k = 0; k < allPoints.Length; k++)
+                hmax = Math.Max(hmax, Math.Abs(horiz.DistanceToPoint(allPoints[k])));
+            Console.WriteLine($"  TryHorizontal maxRes={hmax:F6} d={horiz.D:F6}");
+        }
+
+        if (PlaneFit.TryGeneral(in precision, allPoints, candidates, out var gen))
+        {
+            double gmax = 0;
+            for (int k = 0; k < allPoints.Length; k++)
+                gmax = Math.Max(gmax, Math.Abs(gen.DistanceToPoint(allPoints[k])));
+            Console.WriteLine(
+                $"  TryGeneral maxRes={gmax:F6} n=({gen.Normal[0]:F6},{gen.Normal[1]:F6},{gen.Normal[2]:F6})");
+        }
+
+        // Per-point residual vs minimax + Z span / XY footprint.
+        double zMin = double.MaxValue, zMax = double.MinValue;
+        double xMin = double.MaxValue, xMax = double.MinValue;
+        double yMin = double.MaxValue, yMax = double.MinValue;
+        for (int k = 0; k < allPoints.Length; k++)
+        {
+            var p = allPoints[k];
+            double r = Math.Abs(Vector256.Dot(minimaxNormal, p) - minimaxD);
+            zMin = Math.Min(zMin, p[2]); zMax = Math.Max(zMax, p[2]);
+            xMin = Math.Min(xMin, p[0]); xMax = Math.Max(xMax, p[0]);
+            yMin = Math.Min(yMin, p[1]); yMax = Math.Max(yMax, p[1]);
+            if (r > maxOffset * 0.5 || k < 3 || k >= allPoints.Length - 2)
+                Console.WriteLine(
+                    $"  p[{k}]=({p[0]:F4},{p[1]:F4},{p[2]:F4}) res={r:F6}");
+        }
+        Console.WriteLine(
+            $"  bbox dx={xMax - xMin:F4} dy={yMax - yMin:F4} dz={zMax - zMin:F4}");
+
+        // Quality repairs hint whether wall-split happened.
+        if (surface.Quality.Repairs.Length > 0)
+        {
+            foreach (var repair in surface.Quality.Repairs)
+                Console.WriteLine(
+                    $"  repair={repair.Code} " +
+                    string.Join(",", repair.Parameters.Select(p => $"{p.Name}={p.Value}")));
+        }
     }
 
     private static (Vector256<double>, Vector256<double>) OrthogonalBasis(Vector256<double> normal)

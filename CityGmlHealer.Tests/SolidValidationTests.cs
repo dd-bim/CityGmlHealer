@@ -2,6 +2,7 @@ using System.Globalization;
 
 using CityGmlElements;
 using CityGmlElements.Elements;
+using CityGmlElements.Quality;
 using CityGmlGeometry;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -49,29 +50,41 @@ public sealed class SolidValidationTests
     }
 
     [TestMethod]
-    public void ChimneyModeledFromGroundLevelIsClassifiedAsEmbeddedAppendage()
+    public void ChimneyModeledFromGroundLevelIsMergedViaEmbeddedAppendage()
     {
-        // Das reale TestKlein-Muster (DESNALK0pF001gmt/hmm): ein "Schornstein" mit Grundriss komplett
-        // im Traegergebaeude UND identischer Sockelhoehe, der weit ueber das Dach hinausragt. Die
-        // Abbruchanalyse soll dieses Muster STANDARDMAESSIG selbst klassifizieren
-        // (pattern=embedded-appendage) -- vorher war dafuer eine manuelle Analyse noetig. Der
-        // ausloesende Schwerpunkt ist hier uebrigens der DACH-Schwerpunkt des TRAEGERS (10,10,10), der
-        // strikt im Schornstein-Volumen liegt -- die Schornstein-Schwerpunkte selbst liegen alle
-        // oberhalb des Traegerdachs oder exakt in dessen Grundflaechenebene (entartet, konservativ
-        // "nicht innen"); deshalb prueft ClassifyOverlap das Grundriss-Containment BEIDSEITIG.
+        // Schornstein-Muster: Grundriss im Traeger, gleiche Sockelhoehe, ragt ueber das Dach.
+        // Phase EmbeddedAppendageMerge kapt den Anbau am Dach, stanzt ein Loch und liefert EIN Solid.
         string carrier = Cube(0, 20, 0, 20, 0, 10, "carrier");
         string chimney = Cube(8, 12, 8, 12, 0, 25, "chimney");
 
         HealingResult result = HealTwoPartBuilding(carrier, chimney);
 
-        Assert.IsFalse(result.Succeeded);
-        Assert.AreEqual(HealingPhase.SolidValidation, result.FailedPhase);
-        string log = result.ToLogString();
-        StringAssert.Contains(log, "reason=solid-components-overlap");
-        StringAssert.Contains(log, "GE_SO_BUILDINGPARTS_OVERLAP");
-        StringAssert.Contains(log, "pattern=embedded-appendage");
-        StringAssert.Contains(log, "containedPart=part-b");
-        StringAssert.Contains(log, "baseHeightDelta=0");
+        Assert.IsTrue(result.Succeeded, result.ToLogString());
+        Assert.HasCount(1, result.BuildingParts);
+        Assert.IsTrue(result.BuildingParts[0].IsValid);
+        Assert.IsTrue(
+            result.BuildingRepairs.Any(static r => r.Code == QualityCodes.BuildingEmbeddedAppendageMerged),
+            "expected RE_B_EMBEDDED_APPENDAGE_MERGED, repairs=" +
+            string.Join(",", result.BuildingRepairs.Select(static r => r.Code)));
+    }
+
+    [TestMethod]
+    public void FullyContainedEmbeddedSolidIsRemovedAsHealing()
+    {
+        // Unterfall B: Anbau-Solid liegt VOLUMETRISCH komplett im Traeger (MaxZ 8 < Dach 10,
+        // Footprint innen, gleiche Sockelhoehe) — nicht nur „unter dem Dachstich“.
+        // Solid wird entfernt und als Heilung dokumentiert.
+        string carrier = Cube(0, 20, 0, 20, 0, 10, "carrier");
+        string hidden = Cube(8, 12, 8, 12, 0, 8, "hidden");
+
+        HealingResult result = HealTwoPartBuilding(carrier, hidden);
+
+        Assert.IsTrue(result.Succeeded, result.ToLogString());
+        Assert.HasCount(1, result.BuildingParts);
+        Assert.IsTrue(
+            result.BuildingRepairs.Any(static r => r.Code == QualityCodes.BuildingEmbeddedAppendageRemoved),
+            "expected RE_B_EMBEDDED_APPENDAGE_REMOVED, repairs=" +
+            string.Join(",", result.BuildingRepairs.Select(static r => r.Code)));
     }
 
     [TestMethod]

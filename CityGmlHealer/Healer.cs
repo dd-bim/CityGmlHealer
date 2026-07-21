@@ -34,16 +34,11 @@ namespace CityGmlHealer;
 ///   (A-C gegenüber A-B-C) durch lokale Splits und erneutes Stitching. Erst danach gilt jeder
 ///   verbleibende geschlossene Randzyklus als echtes Loch. Lochschluss bleibt VOR Merge, damit Merge
 ///   keine Loch-Sonderregeln braucht; ein echtes Loch wird genau wie eine
-///   normale Flaechen-Erzeugung behandelt (Ghost-Randkette gibt die Polygongrenze vor, ihre Punkte
-///   die Ebene), neue Flaeche bekommt <see cref="CityGmlElements.Elements.SurfaceType.None"/>.</item>
+///   normale Flaechen-Erzeugung behandelt; Typ/Ebene aus Nachbarn (Wall→Vertical, Ground→Horizontal,
+///   Roof→General, sonst None). Ear-Clip nur fuer Roof/None.</item>
 /// <item><see cref="SurfaceMerge"/>: koplanare, gestitchte Nachbarn verschmelzen nach gruppiertem
-///   Plane-Fit durch vollständige Neu-Triangulation der vereinigten Randpolygone. Gemeinsame Nähte,
-///   innere Strukturen und reine Seam-Vertices entfallen; 3D-Punkte werden dabei NICHT bewegt. Eine
-///   Lochflaeche (SurfaceType.None) darf dabei mit JEDEM Nachbarn verschmelzen (nicht nur
-///   gleichartigen), faellt selbst weg, der Nachbar behaelt seinen Typ. Bei zwei urspruenglichen
-///   Surfaces gleichen Typs ueberlebt deterministisch die mit dem kleineren (jetzt: globalen) Quellindex;
-///   ihre ID und Attribute bleiben erhalten, die Metadaten der entfallenden Surface werden vorerst
-///   ignoriert.</item>
+///   Plane-Fit. Kandidatenreihenfolge priorisiert None→Wall/Ground vor None→Roof und Wall-Wall vor
+///   Roof-Roof. Synthetische Lochflaechen fallen beim Merge zugunsten der Original-Surface weg.</item>
 /// <item><see cref="CollinearCleanup"/> als eigene solid-weite Vereinfachungsphase: Jede physische
 ///   Solidkante wird auf entfernbaren Zwischenvertices untersucht. Bei einem Treffer werden alle
 ///   angrenzenden Surfaces gemeinsam und transaktional ohne diesen Vertex neu trianguliert. Dieser
@@ -301,6 +296,11 @@ public static class Healer
                     return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                         currentPhase, "coordinate-repair-failed");
 
+            // embedded-appendage: Schornstein/Turm im Träger — nach CR, vor Export.
+            currentPhase = HealingPhase.EmbeddedAppendageMerge;
+            using (metrics?.Measure(HealingPhase.EmbeddedAppendageMerge) ?? default)
+                _ = EmbeddedAppendageMerge.TryMergeAll(in precision, mesh, log);
+
 #if DEBUG
             // Netz-Snapshot VOR dem Export -- nuetzlich, weil Export (Ring-Rekonstruktion) bei einem
             // Fehler kein BuildingPart liefert; der rohe Dreiecksexport funktioniert unabhaengig davon.
@@ -396,6 +396,31 @@ public static class Healer
             repairs.Add(Aggregate(QualityCodes.BuildingCoordinatesSnapped, target,
                 new QualityParameter("vertices", Invariant(log.CoordinatesMoved)),
                 new QualityParameter("maxShift", Meters(log.MaxCoordinateShift))));
+        // Ausnahme-Aggregat: Wall-Plane-Splits (Detail pro Surface als RE_S_WALL_PLANE_SPLIT).
+        if (log.WallPlaneSplits.Count > 0)
+        {
+            double maxRes = 0;
+            int patches = 0;
+            foreach (var (_, patchCount, residual) in log.WallPlaneSplits)
+            {
+                patches += patchCount;
+                if (residual > maxRes)
+                    maxRes = residual;
+            }
+            repairs.Add(Aggregate(QualityCodes.SurfaceWallPlaneSplit, target,
+                new QualityParameter("reason", "nonplanar-exception"),
+                new QualityParameter("walls", Invariant(log.WallPlaneSplits.Count)),
+                new QualityParameter("patches", Invariant(patches)),
+                new QualityParameter("maxResidual", Meters(maxRes))));
+        }
+        if (log.EmbeddedAppendagesMerged > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingEmbeddedAppendageMerged, target,
+                new QualityParameter("count", Invariant(log.EmbeddedAppendagesMerged)),
+                new QualityParameter("method", "roof-cut")));
+        if (log.EmbeddedAppendagesRemoved > 0)
+            repairs.Add(Aggregate(QualityCodes.BuildingEmbeddedAppendageRemoved, target,
+                new QualityParameter("count", Invariant(log.EmbeddedAppendagesRemoved)),
+                new QualityParameter("method", "delete-hidden")));
         return [.. repairs];
 
         static RepairAction Aggregate(
