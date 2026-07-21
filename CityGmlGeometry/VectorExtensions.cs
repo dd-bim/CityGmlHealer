@@ -470,63 +470,33 @@ public static class VectorExtensions
     }
 
     /// <summary>
-    /// Berechnet die Fläche eines planaren 3D-Polygons über die Gaußsche Trapezformel, projiziert auf die
-    /// Koordinatenebene, die am wenigsten senkrecht zur Ebenennormale <paramref name="normal"/> steht
-    /// (die betragsgrößte Komponente von <paramref name="normal"/> bestimmt die zu ignorierende Achse),
-    /// und rechnet über die entsprechende Normalen-Komponente auf die tatsächliche 3D-Fläche zurück.
+    /// Berechnet die 3D-Fläche eines Polygons über die Newell-Formel
+    /// (<c>0.5 · ‖∑ pᵢ × pᵢ₊₁‖</c>). Unabhängig von der mitgegebenen
+    /// <paramref name="normal"/> — die frühere dominante-Achsen-Projektion lieferte
+    /// fälschlich 0, wenn der Ring in der gewählten Projektion „edge-on“ lag
+    /// (z. B. vertikale Wand mit Y-dominanter gespeicherter Ebene, Endpunkte nach
+    /// CoordinateRepair auf einer X=const-Ebene; DDn <c>rounded-ring-area-collapsed</c>).
+    /// <paramref name="normal"/> bleibt in der Signatur für Aufrufer-Kompatibilität.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double CalculatePolygonArea(ReadOnlySpan<Vector256<double>> points, Vector256<double> normal)
     {
+        _ = normal; // Signatur stabil für Aufrufer; Newell braucht die Ebene nicht.
         if (points.Length < 3) return 0.0;
 
-        // 1. Dominante Achse der Normale bestimmen (größter Absolutwert)
-        double nx = Math.Abs(normal[0]);
-        double ny = Math.Abs(normal[1]);
-        double nz = Math.Abs(normal[2]);
-
-        double area2D = 0.0;
-        int prev = points.Length - 1;
-
-        // 2. Fallunterscheidung nach dominanter Achse (Projektion auf Koordinatenebene)
-        if (nz >= nx && nz >= ny)
+        // Newell: N = ∑ (pᵢ × pᵢ₊₁); für planare Ringe ist ‖N‖/2 die echte 3D-Fläche.
+        // Funktioniert auch bei leicht nicht-planaren Ringen (minimax-ähnliche Fläche).
+        var nAccum = Vector256<double>.Zero;
+        var prev = points[^1];
+        for (int i = 0; i < points.Length; i++)
         {
-            // Projektion auf die X-Y-Ebene (Z wird ignoriert)
-            // Gaußsche Trapezformel: Sum( X_i * Y_{i+1} - X_{i+1} * Y_i )
-            for (int i = 0; i < points.Length; i++)
-            {
-                var pPrev = points[prev];
-                var pCurrent = points[i];
-                area2D += (pPrev[0] * pCurrent[1]) - (pCurrent[0] * pPrev[1]);
-                prev = i;
-            }
-            // Zurück-Projektion auf 3D über die Z-Komponente der Normale
-            return 0.5 * Math.Abs(area2D) / nz;
+            var cur = points[i];
+            nAccum += prev.CrossProduct(cur);
+            prev = cur;
         }
-        else if (ny >= nx)
-        {
-            // Projektion auf die X-Z-Ebene (Y wird ignoriert)
-            for (int i = 0; i < points.Length; i++)
-            {
-                var pPrev = points[prev];
-                var pCurrent = points[i];
-                area2D += (pPrev[2] * pCurrent[0]) - (pCurrent[2] * pPrev[0]);
-                prev = i;
-            }
-            return 0.5 * Math.Abs(area2D) / ny;
-        }
-        else
-        {
-            // Projektion auf die Y-Z-Ebene (X wird ignoriert)
-            for (int i = 0; i < points.Length; i++)
-            {
-                var pPrev = points[prev];
-                var pCurrent = points[i];
-                area2D += (pPrev[1] * pCurrent[2]) - (pCurrent[1] * pPrev[2]);
-                prev = i;
-            }
-            return 0.5 * Math.Abs(area2D) / nx;
-        }
+        // w-Komponente der Cross-Produkte ist 0 (w=0 der Eingabepunkte).
+        double nx = nAccum[0], ny = nAccum[1], nz = nAccum[2];
+        return 0.5 * Math.Sqrt(nx * nx + ny * ny + nz * nz);
     }
 
     /// <summary>

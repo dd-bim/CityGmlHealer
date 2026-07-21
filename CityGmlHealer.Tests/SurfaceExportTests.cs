@@ -7,12 +7,33 @@ using CityGmlHealer.Mesh;
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
+using System.Runtime.Intrinsics;
+
 namespace CityGmlHealer.Tests;
 
 [TestClass]
 public sealed class SurfaceExportTests
 {
     private static readonly Precision Precision = new(3, 0.05, 0.02);
+
+    [TestMethod]
+    public void PolygonAreaUsesNewellWhenProjectionWouldBeEdgeOn()
+    {
+        // Regression DDn rounded-ring-area-collapsed (z. B. DESNALK0q80024O3):
+        // Vertikale Wand, Endpunkte nach CR auf X=const, gespeicherte Ebene Y-dominant.
+        // Alte dominante-Achsen-Projektion (drop Y → XZ) lieferte Fläche 0 trotz echter 3D-Fläche.
+        Vector256<double>[] points =
+        [
+            Vector256.Create(3.040, -5.814, 0.392, 0.0),
+            Vector256.Create(3.040, -5.815, 0.391, 0.0),
+            Vector256.Create(3.040, -5.814, -5.020, 0.0),
+        ];
+        // Gespeicherte Ebene fast Y-normal (wie im realen Fall) — darf die Fläche nicht vernichten.
+        var staleNormal = Vector256.Create(0.15, 0.99, 0.0, 0.0);
+        double area = VectorExtensions.CalculatePolygonArea(points, staleNormal);
+        Assert.IsGreaterThan(Precision.DecimalsThresholdSquared, area);
+        Assert.AreEqual(0.002706, area, 1e-6);
+    }
 
     [TestMethod]
     public void ExportsUnconnectedBlocksOfOneSourceSurfaceAsSeparateSurfaces()
