@@ -167,3 +167,19 @@ Kein Alles-oder-nichts: passt ein konkretes Paar nicht sauber ins Muster (z. B. 
 **Offen gelassene Designfrage (noch nicht mit dem Nutzer geklärt):** wie mit dem vollständig verborgenen Unterfall (Teile 1/3) umzugehen ist -- nach obigem Verfahren bliebe von einem nirgends durchstoßenden Anbau keine sichtbare Restfläche übrig (ersatzloses Verschwinden im Trägervolumen). Zwei Optionen standen zur Wahl: (a) das ist korrekt so, ersatzlos entfernen; (b) nur den durchstoßenden Fall behandeln, ein nirgends durchstoßender Anbau bleibt unangetastet als `solid-components-overlap` (konservativer, da "vollständig verborgen" eher nach reinem Datenfehler/Duplikat aussieht als nach echtem Anbau).
 
 **Ergebnis dieser Session: bewusst pausiert, nicht verworfen.** Der Nutzer unterbrach die Strategiearbeit ("Ok, ich denke da brechen wir hier lieber erst einmal ab... habe ich evtl. genau die passende Lösung in einem anderen Projekt") -- kein Code für dieses Feature wurde geschrieben, nur die obige Strategieskizze ist dokumentiert (auch in `CLAUDE.md` unter „Weitere offene Punkte" verlinkt). Vor einer Wiederaufnahme klären, ob die externe Lösung übertragen oder die hier skizzierte Eigenimplementierung weiterverfolgt werden soll.
+
+44. **Meilenstein 21. Juli 2026 — strukturelle H/V-Reparatur, EmbeddedAppendageMerge, Export-Härtung, Doku-Bereinigung**: Zusammenfassung der seit CoplanarUnion/Strategieskizze (Punkt 42–43) umgesetzten Produktionsarbeit und des Cleanup-Meilensteins.
+
+**Pipeline-Erweiterungen (Produktion):**
+- Strukturelle Horizontal/Vertical-Ausgleichung in `CoordinateRepair` inkl. `BlockPlaneRefit`, `WallGroundLinking`, Extrusions-/Traufen-Verknüpfung; optionale `WallPlaneSplit`-Ausnahme bei großem Residual (Wall nie TIN).
+- Phase `EmbeddedAppendageMerge` nach CR, vor Export: Träger = größtes AABB-Volumen; Fall B = volumetrisch vollständig im Träger → Solid entfernen (`RE_B_EMBEDDED_APPENDAGE_REMOVED`); Fall A = Dachdurchstoß → kappen, Dachloch, eine ComponentId (`RE_B_EMBEDDED_APPENDAGE_MERGED`). Fail-soft je Paar.
+- Transaktionaler `TopologySnapshot` / Restore; nach erstem DDn-Lauf mit halb-merged Mesh (watertight 50→279, `block-has-no-boundary`) voller Rollback + Pre-Commit (Stitch/HoleClose, Ring-Walk). **Bug:** Restore truncatete nicht nach Snapshot angehängte Blöcke (HoleClosing im Pre-Commit) → 14× `fixed-ring-invalid` am Export; Fix: `Blocks.RemoveRange` auf Snapshot-Länge + Export-paritätische Ringprüfung im Pre-Commit (Commit `9f866e2`).
+- `CalculatePolygonArea` von dominanter-Achsen-Projektion auf **Newell** (`0.5·‖∑ pᵢ×pᵢ₊₁‖`) — drei DDn-Fälle `rounded-ring-area-collapsed` (edge-on bei stale Plane-Normal) geheilt (Commit `b3fa5d0`). SurfaceExport-Fehler danach **0**.
+
+**DDn Release (`--functions=1000,1100,9998`, 82.937 Buildings), Stand nach Newell:** 73.376 geheilt / 9.561 fehlgeschlagen (~88,47 % Erfolgsquote). Gegen Pre-Appendage-Baseline (~73.267 geheilt) ca. **+109 Buildings**. Laufzeit typisch ~83–90 s, Healing-Phase ~49 s. SurfaceExport-Fehler 0. Dominante SV-Fehler: planarity ~4454, overlap ~2802, CR-failed ~1762.
+
+**TestKlein:** 7/14 Buildings, 7 Solids; Profil `orientation-conflict=1`, `solid-components-overlap=2`, `solid-surface-not-planar=4`. `tools/Test-CityGmlHealer.ps1` und CLAUDE.md auf diese Baseline aktualisiert (vorher 9/5 mit 4 Overlaps). 47 MSTest grün.
+
+**Bereinigung Meilenstein:** `AGENTS.md` an Building-weite Pipeline angeglichen; CLAUDE „Aktueller Stand“; HTML-Doku `CityGmlHealer — Das Heilungsverfahren.html` (ohne „überarbeitet“-Suffix) um Appendage/Newell/aktuellen Phasenstand ergänzt; lokales `tmp/` und versehentliches `--obj` in launchSettings nicht committed; PerformanceBaseline um Meilenstein-Snapshot ergänzt.
+
+**Bewusst offen (kein Quick-Win):** Stitching-Semantik (Part-eigene Solids), restliche Overlaps/Planarität/CR, orientation-conflict, Long-Tail; formale Re-Baseline der historischen DDn-Performance-Tabellen.

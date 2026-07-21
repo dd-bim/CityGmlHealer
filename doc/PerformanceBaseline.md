@@ -309,3 +309,27 @@ Optimierungsziele:
 
 Jeder weitere Performance-Umbau wird zuerst mit `TestKlein` validiert und anschließend mit denselben
 DDn-Parametern gegen diese Baseline verglichen.
+
+## Meilenstein-Snapshot 21. Juli 2026 (nach Building-weiter Heilung + Appendage)
+
+Die historischen Tabellen oben (Stand 15. Juli 2026 und früher) beschreiben den Pfad **vor**
+Building-weiter Heilung, SolidValidation-im-Release und den späteren Phasen. Sie bleiben als
+Optimierungs-Chronik erhalten. Eine formelle 1:1-Neuvermessung aller Tabellen steht noch aus.
+
+**DDn Release-x64** (`decimals=3`, `point=0.05`, `plane=0.02`, `functions=1000,1100,9998`, ohne `--obj`,
+99 GML, ~4,18 GB Eingabe, 82.937 Buildings), Metrikdatei `metrics_DDn_newell_20260721_134323.json`:
+
+| Kennzahl | Wert |
+|---|---:|
+| Laufzeit (gesamt) | ~90 s (typisch 83–90 s je Lauf) |
+| Healing-Phase | ~49 s |
+| Geheilt / Fehlgeschlagen | 73.376 / 9.561 |
+| Erfolgsquote Buildings | 88,47 % |
+| SurfaceExport-Fehler | 0 |
+| Peak Working Set (Beispiel) | ~102 MB |
+| Allokationen (Beispiel) | ~44 GiB |
+
+Healing-Phasen (Beispiel desselben Laufs, absteigend): CoordinateRepair, SurfaceMerge, CollinearCleanup,
+SurfaceIngest, InitialGeometry, SurfaceExport, Stitching, EmbeddedAppendageMerge (~0,4–0,5 s).
+
+**TestKlein** (gleiche Toleranzen/Funktionen): 7/14 Buildings, 7 Solids; siehe `tools/Test-CityGmlHealer.ps1`.

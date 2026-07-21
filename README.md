@@ -49,11 +49,12 @@ Vier Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
 |---|---|
 | `CityGmlGeometry` | Geometrische Grundbausteine (Ebenen, Vektor-Hilfsfunktionen, Präzisionsmodell) — keine Abhängigkeiten. |
 | `CityGmlElements` | CityGML-Domänenmodell (`CityGmlFile → Building → BuildingPart → Surface → SurfaceGeometry → PosList`), XML-Import, Qualitätsmodell, SQLite-Export. |
-| `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz je Gebäudeteil, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, Merge, Vereinfachung, Koordinatenreparatur und Export. |
+| `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz **je Building**, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, CoplanarUnion, Merge, Vereinfachung, Koordinatenreparatur, EmbeddedAppendageMerge und Export. |
 | `citygml2sqlite` | Das ausführbare CLI-Programm (siehe unten). |
 
 Details zur internen Pipeline, den geometrischen Invarianten und dem SQLite-Schema stehen in
-`CLAUDE.md`.
+`CLAUDE.md`. Lesbare Pipeline-Übersicht: `doc/CityGmlHealer — Das Heilungsverfahren.html`.
+Aktueller Mess- und Meilensteinstand: `doc/DevelopmentLog.md`, `doc/PerformanceBaseline.md`.
 
 ## citygml2sqlite verwenden
 
