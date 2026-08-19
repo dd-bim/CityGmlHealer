@@ -38,6 +38,18 @@ namespace CityGmlHealer.Mesh;
 /// zyklisch, damit die Invariante nie verletzt wird (eine geerbte Randkante kann selbst schon eine
 /// "Speiche" eines Ghost-Dreiecks gewesen sein, Ursprung ODER Ziel = Ghost -- die Rotation verschiebt
 /// diesen Wert konsequent auf Ecke 2). <see cref="IsGhostTriangle"/> prüft deshalb NUR diese eine Ecke.
+///
+/// Alle fünf Identitäts-Arten (Vertex, Halbkante, Dreieck, Fläche, Originalpunkt) sind seit der
+/// ID-Typ-Einführung eigene <c>readonly record struct</c>s (<see cref="VertexId"/>,
+/// <see cref="HalfEdgeId"/>, <see cref="TriangleId"/>, <see cref="BlockId"/>,
+/// <see cref="PointIndex"/>, siehe deren Typ-Doku) statt eines rohen, für den Compiler
+/// ununterscheidbaren <c>int</c> -- ein vertauschter Parameter (z. B. ein Dreiecksindex, wo ein
+/// Vertex erwartet wird) ist dadurch ein Kompilierfehler statt eines Laufzeitfehlers, ohne
+/// zusätzliche Laufzeitkosten (JIT erzeugt für einen Wrapper um genau ein <c>int</c> identischen
+/// Code). Nur die private Speicherung (<see cref="_triOpp"/>, <see cref="_fixedEdges"/>,
+/// <see cref="_deletedTriangles"/>) bleibt aus Performancegründen roher <c>int</c>, da <see cref="BitSet"/>
+/// generisch für alle vier Index-Arten wiederverwendet wird und die ID→int-Konvertierung an jeder
+/// Aufrufstelle implizit greift.
 /// </summary>
 public sealed partial class SolidMesh
 {
@@ -98,11 +110,11 @@ public sealed partial class SolidMesh
         }
     }
 
-    public int AddGeneratedVertex(Vector256<double> point)
+    public VertexId AddGeneratedVertex(Vector256<double> point)
     {
         int vertex = _vertexMap.VertexCount + _generatedPoints.Count;
         _generatedPoints.Add(point);
-        return vertex;
+        return new VertexId(vertex);
     }
 
     internal void TruncateGeneratedVertices(int count)
@@ -117,46 +129,46 @@ public sealed partial class SolidMesh
             _resolvedVertices.Unset(vertex);
     }
 
-    public Vector256<double> GetSearchPoint(int vertex)
+    public Vector256<double> GetSearchPoint(VertexId vertex)
     {
         if (_resolvedVertices.Contains(vertex)) return _resolvedPoints[vertex];
         return GetInitialSearchPoint(vertex);
     }
 
-    internal Vector256<double> GetInitialSearchPoint(int vertex)
+    internal Vector256<double> GetInitialSearchPoint(VertexId vertex)
     {
-        return vertex < _vertexMap.VertexCount
+        return vertex.Value < _vertexMap.VertexCount
             ? _searchPoints[vertex]
-            : _generatedPoints[vertex - _vertexMap.VertexCount];
+            : _generatedPoints[vertex.Value - _vertexMap.VertexCount];
     }
 
     /// <summary>
     /// Aktualisiert den Search-Punkt (vor CR). Resolved-Vertices bleiben unangetastet.
     /// Genutzt von <c>BlockPlaneRefit</c>, um Vertices vor dem Raster-Snap an Blockebenen anzugleichen.
     /// </summary>
-    internal void SetSearchPoint(int vertex, Vector256<double> point)
+    internal void SetSearchPoint(VertexId vertex, Vector256<double> point)
     {
         if (_resolvedVertices.Contains(vertex))
             return;
-        if (vertex < _vertexMap.VertexCount)
+        if (vertex.Value < _vertexMap.VertexCount)
             _searchPoints[vertex] = point;
         else
         {
-            int gen = vertex - _vertexMap.VertexCount;
+            int gen = vertex.Value - _vertexMap.VertexCount;
             if ((uint)gen < (uint)_generatedPoints.Count)
                 _generatedPoints[gen] = point;
         }
     }
 
-    public Vector256<double> GetSurfacePoint(SurfaceBlock block, int vertex)
-        => block.OriginalPointOfVertex.TryGetValue(vertex, out int original)
+    public Vector256<double> GetSurfacePoint(SurfaceBlock block, VertexId vertex)
+        => block.OriginalPointOfVertex.TryGetValue(vertex, out var original)
             ? _originalPoints.Span[original]
             : GetSearchPoint(vertex);
 
-    public Vector256<double> GetFinalPoint(SurfaceBlock block, int vertex)
+    public Vector256<double> GetFinalPoint(SurfaceBlock block, VertexId vertex)
         => _resolvedVertices.Contains(vertex) ? _resolvedPoints[vertex] : GetSurfacePoint(block, vertex);
 
-    public void SetResolvedPoint(int vertex, Vector256<double> point)
+    public void SetResolvedPoint(VertexId vertex, Vector256<double> point)
     {
         if (_resolvedPoints.Length < VertexCount)
             Array.Resize(ref _resolvedPoints, VertexCount);
@@ -164,12 +176,12 @@ public sealed partial class SolidMesh
         _resolvedVertices.Set(vertex);
     }
 
-    public int GetOriginalPointIndex(SurfaceBlock block, int vertex)
-        => block.OriginalPointOfVertex.TryGetValue(vertex, out int original) ? original : -1;
+    public PointIndex GetOriginalPointIndex(SurfaceBlock block, VertexId vertex)
+        => block.OriginalPointOfVertex.TryGetValue(vertex, out var original) ? new PointIndex(original) : PointIndex.None;
 
-    private readonly List<int> _triVerts = [];   // 3 Eintraege je Dreieck, globale Punktindizes ODER GhostVertex
-    private readonly List<int> _triOpp = [];      // 3 Eintraege je Dreieck, Halbkantenindex des Twins
-    private readonly List<int> _triSurface = [];   // 1 Eintrag je Dreieck: Eigentuemer-Flaechenindex (NoSurface = noch keiner)
+    private readonly List<int> _triVerts = [];   // 3 Eintraege je Dreieck, globale Punktindizes (VertexId) ODER GhostVertex
+    private readonly List<int> _triOpp = [];      // 3 Eintraege je Dreieck, Halbkantenindex (HalfEdgeId) des Twins
+    private readonly List<int> _triSurface = [];   // 1 Eintrag je Dreieck: Eigentuemer-Flaechenindex (BlockId, NoSurface = noch keiner)
 
     private readonly BitSet _fixedEdges = new();       // Halbkantenindex: echte Polygonkante (Aussen-, Loch- oder bereits gestitchte Naht)
     private readonly BitSet _deletedTriangles = new();  // Dreiecksindex: wiederverwendbarer Slot
@@ -178,8 +190,14 @@ public sealed partial class SolidMesh
 
     public int TriangleCount => _triVerts.Count / 3;
 
+    /// <summary>Rohe, ungetypte Sicht auf die Vertex-Slots -- nur für performancekritische
+    /// Aufrufer, die einen Vertexwert direkt (ohne <see cref="OriginVertex"/>/<see cref="DestVertex"/>)
+    /// an Ecke <c>Dreieck*3+Ecke</c> lesen müssen (z. B. den dritten, nicht über die Kante
+    /// adressierten Eckpunkt). Werte sind <see cref="VertexId"/> bzw. <see cref="GhostVertex"/>.</summary>
     public IReadOnlyList<int> TriVerts => _triVerts;
     public IReadOnlyList<int> TriOpp => _triOpp;
+
+    /// <summary>Eigentümer-<see cref="BlockId"/> je Dreiecks-Slot (<see cref="NoSurface"/> = keiner).</summary>
     public IReadOnlyList<int> TriSurface => _triSurface;
     public BitSet FixedEdges => _fixedEdges;
     public BitSet DeletedTriangles => _deletedTriangles;
@@ -189,34 +207,36 @@ public sealed partial class SolidMesh
     // -----------------------------------------------------------------
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int TriangleOf(int halfEdge) => halfEdge / 3;
+    public static TriangleId TriangleOf(HalfEdgeId halfEdge) => halfEdge.Triangle;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CornerOf(int halfEdge) => halfEdge % 3;
+    public static int CornerOf(HalfEdgeId halfEdge) => halfEdge.Corner;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int NextInTriangle(int halfEdge) => (halfEdge % 3) == 2 ? halfEdge - 2 : halfEdge + 1;
+    public static HalfEdgeId NextInTriangle(HalfEdgeId halfEdge)
+        => new(halfEdge.Corner == 2 ? halfEdge.Value - 2 : halfEdge.Value + 1);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int PrevInTriangle(int halfEdge) => (halfEdge % 3) == 0 ? halfEdge + 2 : halfEdge - 1;
+    public static HalfEdgeId PrevInTriangle(HalfEdgeId halfEdge)
+        => new(halfEdge.Corner == 0 ? halfEdge.Value + 2 : halfEdge.Value - 1);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Twin(int halfEdge) => _triOpp[halfEdge];
+    public HalfEdgeId Twin(HalfEdgeId halfEdge) => new(_triOpp[halfEdge]);
 
     /// <summary>Ursprung der Kante GEGENÜBER dieser Ecke -- Ecke (i+1)%3, siehe Typ-Doku.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int OriginVertex(int halfEdge) => _triVerts[NextInTriangle(halfEdge)];
+    public VertexId OriginVertex(HalfEdgeId halfEdge) => new(_triVerts[NextInTriangle(halfEdge)]);
 
     /// <summary>Ziel der Kante GEGENÜBER dieser Ecke -- Ecke (i+2)%3, siehe Typ-Doku.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int DestVertex(int halfEdge) => _triVerts[PrevInTriangle(halfEdge)];
+    public VertexId DestVertex(HalfEdgeId halfEdge) => new(_triVerts[PrevInTriangle(halfEdge)]);
 
     /// <summary>Ein Dreieck ist Ghost, wenn seine Ghost-Ecke (<see cref="GhostCorner"/>) <see cref="GhostVertex"/> ist -- strikte Invariante, siehe Typ-Doku.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsGhostTriangle(int triangle) => _triVerts[(triangle * 3) + GhostCorner] == GhostVertex;
+    public bool IsGhostTriangle(TriangleId triangle) => _triVerts[triangle.Edge(GhostCorner)] == GhostVertex;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsFixed(int halfEdge) => _fixedEdges.Contains(halfEdge);
+    public bool IsFixed(HalfEdgeId halfEdge) => _fixedEdges.Contains(halfEdge);
 
     /// <summary>
     /// Läuft von einer realen Randkante über die beiden Ghost-Speichen zur nächsten realen
@@ -224,12 +244,12 @@ public sealed partial class SolidMesh
     /// eindeutig, wenn mehrere Polygonringe denselben virtuellen Vertex berühren.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int NextBoundaryHalfEdge(int boundaryHalfEdge)
+    public HalfEdgeId NextBoundaryHalfEdge(HalfEdgeId boundaryHalfEdge)
     {
-        int ghostBoundary = Twin(boundaryHalfEdge);
-        int outgoingSpoke = PrevInTriangle(ghostBoundary);
-        int incomingSpoke = Twin(outgoingSpoke);
-        int nextGhostBoundary = PrevInTriangle(incomingSpoke);
+        var ghostBoundary = Twin(boundaryHalfEdge);
+        var outgoingSpoke = PrevInTriangle(ghostBoundary);
+        var incomingSpoke = Twin(outgoingSpoke);
+        var nextGhostBoundary = PrevInTriangle(incomingSpoke);
         return Twin(nextGhostBoundary);
     }
 
@@ -245,41 +265,46 @@ public sealed partial class SolidMesh
     /// Typ-Doku). Pflegt <see cref="SurfaceBlock.TriangleIndices"/> der Eigentümerfläche mit, damit
     /// diese unabhängig vom (potenziell nicht mehr exklusiven) [Start,Count)-Bereich verlässlich bleibt.
     /// </summary>
-    internal int AllocateTriangle(int va, int vb, int vc, int oppA, int oppB, int oppC, int surface)
+    internal HalfEdgeId AllocateTriangle(
+        VertexId va, VertexId vb, VertexId vc,
+        HalfEdgeId oppA, HalfEdgeId oppB, HalfEdgeId oppC, BlockId surface)
     {
         int slot;
         if (_deletedTriangles.TryGetAndRemoveFirst(out int reused))
         {
             slot = reused;
             int baseIdx = slot * 3;
-            SetFixed(baseIdx, false); SetFixed(baseIdx + 1, false); SetFixed(baseIdx + 2, false);
-            _triVerts[baseIdx] = va; _triVerts[baseIdx + 1] = vb; _triVerts[baseIdx + 2] = vc;
-            _triOpp[baseIdx] = oppA; _triOpp[baseIdx + 1] = oppB; _triOpp[baseIdx + 2] = oppC;
-            _triSurface[slot] = surface;
+            SetFixed(new HalfEdgeId(baseIdx), false);
+            SetFixed(new HalfEdgeId(baseIdx + 1), false);
+            SetFixed(new HalfEdgeId(baseIdx + 2), false);
+            _triVerts[baseIdx] = va.Value; _triVerts[baseIdx + 1] = vb.Value; _triVerts[baseIdx + 2] = vc.Value;
+            _triOpp[baseIdx] = oppA.Value; _triOpp[baseIdx + 1] = oppB.Value; _triOpp[baseIdx + 2] = oppC.Value;
+            _triSurface[slot] = surface.Value;
         }
         else
         {
             slot = TriangleCount;
-            _triVerts.Add(va); _triVerts.Add(vb); _triVerts.Add(vc);
-            _triOpp.Add(oppA); _triOpp.Add(oppB); _triOpp.Add(oppC);
-            _triSurface.Add(surface);
+            _triVerts.Add(va.Value); _triVerts.Add(vb.Value); _triVerts.Add(vc.Value);
+            _triOpp.Add(oppA.Value); _triOpp.Add(oppB.Value); _triOpp.Add(oppC.Value);
+            _triSurface.Add(surface.Value);
         }
 
-        if (surface != NoSurface && surface < Blocks.Count)
-            Blocks[surface].TriangleIndices.Add(slot);
+        if (!surface.IsNone && surface.Value < Blocks.Count)
+            Blocks[surface].TriangleIndices.Add(new TriangleId(slot));
 
-        return slot * 3;
+        return new TriangleId(slot).Edge(0);
     }
 
     /// <summary>Legt ein Ghost-Dreieck an -- reiner Komfort-Wrapper, der den Ghost-Vertex an Ecke 2 erzwingt (siehe Typ-Doku).</summary>
-    internal int AllocateGhostTriangle(int cornerA, int cornerB, int oppA, int oppB, int oppC, int surface)
-        => AllocateTriangle(cornerA, cornerB, GhostVertex, oppA, oppB, oppC, surface);
+    internal HalfEdgeId AllocateGhostTriangle(
+        VertexId cornerA, VertexId cornerB, HalfEdgeId oppA, HalfEdgeId oppB, HalfEdgeId oppC, BlockId surface)
+        => AllocateTriangle(cornerA, cornerB, VertexId.Ghost, oppA, oppB, oppC, surface);
 
     /// <summary>Löscht einen Dreiecks-Slot und entfernt ihn aus der <see cref="SurfaceBlock.TriangleIndices"/>-Liste seiner (bisherigen) Eigentümerfläche.</summary>
-    internal void DeleteTriangle(int triangle)
+    internal void DeleteTriangle(TriangleId triangle)
     {
-        int owner = _triSurface[triangle];
-        if (owner != NoSurface && owner < Blocks.Count)
+        var owner = new BlockId(_triSurface[triangle]);
+        if (!owner.IsNone && owner.Value < Blocks.Count)
             Blocks[owner].TriangleIndices.Remove(triangle);
 
         _deletedTriangles.Set(triangle);
@@ -293,21 +318,28 @@ public sealed partial class SolidMesh
     /// verschmilzt zwei koplanare Nachbarblöcke, indem alle Dreiecke des einen dem anderen
     /// zugeschlagen werden.
     /// </summary>
-    internal void ReassignTriangleSurface(int triangle, int newSurface)
+    internal void ReassignTriangleSurface(TriangleId triangle, BlockId newSurface)
     {
-        int owner = _triSurface[triangle];
+        var owner = new BlockId(_triSurface[triangle]);
         if (owner == newSurface)
             return;
-        if (owner != NoSurface && owner < Blocks.Count)
+        if (!owner.IsNone && owner.Value < Blocks.Count)
             Blocks[owner].TriangleIndices.Remove(triangle);
-        _triSurface[triangle] = newSurface;
-        if (newSurface != NoSurface)
+        _triSurface[triangle] = newSurface.Value;
+        if (!newSurface.IsNone)
             Blocks[newSurface].TriangleIndices.Add(triangle);
     }
 
-    internal void SetOpp(int halfEdge, int opp) => _triOpp[halfEdge] = opp;
+    /// <summary>
+    /// Öffnet eine Transaktionsklammer für einen Heilungsschritt, der über temporäre
+    /// <see cref="SurfaceBlock"/>s arbeitet -- siehe <see cref="MeshBlockTransaction"/> für die
+    /// Semantik und die Abgrenzung zum vollständigen <see cref="TopologySnapshot"/>.
+    /// </summary>
+    internal MeshBlockTransaction BeginBlockTransaction() => new(this);
 
-    internal void SetFixed(int halfEdge, bool value)
+    internal void SetOpp(HalfEdgeId halfEdge, HalfEdgeId opp) => _triOpp[halfEdge] = opp;
+
+    internal void SetFixed(HalfEdgeId halfEdge, bool value)
     {
         if (value) _fixedEdges.Set(halfEdge); else _fixedEdges.Unset(halfEdge);
     }
@@ -318,47 +350,47 @@ public sealed partial class SolidMesh
     /// Gegenüber-Ecke-Schemas wird ihr Ghost-Twin als <c>(Dest, Origin, Ghost)</c> angelegt.
     /// </summary>
     internal void ReplaceDiscardedTrianglesWithGhostFans(
-        SurfaceBlock block, BitSet keptTriangles, List<int[]> realBoundaryRings)
+        SurfaceBlock block, BitSet keptTriangles, List<HalfEdgeId[]> realBoundaryRings)
     {
         // Ab hier haben Fixed-Flags nur noch die dauerhafte Bedeutung "echter Surface-Rand".
         // Die temporären CDT-Constraints im Inneren der Fläche dürfen nicht weiterleben.
         foreach (int triangle in block.TriangleIndices)
         {
-            int baseEdge = triangle * 3;
-            SetFixed(baseEdge, false);
-            SetFixed(baseEdge + 1, false);
-            SetFixed(baseEdge + 2, false);
+            var t = new TriangleId(triangle);
+            SetFixed(t.Edge(0), false);
+            SetFixed(t.Edge(1), false);
+            SetFixed(t.Edge(2), false);
         }
 
         foreach (int triangle in block.TriangleIndices.ToArray())
         {
             if (!keptTriangles.Contains(triangle))
-                DeleteTriangle(triangle);
+                DeleteTriangle(new TriangleId(triangle));
         }
 
-        foreach (int[] ring in realBoundaryRings)
+        foreach (var ring in realBoundaryRings)
         {
-            var ghostBases = new int[ring.Length];
+            var ghostBases = new HalfEdgeId[ring.Length];
             for (int i = 0; i < ring.Length; i++)
             {
-                int real = ring[i];
-                int ghost = AllocateGhostTriangle(
-                    DestVertex(real), OriginVertex(real), -1, -1, real, block.Index);
+                var real = ring[i];
+                var ghost = AllocateGhostTriangle(
+                    DestVertex(real), OriginVertex(real), HalfEdgeId.None, HalfEdgeId.None, real, block.Index);
                 ghostBases[i] = ghost;
-                SetOpp(real, ghost + GhostCorner);
+                SetOpp(real, ghost.Triangle.Edge(GhostCorner));
 
                 // Nur die reale Seite ist semantischer Surface-Rand. Beide Richtungen als fixed
                 // würden dem bisherigen Ring-Walk an jedem Vertex einen zweiten Kandidaten geben.
                 SetFixed(real, true);
-                SetFixed(ghost + GhostCorner, false);
+                SetFixed(ghost.Triangle.Edge(GhostCorner), false);
             }
 
             for (int i = 0; i < ghostBases.Length; i++)
             {
-                int current = ghostBases[i];
-                int next = ghostBases[(i + 1) % ghostBases.Length];
-                SetOpp(current + 1, next);
-                SetOpp(next, current + 1);
+                var current = ghostBases[i];
+                var next = ghostBases[(i + 1) % ghostBases.Length];
+                SetOpp(current.Triangle.Edge(1), next);
+                SetOpp(next, current.Triangle.Edge(1));
             }
         }
     }
@@ -382,17 +414,17 @@ public sealed partial class SolidMesh
             int baseE = t * 3;
             int v0 = _triVerts[baseE], v1 = _triVerts[baseE + 1], v2 = _triVerts[baseE + 2];
             int o0 = _triOpp[baseE], o1 = _triOpp[baseE + 1], o2 = _triOpp[baseE + 2];
-            bool f0 = IsFixed(baseE), f1 = IsFixed(baseE + 1), f2 = IsFixed(baseE + 2);
+            bool f0 = IsFixed(new HalfEdgeId(baseE)), f1 = IsFixed(new HalfEdgeId(baseE + 1)), f2 = IsFixed(new HalfEdgeId(baseE + 2));
 
             _triVerts[baseE] = v1; _triVerts[baseE + 1] = v0; _triVerts[baseE + 2] = v2;
 
-            _triOpp[baseE] = RemapAfterFlip(o1);
-            _triOpp[baseE + 1] = RemapAfterFlip(o0);
-            _triOpp[baseE + 2] = RemapAfterFlip(o2);
+            _triOpp[baseE] = RemapAfterFlip(new HalfEdgeId(o1));
+            _triOpp[baseE + 1] = RemapAfterFlip(new HalfEdgeId(o0));
+            _triOpp[baseE + 2] = RemapAfterFlip(new HalfEdgeId(o2));
 
-            SetFixed(baseE, f1);
-            SetFixed(baseE + 1, f0);
-            SetFixed(baseE + 2, f2);
+            SetFixed(new HalfEdgeId(baseE), f1);
+            SetFixed(new HalfEdgeId(baseE + 1), f0);
+            SetFixed(new HalfEdgeId(baseE + 2), f2);
         }
 
         // Ein Ringstart adressiert ebenfalls eine konkrete Gegenüber-Ecke. Nach Ecke 0↔1 muss
@@ -404,7 +436,7 @@ public sealed partial class SolidMesh
         RemapRingStarts(block.InteriorBoundaryRingStarts);
     }
 
-    private static void RemapRingStarts(List<int> starts)
+    private static void RemapRingStarts(List<HalfEdgeId> starts)
     {
         for (int i = 0; i < starts.Count; i++)
             starts[i] = RemapAfterFlip(starts[i]);
@@ -420,10 +452,10 @@ public sealed partial class SolidMesh
     /// Randkanten bei tatsächlich geschlossenen Löchern).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static int RemapAfterFlip(int halfEdge)
+    internal static HalfEdgeId RemapAfterFlip(HalfEdgeId halfEdge)
     {
-        int corner = CornerOf(halfEdge);
+        int corner = halfEdge.Corner;
         int remappedCorner = corner == 2 ? 2 : 1 - corner;
-        return TriangleOf(halfEdge) * 3 + remappedCorner;
+        return halfEdge.Triangle.Edge(remappedCorner);
     }
 }

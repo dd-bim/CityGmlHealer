@@ -1,4 +1,4 @@
-using CityGmlGeometry;
+﻿using CityGmlGeometry;
 using CityGmlGeometry.Planes;
 using CityGmlHealer.Grid;
 using CityGmlHealer.Mesh;
@@ -26,21 +26,21 @@ public sealed class SolidMeshInsertTests
             Vector128.Create(1.0, 1.0),
         ];
         var mesh = CreateMesh(points, out var gridPoints);
-        mesh.BuildInitialTriangle(0, 1, 2);
-        Assert.IsTrue(mesh.InsertPoint(3));
-        Assert.IsTrue(HasEdge(mesh, 0, 3));
+        mesh.BuildInitialTriangle(V(0), V(1), V(2));
+        Assert.IsTrue(mesh.InsertPoint(V(3)));
+        Assert.IsTrue(HasEdge(mesh, V(0), V(3)));
         int triangleCountBeforeSplit = mesh.TriangleCount;
 
-        Assert.IsTrue(mesh.InsertPoint(4));
+        Assert.IsTrue(mesh.InsertPoint(V(4)));
 
         Assert.AreEqual(triangleCountBeforeSplit + 2, mesh.TriangleCount);
-        Assert.IsFalse(HasEdge(mesh, 0, 3));
-        Assert.IsTrue(HasEdge(mesh, 0, 4));
-        Assert.IsTrue(HasEdge(mesh, 4, 3));
-        Assert.IsTrue(mesh.TryConstrainSegment(0, 4));
-        Assert.IsTrue(mesh.TryConstrainSegment(4, 3));
-        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(0, 4));
-        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(4, 3));
+        Assert.IsFalse(HasEdge(mesh, V(0), V(3)));
+        Assert.IsTrue(HasEdge(mesh, V(0), V(4)));
+        Assert.IsTrue(HasEdge(mesh, V(4), V(3)));
+        Assert.IsTrue(mesh.TryConstrainSegment(V(0), V(4)));
+        Assert.IsTrue(mesh.TryConstrainSegment(V(4), V(3)));
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(V(0), V(4)).Value);
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(V(4), V(3)).Value);
         AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 5, expectedGhostTriangles: 3);
     }
 
@@ -55,18 +55,18 @@ public sealed class SolidMeshInsertTests
             Vector128.Create(5.0, 0.0),
         ];
         var mesh = CreateMesh(points, out var gridPoints);
-        mesh.BuildInitialTriangle(0, 1, 2);
+        mesh.BuildInitialTriangle(V(0), V(1), V(2));
 
-        Assert.IsTrue(mesh.InsertPoint(3));
+        Assert.IsTrue(mesh.InsertPoint(V(3)));
 
         Assert.AreEqual(6, mesh.TriangleCount);
-        Assert.IsFalse(HasEdge(mesh, 0, 1));
-        Assert.IsTrue(HasEdge(mesh, 0, 3));
-        Assert.IsTrue(HasEdge(mesh, 3, 1));
-        Assert.IsTrue(mesh.TryConstrainSegment(0, 3));
-        Assert.IsTrue(mesh.TryConstrainSegment(3, 1));
-        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(0, 3));
-        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(3, 1));
+        Assert.IsFalse(HasEdge(mesh, V(0), V(1)));
+        Assert.IsTrue(HasEdge(mesh, V(0), V(3)));
+        Assert.IsTrue(HasEdge(mesh, V(3), V(1)));
+        Assert.IsTrue(mesh.TryConstrainSegment(V(0), V(3)));
+        Assert.IsTrue(mesh.TryConstrainSegment(V(3), V(1)));
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(V(0), V(3)).Value);
+        Assert.IsGreaterThanOrEqualTo(0, mesh.FindFixedEdge(V(3), V(1)).Value);
         AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 2, expectedGhostTriangles: 4);
     }
 
@@ -81,9 +81,9 @@ public sealed class SolidMeshInsertTests
             Vector128.Create(0.0, 0.0),
         ];
         var mesh = CreateMesh(points, out var gridPoints);
-        mesh.BuildInitialTriangle(0, 1, 2);
+        mesh.BuildInitialTriangle(V(0), V(1), V(2));
 
-        Assert.IsFalse(mesh.InsertPoint(3));
+        Assert.IsFalse(mesh.InsertPoint(V(3)));
 
         Assert.AreEqual(4, mesh.TriangleCount);
         AssertMeshInvariants(mesh, gridPoints, expectedRealTriangles: 1, expectedGhostTriangles: 3);
@@ -102,14 +102,14 @@ public sealed class SolidMeshInsertTests
             Vector128.Create(0.0, 10.0),
         ];
         var mesh = CreateMesh(points, out _);
-        mesh.BuildInitialTriangle(0, 1, 2);
+        mesh.BuildInitialTriangle(V(0), V(1), V(2));
 
         var original = new SurfaceBlock
         {
-            Index = 0,
+            Index = new BlockId(0),
             SourceSurfaceIndex = 0,
             SurfaceType = CityGmlElements.Elements.SurfaceType.Wall,
-            Start = 0,
+            Start = new TriangleId(0),
             Plane = default,
         };
         mesh.Blocks.Add(original);
@@ -120,10 +120,10 @@ public sealed class SolidMeshInsertTests
 
         var orphan = new SurfaceBlock
         {
-            Index = 1,
+            Index = new BlockId(1),
             SourceSurfaceIndex = -1,
             SurfaceType = CityGmlElements.Elements.SurfaceType.None,
-            Start = 0,
+            Start = new TriangleId(0),
             Plane = default,
         };
         mesh.Blocks.Add(orphan);
@@ -152,28 +152,31 @@ public sealed class SolidMeshInsertTests
         var min = points.Aggregate(Vector128.Create(double.MaxValue), Vector128.Min);
         var max = points.Aggregate(Vector128.Create(double.MinValue), Vector128.Max);
         Assert.IsTrue(FixedGrid.TryDetermine(in Precision, min, max, out var grid));
-        mesh.BeginInsertionSession(SolidMesh.NoSurface, default(Plane), grid);
+        mesh.BeginInsertionSession(BlockId.None, default(Plane), grid);
 
         gridPoints = new Vector128<long>[points.Length];
         for (int vertex = 0; vertex < points.Length; vertex++)
         {
             gridPoints[vertex] = grid.ToGrid(points[vertex]);
-            mesh.RegisterGridPoint(vertex, gridPoints[vertex]);
+            mesh.RegisterGridPoint(V(vertex), gridPoints[vertex]);
         }
         return mesh;
     }
 
-    private static bool HasEdge(SolidMesh mesh, int a, int b)
+    /// <summary>Kurzform für einen typsicheren <see cref="VertexId"/>-Literal im Testcode.</summary>
+    private static VertexId V(int value) => new(value);
+
+    private static bool HasEdge(SolidMesh mesh, VertexId a, VertexId b)
     {
-        for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
+        for (int triangleValue = 0; triangleValue < mesh.TriangleCount; triangleValue++)
         {
+            var triangle = new TriangleId(triangleValue);
             if (mesh.DeletedTriangles.Contains(triangle)) continue;
-            int baseEdge = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
-                int origin = mesh.OriginVertex(edge);
-                int destination = mesh.DestVertex(edge);
+                var edge = triangle.Edge(corner);
+                var origin = mesh.OriginVertex(edge);
+                var destination = mesh.DestVertex(edge);
                 if ((origin == a && destination == b) || (origin == b && destination == a))
                     return true;
             }
@@ -186,33 +189,33 @@ public sealed class SolidMeshInsertTests
     {
         int realTriangles = 0;
         int ghostTriangles = 0;
-        for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
+        for (int triangleValue = 0; triangleValue < mesh.TriangleCount; triangleValue++)
         {
+            var triangle = new TriangleId(triangleValue);
             if (mesh.DeletedTriangles.Contains(triangle)) continue;
-            int baseEdge = triangle * 3;
             bool ghost = mesh.IsGhostTriangle(triangle);
             if (ghost)
             {
                 ghostTriangles++;
-                Assert.AreEqual(SolidMesh.GhostVertex, mesh.TriVerts[baseEdge + SolidMesh.GhostCorner]);
-                Assert.AreNotEqual(SolidMesh.GhostVertex, mesh.TriVerts[baseEdge]);
-                Assert.AreNotEqual(SolidMesh.GhostVertex, mesh.TriVerts[baseEdge + 1]);
+                Assert.AreEqual(SolidMesh.GhostVertex, mesh.TriVerts[triangle.Edge(SolidMesh.GhostCorner)]);
+                Assert.AreNotEqual(SolidMesh.GhostVertex, mesh.TriVerts[triangle.Edge(0)]);
+                Assert.AreNotEqual(SolidMesh.GhostVertex, mesh.TriVerts[triangle.Edge(1)]);
             }
             else
             {
                 realTriangles++;
-                int a = mesh.TriVerts[baseEdge];
-                int b = mesh.TriVerts[baseEdge + 1];
-                int c = mesh.TriVerts[baseEdge + 2];
+                int a = mesh.TriVerts[triangle.Edge(0)];
+                int b = mesh.TriVerts[triangle.Edge(1)];
+                int c = mesh.TriVerts[triangle.Edge(2)];
                 Assert.IsGreaterThan(0, VectorExtensions.DeterminantSign(points[a], points[b], points[c]));
             }
 
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
-                int twin = mesh.Twin(edge);
-                Assert.IsGreaterThanOrEqualTo(0, twin);
-                Assert.IsLessThan(mesh.TriangleCount * 3, twin);
+                var edge = triangle.Edge(corner);
+                var twin = mesh.Twin(edge);
+                Assert.IsGreaterThanOrEqualTo(0, twin.Value);
+                Assert.IsLessThan(mesh.TriangleCount * 3, twin.Value);
                 Assert.IsFalse(mesh.DeletedTriangles.Contains(SolidMesh.TriangleOf(twin)));
                 Assert.AreEqual(edge, mesh.Twin(twin));
                 Assert.AreEqual(mesh.OriginVertex(edge), mesh.DestVertex(twin));

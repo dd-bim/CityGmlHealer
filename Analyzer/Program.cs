@@ -1,4 +1,4 @@
-using CityGmlElements;
+﻿using CityGmlElements;
 using CityGmlGeometry;
 using CityGmlHealer;
 using CityGmlHealer.Healing;
@@ -134,7 +134,7 @@ internal class Program
                 Console.WriteLine("  [ST] SurfaceIngest failed");
                 return;
             }
-            List<int> openHalfEdges = [];
+            List<HalfEdgeId> openHalfEdges = [];
             for (int guard = 0; guard < 16; guard++)
             {
                 if (!Stitching.TryStitchAll(mesh, out openHalfEdges))
@@ -185,13 +185,13 @@ internal class Program
     {
         var parts = ringSpec.Split(',');
         int targetBlock = int.Parse(parts[0]);
-        int targetStart = int.Parse(parts[1]);
+        var targetStart = new HalfEdgeId(int.Parse(parts[1]));
 
         var building = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
         if (!InitialGeometry.TryPrepare(in precision, building, mesh, out var rings)) { Console.WriteLine("  [RD] InitialGeometry failed"); return; }
         if (!SurfaceIngest.TryIngestAll(in precision, mesh, building, rings)) { Console.WriteLine("  [RD] SurfaceIngest failed"); return; }
-        List<int> openHalfEdges = [];
+        List<HalfEdgeId> openHalfEdges = [];
         for (int guard = 0; guard < 16; guard++)
         {
             if (!Stitching.TryStitchAll(mesh, out openHalfEdges)) { Console.WriteLine("  [RD] Stitching failed"); return; }
@@ -213,9 +213,9 @@ internal class Program
             if (Stitching.TryCollectFixedRing(mesh, blockPre, targetStart, out var preEdges))
             {
                 Console.WriteLine("  [RD] PRE-repair positions:");
-                foreach (int e in preEdges)
+                foreach (var e in preEdges)
                 {
-                    int v = mesh.OriginVertex(e);
+                    var v = mesh.OriginVertex(e);
                     var sp = mesh.GetSearchPoint(v);
                     Console.WriteLine($"    vertex={v} point=({sp[0]:F6},{sp[1]:F6},{sp[2]:F6})");
                 }
@@ -235,7 +235,7 @@ internal class Program
         var seen = new Dictionary<(double, double, double), List<int>>();
         for (int i = 0; i < halfEdges.Length; i++)
         {
-            int vertex = mesh.OriginVertex(halfEdges[i]);
+            var vertex = mesh.OriginVertex(halfEdges[i]);
             var p = mesh.GetFinalPoint(block, vertex);
             var key = (Math.Round(p[0], 6), Math.Round(p[1], 6), Math.Round(p[2], 6));
             if (!seen.TryGetValue(key, out var list)) seen[key] = list = [];
@@ -248,11 +248,11 @@ internal class Program
             Console.WriteLine($"    COLLISION at point {key}: ring positions [{string.Join(",", positions)}] vertices [{string.Join(",", positions.Select(pos => mesh.OriginVertex(halfEdges[pos])))}]");
             foreach (int pos in positions)
             {
-                int v = mesh.OriginVertex(halfEdges[pos]);
+                var v = mesh.OriginVertex(halfEdges[pos]);
                 var sp = mesh.GetSearchPoint(v);
-                int original = mesh.GetOriginalPointIndex(block, v);
+                var original = mesh.GetOriginalPointIndex(block, v);
                 Console.WriteLine($"      vertex={v} pre-repair search point=({sp[0]:F6},{sp[1]:F6},{sp[2]:F6}) " +
-                    $"generated={v >= mesh.VertexCount - mesh.GeneratedVertexCount} originalPointIndex={original}");
+                    $"generated={v.Value >= mesh.VertexCount - mesh.GeneratedVertexCount} originalPointIndex={original}");
             }
         }
     }
@@ -261,13 +261,13 @@ internal class Program
     {
         var parts = triSpec.Split(',');
         int targetBlock = int.Parse(parts[0]);
-        int targetTriangle = int.Parse(parts[1]);
+        var targetTriangle = new TriangleId(int.Parse(parts[1]));
 
         var building = CityGmlElements.Elements.Building.FromSingleBuildingPart(part);
         var mesh = new SolidMesh(part.Points, part.Anchor);
         if (!InitialGeometry.TryPrepare(in precision, building, mesh, out var rings)) { Console.WriteLine("  [TD] InitialGeometry failed"); return; }
         if (!SurfaceIngest.TryIngestAll(in precision, mesh, building, rings)) { Console.WriteLine("  [TD] SurfaceIngest failed"); return; }
-        List<int> openHalfEdges = [];
+        List<HalfEdgeId> openHalfEdges = [];
         for (int guard = 0; guard < 16; guard++)
         {
             if (!Stitching.TryStitchAll(mesh, out openHalfEdges)) { Console.WriteLine("  [TD] Stitching failed"); return; }
@@ -284,8 +284,9 @@ internal class Program
         if (!CollinearCleanup.TrySimplifySolidEdges(in precision, mesh)) { Console.WriteLine("  [TD] CollinearCleanup failed"); return; }
 
         var block = mesh.Blocks[targetBlock];
-        int baseVertex = targetTriangle * 3;
-        int av = mesh.TriVerts[baseVertex], bv = mesh.TriVerts[baseVertex + 1], cv = mesh.TriVerts[baseVertex + 2];
+        var av = new VertexId(mesh.TriVerts[targetTriangle.Edge(0)]);
+        var bv = new VertexId(mesh.TriVerts[targetTriangle.Edge(1)]);
+        var cv = new VertexId(mesh.TriVerts[targetTriangle.Edge(2)]);
         Console.WriteLine($"  [TD] block={targetBlock} type={block.SurfaceType} triangle={targetTriangle} verts=({av},{bv},{cv}) ghost={mesh.IsGhostTriangle(targetTriangle)}");
         Console.WriteLine($"    PRE-repair: a={mesh.GetSearchPoint(av)} b={mesh.GetSearchPoint(bv)} c={mesh.GetSearchPoint(cv)}");
 
@@ -316,30 +317,30 @@ internal class Program
 
         if (Environment.GetEnvironmentVariable("PROBE_EDGE") is { } probeSpec)
         {
-            int probeEdge = int.Parse(probeSpec);
-            int tri = SolidMesh.TriangleOf(probeEdge);
+            var probeEdge = new HalfEdgeId(int.Parse(probeSpec));
+            var tri = SolidMesh.TriangleOf(probeEdge);
             Console.WriteLine($"  immediately after SurfaceIngest.TryIngestAll: Twin({probeEdge})={mesh.Twin(probeEdge)} " +
                 $"(tri={SolidMesh.TriangleOf(mesh.Twin(probeEdge))} owner={mesh.TriSurface[SolidMesh.TriangleOf(mesh.Twin(probeEdge))]}) " +
                 $"ownEdgeTri={tri} ownEdgeOwner={mesh.TriSurface[tri]}");
         }
 
-        List<int> openHalfEdges = [];
+        List<HalfEdgeId> openHalfEdges = [];
         for (int guard = 0; guard < 16; guard++)
         {
             if (!Stitching.TryStitchAll(mesh, out openHalfEdges, out var stitchFailure))
             {
                 Console.WriteLine($"  Stitching failed: reason={stitchFailure.Reason} block={stitchFailure.Block} edge={stitchFailure.Edge}");
-                if (stitchFailure.Edge >= 0)
+                if (stitchFailure.Edge.Value >= 0)
                 {
-                    int e = stitchFailure.Edge;
-                    int tri = SolidMesh.TriangleOf(e);
+                    var e = stitchFailure.Edge;
+                    var tri = SolidMesh.TriangleOf(e);
                     Console.WriteLine($"    tri={tri} ghost={mesh.IsGhostTriangle(tri)} block={mesh.TriSurface[tri]} " +
                         $"a={mesh.OriginVertex(e)} b={mesh.DestVertex(e)} IsFixed={mesh.IsFixed(e)}");
                     DumpAllOwnersOfPair(mesh, mesh.OriginVertex(e), mesh.DestVertex(e));
                     DumpNearDuplicates(mesh, precision, mesh.OriginVertex(e));
                     DumpNearDuplicates(mesh, precision, mesh.DestVertex(e));
                 }
-                if (stitchFailure.Reason == "fixed-ring-invalid")
+                if (stitchFailure.Reason == HealingFailureReason.FixedRingInvalid)
                 {
                     DumpBlockRingStructure(mesh, mesh.Blocks[stitchFailure.Block]);
                     TraceRingWalk(mesh, mesh.Blocks[stitchFailure.Block], stitchFailure.Edge);
@@ -348,7 +349,7 @@ internal class Program
                 return;
             }
             Console.WriteLine($"  [guard={guard}] pre-align openHalfEdges={openHalfEdges.Count} blocks={mesh.Blocks.Count}");
-            foreach (int e in openHalfEdges)
+            foreach (var e in openHalfEdges)
                 Console.WriteLine($"    pre-align edge={e} IsFixed={mesh.IsFixed(e)} tri={SolidMesh.TriangleOf(e)} block={mesh.TriSurface[SolidMesh.TriangleOf(e)]} a={mesh.OriginVertex(e)} b={mesh.DestVertex(e)}");
             if (!HoleClosing.TryAlignOpenBoundaries(in precision, mesh, openHalfEdges, log: null, out bool changed, out var alignFailure))
             {
@@ -356,24 +357,24 @@ internal class Program
                 return;
             }
             Console.WriteLine($"  [guard={guard}] changed={changed} blocksAfter={mesh.Blocks.Count}");
-            foreach (int e in openHalfEdges)
+            foreach (var e in openHalfEdges)
                 Console.WriteLine($"    post-align edge={e} IsFixed={mesh.IsFixed(e)}");
             if (!changed) break;
         }
 
         Console.WriteLine($"  openHalfEdges={openHalfEdges.Count}");
-        foreach (int e in openHalfEdges)
+        foreach (var e in openHalfEdges)
         {
-            int twin = mesh.Twin(e);
-            int twinTri = SolidMesh.TriangleOf(twin);
+            var twin = mesh.Twin(e);
+            var twinTri = SolidMesh.TriangleOf(twin);
             Console.WriteLine($"    edge={e} IsFixed(e)={mesh.IsFixed(e)} twin={twin} IsFixed(twin)={mesh.IsFixed(twin)} " +
                 $"twinTri={twinTri} twinGhost={mesh.IsGhostTriangle(twinTri)} twinBlock={mesh.TriSurface[twinTri]} " +
-                $"twinVerts=({mesh.TriVerts[twinTri*3]},{mesh.TriVerts[(twinTri*3)+1]},{mesh.TriVerts[(twinTri*3)+2]})");
+                $"twinVerts=({mesh.TriVerts[twinTri.Edge(0)]},{mesh.TriVerts[twinTri.Edge(1)]},{mesh.TriVerts[twinTri.Edge(2)]})");
         }
-        var involvedVertices = new HashSet<int>();
-        foreach (int e in openHalfEdges)
+        var involvedVertices = new HashSet<VertexId>();
+        foreach (var e in openHalfEdges)
         {
-            int a = mesh.OriginVertex(e), b = mesh.DestVertex(e);
+            var a = mesh.OriginVertex(e); var b = mesh.DestVertex(e);
             involvedVertices.Add(a);
             involvedVertices.Add(b);
             var pa = mesh.GetSearchPoint(a); var pb = mesh.GetSearchPoint(b);
@@ -383,22 +384,23 @@ internal class Program
 
         // Fuer jeden beteiligten Vertex: alle Dreiecke, die ihn referenzieren, samt Fixed-Status
         // der ihm gegenueberliegenden/anliegenden Kanten -- zeigt den vollen lokalen Rand-Grad.
-        foreach (int v in involvedVertices)
+        foreach (var v in involvedVertices)
         {
             Console.WriteLine($"    vertex {v} incident triangles:");
-            for (int t = 0; t < mesh.TriangleCount; t++)
+            for (int tValue = 0; tValue < mesh.TriangleCount; tValue++)
             {
+                var t = new TriangleId(tValue);
                 if (mesh.DeletedTriangles.Contains(t)) continue;
-                int b0 = t * 3;
-                bool has = mesh.TriVerts[b0] == v || mesh.TriVerts[b0 + 1] == v || mesh.TriVerts[b0 + 2] == v;
+                bool has = mesh.TriVerts[t.Edge(0)] == v.Value || mesh.TriVerts[t.Edge(1)] == v.Value
+                    || mesh.TriVerts[t.Edge(2)] == v.Value;
                 if (!has) continue;
                 bool ghost = mesh.IsGhostTriangle(t);
-                var verts = (mesh.TriVerts[b0], mesh.TriVerts[b0 + 1], mesh.TriVerts[b0 + 2]);
+                var verts = (mesh.TriVerts[t.Edge(0)], mesh.TriVerts[t.Edge(1)], mesh.TriVerts[t.Edge(2)]);
                 int block = mesh.TriSurface[t];
                 string fixedInfo = "";
                 for (int c = 0; c < 3; c++)
                 {
-                    int he = b0 + c;
+                    var he = t.Edge(c);
                     if (mesh.IsFixed(he))
                         fixedInfo += $" fixed({mesh.OriginVertex(he)}->{mesh.DestVertex(he)})";
                 }
@@ -408,27 +410,27 @@ internal class Program
 
         // Echte Owners-Map wie Stitching.TryStitchAll sie intern aufbaut: je Block jeden Ring ueber
         // TryCollectFixedRing ablaufen, nach ungeordnetem Vertex-Paar gruppieren.
-        var owners = new Dictionary<(int a, int b), List<(int block, int edge)>>();
+        var owners = new Dictionary<(VertexId a, VertexId b), List<(BlockId block, HalfEdgeId edge)>>();
         foreach (var block in mesh.Blocks)
         {
-            foreach (int start in block.BoundaryRingStarts)
+            foreach (var start in block.BoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring))
                 {
                     Console.WriteLine($"    TryCollectFixedRing failed for block={block.Index} start={start}");
                     continue;
                 }
-                foreach (int he in ring)
+                foreach (var he in ring)
                 {
-                    int a = mesh.OriginVertex(he), b = mesh.DestVertex(he);
-                    var key = a < b ? (a, b) : (b, a);
+                    var a = mesh.OriginVertex(he); var b = mesh.DestVertex(he);
+                    var key = a.Value < b.Value ? (a, b) : (b, a);
                     if (!owners.TryGetValue(key, out var list))
                         owners[key] = list = [];
                     list.Add((block.Index, he));
                 }
             }
         }
-        foreach (int v in involvedVertices)
+        foreach (var v in involvedVertices)
         {
             Console.WriteLine($"    vertex {v} owners-map entries:");
             foreach (var (key, list) in owners)
@@ -442,18 +444,19 @@ internal class Program
         // Grobe Near-Duplicate-Suche unter allen tatsaechlich benutzten Vertices (nicht nur den
         // beteiligten) -- deckt auf, ob ein Steiner-/Snap-Artefakt einen Vertex nahe einem anderen
         // dupliziert hat.
-        var used = new List<int>();
-        for (int t = 0; t < mesh.TriangleCount; t++)
+        var used = new List<VertexId>();
+        for (int tValue = 0; tValue < mesh.TriangleCount; tValue++)
         {
+            var t = new TriangleId(tValue);
             if (mesh.DeletedTriangles.Contains(t) || mesh.IsGhostTriangle(t)) continue;
-            for (int c = 0; c < 3; c++) used.Add(mesh.TriVerts[(t * 3) + c]);
+            for (int c = 0; c < 3; c++) used.Add(new VertexId(mesh.TriVerts[t.Edge(c)]));
         }
         var distinctUsed = used.Distinct().ToList();
         for (int i = 0; i < distinctUsed.Count; i++)
         {
             for (int j = i + 1; j < distinctUsed.Count; j++)
             {
-                int va = distinctUsed[i], vb = distinctUsed[j];
+                var va = distinctUsed[i]; var vb = distinctUsed[j];
                 var diff = mesh.GetSearchPoint(va) - mesh.GetSearchPoint(vb);
                 double distSq = Vector256.Dot(diff, diff);
                 if (distSq > 0 && distSq <= precision.PointThresholdSquared)
@@ -462,18 +465,18 @@ internal class Program
         }
     }
 
-    static void DumpAllOwnersOfPair(SolidMesh mesh, int va, int vb)
+    static void DumpAllOwnersOfPair(SolidMesh mesh, VertexId va, VertexId vb)
     {
         Console.WriteLine($"    all owners of pair ({va},{vb}):");
         foreach (var block in mesh.Blocks)
         {
-            foreach (int start in block.BoundaryRingStarts)
+            foreach (var start in block.BoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring))
                     continue;
-                foreach (int he in ring)
+                foreach (var he in ring)
                 {
-                    int a = mesh.OriginVertex(he), b = mesh.DestVertex(he);
+                    var a = mesh.OriginVertex(he); var b = mesh.DestVertex(he);
                     if ((a == va && b == vb) || (a == vb && b == va))
                         Console.WriteLine($"      block={block.Index} type={block.SurfaceType} component={block.ComponentId} edge={he} dir={a}->{b}");
                 }
@@ -487,10 +490,10 @@ internal class Program
             $"BoundaryRingStarts=[{string.Join(",", block.BoundaryRingStarts)}] " +
             $"ExteriorStarts=[{string.Join(",", block.ExteriorBoundaryRingStarts)}] " +
             $"InteriorStarts=[{string.Join(",", block.InteriorBoundaryRingStarts)}]");
-        foreach (int start in block.BoundaryRingStarts)
+        foreach (var start in block.BoundaryRingStarts)
         {
             Console.WriteLine($"      ring start={start}:");
-            int current = start;
+            var current = start;
             int guard = block.TriangleIndices.Count + 2;
             do
             {
@@ -502,13 +505,13 @@ internal class Program
         }
     }
 
-    static void TraceNextBoundaryHalfEdge(SolidMesh mesh, int boundaryHalfEdge)
+    static void TraceNextBoundaryHalfEdge(SolidMesh mesh, HalfEdgeId boundaryHalfEdge)
     {
-        int ghostBoundary = mesh.Twin(boundaryHalfEdge);
-        int outgoingSpoke = SolidMesh.PrevInTriangle(ghostBoundary);
-        int incomingSpoke = mesh.Twin(outgoingSpoke);
-        int nextGhostBoundary = SolidMesh.PrevInTriangle(incomingSpoke);
-        int result = mesh.Twin(nextGhostBoundary);
+        var ghostBoundary = mesh.Twin(boundaryHalfEdge);
+        var outgoingSpoke = SolidMesh.PrevInTriangle(ghostBoundary);
+        var incomingSpoke = mesh.Twin(outgoingSpoke);
+        var nextGhostBoundary = SolidMesh.PrevInTriangle(incomingSpoke);
+        var result = mesh.Twin(nextGhostBoundary);
         Console.WriteLine($"        NextBoundaryHalfEdge({boundaryHalfEdge}): ghostBoundary={ghostBoundary} " +
             $"(tri={SolidMesh.TriangleOf(ghostBoundary)} owner={mesh.TriSurface[SolidMesh.TriangleOf(ghostBoundary)]} ghost={mesh.IsGhostTriangle(SolidMesh.TriangleOf(ghostBoundary))}) " +
             $"outgoingSpoke={outgoingSpoke} incomingSpoke={incomingSpoke} " +
@@ -516,22 +519,22 @@ internal class Program
             $"nextGhostBoundary={nextGhostBoundary} result={result}");
     }
 
-    static void TraceRingWalk(SolidMesh mesh, SurfaceBlock block, int start)
+    static void TraceRingWalk(SolidMesh mesh, SurfaceBlock block, HalfEdgeId start)
     {
         Console.WriteLine($"    tracing ring walk for block={block.Index} start={start} " +
             $"triangleIndicesCount={block.TriangleIndices.Count}");
-        int current = start;
+        var current = start;
         int guard = block.TriangleIndices.Count + 1;
-        var visited = new HashSet<int>();
+        var visited = new HashSet<HalfEdgeId>();
         do
         {
-            int tri = SolidMesh.TriangleOf(current);
+            var tri = SolidMesh.TriangleOf(current);
             int owner = mesh.TriSurface[tri];
             bool fixedNow = mesh.IsFixed(current);
             Console.WriteLine($"      step guard={guard} edge={current} tri={tri} owner={owner} " +
                 $"IsFixed={fixedNow} a={mesh.OriginVertex(current)} b={mesh.DestVertex(current)} " +
                 $"alreadyVisited={visited.Contains(current)}");
-            if (guard-- <= 0 || !fixedNow || owner != block.Index)
+            if (guard-- <= 0 || !fixedNow || owner != block.Index.Value)
             {
                 Console.WriteLine("      -> ABORT (guard/unfixed/wrong-owner)");
                 return;
@@ -547,31 +550,33 @@ internal class Program
         Console.WriteLine("      -> closed back to start");
     }
 
-    static void DumpIncidentTriangles(SolidMesh mesh, int vertex)
+    static void DumpIncidentTriangles(SolidMesh mesh, VertexId vertex)
     {
         Console.WriteLine($"    all incident triangles of vertex {vertex}:");
-        for (int t = 0; t < mesh.TriangleCount; t++)
+        for (int tValue = 0; tValue < mesh.TriangleCount; tValue++)
         {
+            var t = new TriangleId(tValue);
             if (mesh.DeletedTriangles.Contains(t)) continue;
-            int b0 = t * 3;
-            bool has = mesh.TriVerts[b0] == vertex || mesh.TriVerts[b0 + 1] == vertex || mesh.TriVerts[b0 + 2] == vertex;
+            bool has = mesh.TriVerts[t.Edge(0)] == vertex.Value || mesh.TriVerts[t.Edge(1)] == vertex.Value
+                || mesh.TriVerts[t.Edge(2)] == vertex.Value;
             if (!has) continue;
             bool ghost = mesh.IsGhostTriangle(t);
             int owner = mesh.TriSurface[t];
-            var verts = (mesh.TriVerts[b0], mesh.TriVerts[b0 + 1], mesh.TriVerts[b0 + 2]);
+            var verts = (mesh.TriVerts[t.Edge(0)], mesh.TriVerts[t.Edge(1)], mesh.TriVerts[t.Edge(2)]);
             string fixedInfo = "";
             for (int c = 0; c < 3; c++)
-                if (mesh.IsFixed(b0 + c))
-                    fixedInfo += $" fixed({mesh.OriginVertex(b0 + c)}->{mesh.DestVertex(b0 + c)})";
+                if (mesh.IsFixed(t.Edge(c)))
+                    fixedInfo += $" fixed({mesh.OriginVertex(t.Edge(c))}->{mesh.DestVertex(t.Edge(c))})";
             Console.WriteLine($"      tri={t} owner={owner} ghost={ghost} verts={verts}{fixedInfo}");
         }
     }
 
-    static void DumpNearDuplicates(SolidMesh mesh, in Precision precision, int vertex)
+    static void DumpNearDuplicates(SolidMesh mesh, in Precision precision, VertexId vertex)
     {
         var p = mesh.GetSearchPoint(vertex);
-        for (int other = 0; other < mesh.VertexCount; other++)
+        for (int otherValue = 0; otherValue < mesh.VertexCount; otherValue++)
         {
+            var other = new VertexId(otherValue);
             if (other == vertex) continue;
             var diff = p - mesh.GetSearchPoint(other);
             double distSq = Vector256.Dot(diff, diff);

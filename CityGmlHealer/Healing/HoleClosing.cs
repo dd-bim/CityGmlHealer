@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -7,6 +7,7 @@ using CityGmlHealer.Grid;
 using CityGmlHealer.Mesh;
 
 using System.Runtime.Intrinsics;
+using System.Threading;
 
 namespace CityGmlHealer.Healing;
 
@@ -33,9 +34,9 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 public static class HoleClosing
 {
-    private sealed record BoundarySplitPlan(int Block, int Origin, int Destination, List<(double t, int vertex)> Vertices);
+    private sealed record BoundarySplitPlan(BlockId Block, VertexId Origin, VertexId Destination, List<(double t, VertexId vertex)> Vertices);
     private sealed record BoundaryReplacement(SurfaceBlock Original, SurfaceBlock Temporary);
-    private sealed record HoleCycle(List<int> Vertices, List<int> OpenHalfEdges);
+    private sealed record HoleCycle(List<VertexId> Vertices, List<HalfEdgeId> OpenHalfEdges);
 
     /// <summary>Abgeleitete Loch-Semantik aus den angrenzenden offenen Kanten.</summary>
     private enum HoleFillKind
@@ -47,7 +48,7 @@ public static class HoleClosing
     }
 
     internal readonly record struct BoundaryAlignmentFailure(
-        string Reason, int Block = -1, int Edge = -1, int Vertex = -1);
+        FailureReason Reason, BlockId Block = default, HalfEdgeId Edge = default, VertexId Vertex = default);
 
     /// <summary>
     /// Vereinheitlicht kollineare offene Ränder, bevor sie als echte Löcher interpretiert werden.
@@ -56,14 +57,14 @@ public static class HoleClosing
     /// danach ein erneutes vollständiges Stitching.
     /// </summary>
     public static bool TryAlignOpenBoundaries(
-        in Precision precision, SolidMesh mesh, List<int> openHalfEdges, out bool changed)
+        in Precision precision, SolidMesh mesh, List<HalfEdgeId> openHalfEdges, out bool changed)
         => TryAlignOpenBoundaries(
             in precision, mesh, openHalfEdges, log: null, out changed, out _);
 
     internal static bool TryAlignOpenBoundaries(
         in Precision precision,
         SolidMesh mesh,
-        List<int> openHalfEdges,
+        List<HalfEdgeId> openHalfEdges,
         HealingLog? log,
         out bool changed,
         out BoundaryAlignmentFailure failure)
@@ -73,16 +74,16 @@ public static class HoleClosing
         if (openHalfEdges.Count < 2)
             return true;
 
-        var incident = new Dictionary<int, List<(int edge, int other, int block)>>();
-        foreach (int edge in openHalfEdges)
+        var incident = new Dictionary<VertexId, List<(HalfEdgeId edge, VertexId other, BlockId block)>>();
+        foreach (var edge in openHalfEdges)
         {
-            int block = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
-            int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
+            var block = new BlockId(mesh.TriSurface[SolidMesh.TriangleOf(edge)]);
+            var a = mesh.OriginVertex(edge); var b = mesh.DestVertex(edge);
             AddIncident(a, edge, b, block);
             AddIncident(b, edge, a, block);
         }
 
-        void AddIncident(int vertex, int edge, int other, int block)
+        void AddIncident(VertexId vertex, HalfEdgeId edge, VertexId other, BlockId block)
         {
             if (!incident.TryGetValue(vertex, out var list))
                 incident[vertex] = list = [];
@@ -90,13 +91,13 @@ public static class HoleClosing
         }
 
         var plans = new List<BoundarySplitPlan>();
-        foreach (int edge in openHalfEdges)
+        foreach (var edge in openHalfEdges)
         {
-            int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
-            if (blockIndex < 0)
-                return Fail(out failure, "boundary-without-surface", blockIndex, edge);
-            int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
-            var splits = new List<(double t, int vertex)>();
+            var blockIndex = new BlockId(mesh.TriSurface[SolidMesh.TriangleOf(edge)]);
+            if (blockIndex.IsNone)
+                return Fail(out failure, HealingFailureReason.BoundaryWithoutSurface, blockIndex, edge);
+            var a = mesh.OriginVertex(edge); var b = mesh.DestVertex(edge);
+            var splits = new List<(double t, VertexId vertex)>();
 
             foreach (var (vertex, vertexEdges) in incident)
             {
@@ -108,7 +109,7 @@ public static class HoleClosing
                 foreach (var (_, other, otherBlock) in vertexEdges)
                 {
                     if (otherBlock == blockIndex
-                        || otherBlock < 0
+                        || otherBlock.IsNone
                         || mesh.Blocks[otherBlock].ComponentId != mesh.Blocks[blockIndex].ComponentId)
                         continue;
                     if (TryParameterOnLine(in precision, mesh, a, b, other))
@@ -120,7 +121,7 @@ public static class HoleClosing
                 if (!supportedByCollinearForeignEdge)
                     continue;
                 if (!mesh.CanSplitBoundaryEdge(in precision, edge, vertex))
-                    return Fail(out failure, "boundary-edge-not-splittable", blockIndex, edge, vertex);
+                    return Fail(out failure, HealingFailureReason.BoundaryEdgeNotSplittable, blockIndex, edge, vertex);
                 splits.Add((t, vertex));
             }
 
@@ -129,7 +130,7 @@ public static class HoleClosing
             splits.Sort(static (x, y) => x.t.CompareTo(y.t));
             for (int i = 1; i < splits.Count; i++)
                 if (splits[i - 1].vertex == splits[i].vertex || splits[i - 1].t == splits[i].t)
-                    return Fail(out failure, "ambiguous-boundary-split", blockIndex, edge, splits[i].vertex);
+                    return Fail(out failure, HealingFailureReason.AmbiguousBoundarySplit, blockIndex, edge, splits[i].vertex);
             plans.Add(new BoundarySplitPlan(blockIndex, a, b, splits));
         }
 
@@ -141,10 +142,10 @@ public static class HoleClosing
         // ursprünglich gerade Kante leicht knicken; sukzessive Real/Ghost-Splits würden dann von
         // der nach jedem Split veränderten lokalen CDT abhängen. Die Neu-Triangulation verarbeitet
         // dagegen alle Randconstraints gemeinsam und wird erst nach vollständigem Erfolg committed.
-        int generatedVertexCount = mesh.GeneratedVertexCount;
+        using var transaction = mesh.BeginBlockTransaction();
         var replacements = new List<BoundaryReplacement>();
-        var aliases = new Dictionary<int, int>();
-        var planGroups = plans.GroupBy(static plan => plan.Block)
+        var aliases = new Dictionary<VertexId, VertexId>();
+        var planGroups = plans.GroupBy(static plan => plan.Block.Value)
             .OrderBy(static group => group.Key)
             .Select(static group => group.ToArray())
             .ToArray();
@@ -154,18 +155,18 @@ public static class HoleClosing
             var original = mesh.Blocks[blockPlans[0].Block];
             if (!TryBuildAlignedSurfaceData(
                 in precision, mesh, original, blockPlans, aliases,
-                out var data, out string buildFailure))
+                out var data, out var buildFailure))
             {
-                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
-                return Fail(out failure, $"aligned-boundary-{buildFailure}", original.Index, -1);
+                return Fail(out failure, new FailureReason(HealingFailureReason.AlignedBoundary, buildFailure),
+                    original.Index, HalfEdgeId.None);
             }
 
             var temporary = new SurfaceBlock
             {
-                Index = mesh.Blocks.Count,
+                Index = new BlockId(mesh.Blocks.Count),
                 SourceSurfaceIndex = original.SourceSurfaceIndex,
                 SurfaceType = original.SurfaceType,
-                Start = mesh.TriangleCount,
+                Start = new TriangleId(mesh.TriangleCount),
                 Plane = original.Plane,
                 ComponentId = original.ComponentId,
             };
@@ -175,9 +176,9 @@ public static class HoleClosing
             if (!SurfaceIngest.TryIngestOne(
                 in precision, mesh, temporary, data, out var ingestFailure))
             {
-                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
                 return Fail(out failure,
-                    $"aligned-boundary-{ingestFailure.Reason}", original.Index, -1);
+                    new FailureReason(HealingFailureReason.AlignedBoundary, ingestFailure.Reason),
+                    original.Index, HalfEdgeId.None);
             }
             temporary.Count = temporary.TriangleIndices.Count;
         }
@@ -191,34 +192,33 @@ public static class HoleClosing
             .ToHashSet();
         for (int blockIndex = 0; blockIndex < originalBlockCount; blockIndex++)
         {
-            if (replacedBlockIndices.Contains(blockIndex)
+            var candidateBlock = new BlockId(blockIndex);
+            if (replacedBlockIndices.Contains(candidateBlock)
                 || !BlockHasAliasCollision(mesh, mesh.Blocks[blockIndex], aliases))
                 continue;
             var original = mesh.Blocks[blockIndex];
             if (!TryBuildAliasedSurfaceData(
                 mesh, original, aliases, out var data, out bool collapsedEntirely))
             {
-                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
-                return Fail(out failure, "aliased-boundary-build-failed", blockIndex, -1);
+                return Fail(out failure, HealingFailureReason.AliasedBoundaryBuildFailed, candidateBlock, HalfEdgeId.None);
             }
             var temporary = new SurfaceBlock
             {
-                Index = mesh.Blocks.Count,
+                Index = new BlockId(mesh.Blocks.Count),
                 SourceSurfaceIndex = original.SourceSurfaceIndex,
                 SurfaceType = original.SurfaceType,
-                Start = mesh.TriangleCount,
+                Start = new TriangleId(mesh.TriangleCount),
                 Plane = original.Plane,
                 ComponentId = original.ComponentId,
             };
             temporary.PlaneFitGroups.AddRange(original.PlaneFitGroups);
             mesh.Blocks.Add(temporary);
             replacements.Add(new BoundaryReplacement(original, temporary));
-            replacedBlockIndices.Add(blockIndex);
+            replacedBlockIndices.Add(candidateBlock);
             if (!collapsedEntirely
                 && !SurfaceIngest.TryIngestOne(in precision, mesh, temporary, data))
             {
-                RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
-                return Fail(out failure, "aliased-boundary-triangulation-failed", blockIndex, -1);
+                return Fail(out failure, HealingFailureReason.AliasedBoundaryTriangulationFailed, candidateBlock, HalfEdgeId.None);
             }
             temporary.Count = temporary.TriangleIndices.Count;
         }
@@ -227,13 +227,13 @@ public static class HoleClosing
             NormalizeFitGroups(replacement.Temporary, aliases);
         if (!mesh.TryAliasVertices(aliases, replacedBlockIndices))
         {
-            RollbackBoundaryReplacements(mesh, replacements, generatedVertexCount);
-            return Fail(out failure, "unsafe-inserted-vertex-alias", -1, -1);
+            return Fail(out failure, HealingFailureReason.UnsafeInsertedVertexAlias, BlockId.None, HalfEdgeId.None);
         }
         foreach (var replacement in replacements)
             CommitBoundaryReplacement(mesh, replacement);
         for (int index = replacements.Count - 1; index >= 0; index--)
             mesh.Blocks.RemoveAt(replacements[index].Temporary.Index);
+        transaction.Commit();
 
         if (log is not null)
             foreach (var plan in plans)
@@ -241,7 +241,7 @@ public static class HoleClosing
         changed = true;
         return true;
 
-        static void NormalizePlans(BoundarySplitPlan[] group, Dictionary<int, int> aliases)
+        static void NormalizePlans(BoundarySplitPlan[] group, Dictionary<VertexId, VertexId> aliases)
         {
             for (int planIndex = 0; planIndex < group.Length; planIndex++)
             {
@@ -255,9 +255,9 @@ public static class HoleClosing
         }
     }
 
-    private static int ResolveAlias(int vertex, IReadOnlyDictionary<int, int> aliases)
+    private static VertexId ResolveAlias(VertexId vertex, IReadOnlyDictionary<VertexId, VertexId> aliases)
     {
-        while (aliases.TryGetValue(vertex, out int canonical))
+        while (aliases.TryGetValue(vertex, out var canonical))
             vertex = canonical;
         return vertex;
     }
@@ -270,15 +270,16 @@ public static class HoleClosing
     /// topologisch zulässig und erfordert keinen Rebuild.
     /// </summary>
     private static bool BlockHasAliasCollision(
-        SolidMesh mesh, SurfaceBlock block, IReadOnlyDictionary<int, int> aliases)
+        SolidMesh mesh, SurfaceBlock block, IReadOnlyDictionary<VertexId, VertexId> aliases)
     {
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
-            int start = triangle * 3;
-            int v0 = mesh.TriVerts[start], v1 = mesh.TriVerts[start + 1], v2 = mesh.TriVerts[start + 2];
-            if (v0 == SolidMesh.GhostVertex || v1 == SolidMesh.GhostVertex || v2 == SolidMesh.GhostVertex)
+            var v0 = new VertexId(mesh.TriVerts[triangle.Edge(0)]);
+            var v1 = new VertexId(mesh.TriVerts[triangle.Edge(1)]);
+            var v2 = new VertexId(mesh.TriVerts[triangle.Edge(2)]);
+            if (v0 == VertexId.Ghost || v1 == VertexId.Ghost || v2 == VertexId.Ghost)
                 continue;
-            int r0 = ResolveAlias(v0, aliases), r1 = ResolveAlias(v1, aliases), r2 = ResolveAlias(v2, aliases);
+            var r0 = ResolveAlias(v0, aliases); var r1 = ResolveAlias(v1, aliases); var r2 = ResolveAlias(v2, aliases);
             if (r0 == r1 || r1 == r2 || r2 == r0)
                 return true;
         }
@@ -288,27 +289,27 @@ public static class HoleClosing
     private static bool TryBuildAliasedSurfaceData(
         SolidMesh mesh,
         SurfaceBlock block,
-        IReadOnlyDictionary<int, int> aliases,
+        IReadOnlyDictionary<VertexId, VertexId> aliases,
         out SurfaceRingData data,
         out bool collapsedEntirely)
     {
         data = null!;
         collapsedEntirely = false;
         var polygons = new List<SurfacePolygonData>(block.BoundaryRingStarts.Count);
-        foreach (int start in block.BoundaryRingStarts)
+        foreach (var start in block.BoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, block, start, out var edges))
                 return false;
-            var vertices = new List<int>(edges.Length);
+            var vertices = new List<VertexId>(edges.Length);
             var originals = new List<int>(edges.Length);
-            foreach (int edge in edges)
+            foreach (var edge in edges)
             {
-                int source = mesh.OriginVertex(edge);
-                int vertex = ResolveAlias(source, aliases);
+                var source = mesh.OriginVertex(edge);
+                var vertex = ResolveAlias(source, aliases);
                 if (vertices.Count > 0 && vertices[^1] == vertex)
                     continue;
                 vertices.Add(vertex);
-                originals.Add(vertex == source ? mesh.GetOriginalPointIndex(block, source) : -1);
+                originals.Add(vertex == source ? mesh.GetOriginalPointIndex(block, source).Value : -1);
             }
             if (vertices.Count > 1 && vertices[0] == vertices[^1])
             {
@@ -331,7 +332,7 @@ public static class HoleClosing
     }
 
     private static void NormalizeFitGroups(
-        SurfaceBlock block, IReadOnlyDictionary<int, int> aliases)
+        SurfaceBlock block, IReadOnlyDictionary<VertexId, VertexId> aliases)
     {
         for (int groupIndex = 0; groupIndex < block.PlaneFitGroups.Count; groupIndex++)
         {
@@ -350,47 +351,47 @@ public static class HoleClosing
         SolidMesh mesh,
         SurfaceBlock block,
         BoundarySplitPlan[] plans,
-        Dictionary<int, int> aliases,
+        Dictionary<VertexId, VertexId> aliases,
         out SurfaceRingData data,
-        out string failure)
+        out HealingFailureReason failure)
     {
         data = null!;
-        failure = string.Empty;
-        var byEdge = new Dictionary<(int a, int b), BoundarySplitPlan>(plans.Length);
+        failure = HealingFailureReason.None;
+        var byEdge = new Dictionary<(VertexId a, VertexId b), BoundarySplitPlan>(plans.Length);
         foreach (var plan in plans)
         {
-            var key = plan.Origin < plan.Destination
+            var key = plan.Origin.Value < plan.Destination.Value
                 ? (plan.Origin, plan.Destination)
                 : (plan.Destination, plan.Origin);
             if (!byEdge.TryAdd(key, plan))
             {
-                failure = "duplicate-split-plan";
+                failure = HealingFailureReason.DuplicateSplitPlan;
                 return false;
             }
         }
 
-        var rings = new List<(List<int> Vertices, List<int> Originals)>(
+        var rings = new List<(List<VertexId> Vertices, List<int> Originals)>(
             block.BoundaryRingStarts.Count);
         var inserted = new BitSet(mesh.VertexCount);
         foreach (var plan in plans)
             foreach (var (_, vertex) in plan.Vertices)
                 inserted.Set(vertex);
         int consumedPlans = 0;
-        foreach (int start in block.BoundaryRingStarts)
+        foreach (var start in block.BoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, block, start, out var edges))
             {
-                failure = "fixed-ring-invalid";
+                failure = HealingFailureReason.FixedRingInvalid;
                 return false;
             }
-            var vertices = new List<int>(edges.Length + plans.Sum(static p => p.Vertices.Count));
+            var vertices = new List<VertexId>(edges.Length + plans.Sum(static p => p.Vertices.Count));
             var originals = new List<int>(vertices.Capacity);
-            foreach (int edge in edges)
+            foreach (var edge in edges)
             {
-                int origin = mesh.OriginVertex(edge);
-                int destination = mesh.DestVertex(edge);
-                Add(origin, mesh.GetOriginalPointIndex(block, origin));
-                var key = origin < destination ? (origin, destination) : (destination, origin);
+                var origin = mesh.OriginVertex(edge);
+                var destination = mesh.DestVertex(edge);
+                Add(origin, mesh.GetOriginalPointIndex(block, origin).Value);
+                var key = origin.Value < destination.Value ? (origin, destination) : (destination, origin);
                 if (!byEdge.TryGetValue(key, out var plan))
                     continue;
 
@@ -398,25 +399,25 @@ public static class HoleClosing
                 if (plan.Origin == origin)
                 {
                     foreach (var (_, vertex) in plan.Vertices)
-                        Add(vertex, mesh.GetOriginalPointIndex(block, vertex));
+                        Add(vertex, mesh.GetOriginalPointIndex(block, vertex).Value);
                 }
                 else
                 {
                     for (int i = plan.Vertices.Count - 1; i >= 0; i--)
                     {
-                        int vertex = plan.Vertices[i].vertex;
-                        Add(vertex, mesh.GetOriginalPointIndex(block, vertex));
+                        var vertex = plan.Vertices[i].vertex;
+                        Add(vertex, mesh.GetOriginalPointIndex(block, vertex).Value);
                     }
                 }
             }
             if (vertices.Count < 3)
             {
-                failure = "ring-too-small";
+                failure = HealingFailureReason.RingTooSmall;
                 return false;
             }
             rings.Add((vertices, originals));
 
-            void Add(int vertex, int original)
+            void Add(VertexId vertex, int original)
             {
                 vertices.Add(vertex);
                 originals.Add(original);
@@ -424,14 +425,14 @@ public static class HoleClosing
         }
         if (consumedPlans != plans.Length || rings.Count == 0)
         {
-            failure = "split-plan-not-consumed";
+            failure = HealingFailureReason.SplitPlanNotConsumed;
             return false;
         }
         foreach (var ring in rings)
         {
             for (int index = 0; index < ring.Vertices.Count; index++)
             {
-                int resolved = ResolveAlias(ring.Vertices[index], aliases);
+                var resolved = ResolveAlias(ring.Vertices[index], aliases);
                 if (resolved == ring.Vertices[index])
                     continue;
                 ring.Vertices[index] = resolved;
@@ -454,7 +455,7 @@ public static class HoleClosing
             var ring = rings[index];
             if (ring.Vertices.Count < 3)
             {
-                failure = "canonical-ring-too-small";
+                failure = HealingFailureReason.CanonicalRingTooSmall;
                 return false;
             }
             polygons[index] = new SurfacePolygonData(
@@ -475,16 +476,16 @@ public static class HoleClosing
         in Precision precision,
         SolidMesh mesh,
         SurfaceBlock block,
-        List<(List<int> Vertices, List<int> Originals)> rings,
+        List<(List<VertexId> Vertices, List<int> Originals)> rings,
         BitSet inserted,
-        Dictionary<int, int> aliases,
-        out string failure)
+        Dictionary<VertexId, VertexId> aliases,
+        out HealingFailureReason failure)
     {
-        failure = string.Empty;
+        failure = HealingFailureReason.None;
         var min = Vector128.Create(double.MaxValue);
         var max = Vector128.Create(double.MinValue);
         foreach (var ring in rings)
-            foreach (int vertex in ring.Vertices)
+            foreach (var vertex in ring.Vertices)
             {
                 var point = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, vertex));
                 min = Vector128.Min(min, point);
@@ -492,19 +493,19 @@ public static class HoleClosing
             }
         if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
         {
-            failure = "grid-unavailable";
+            failure = HealingFailureReason.GridUnavailable;
             return false;
         }
 
-        var vertexAtGridPoint = new Dictionary<(long X, long Y), int>();
-        var replacement = new Dictionary<int, int>();
+        var vertexAtGridPoint = new Dictionary<(long X, long Y), VertexId>();
+        var replacement = new Dictionary<VertexId, VertexId>();
         foreach (var ring in rings)
-            foreach (int vertex in ring.Vertices)
+            foreach (var vertex in ring.Vertices)
             {
                 var point = block.Plane.ProjectToLocal(mesh.GetSurfacePoint(block, vertex));
                 var gp = grid.ToGrid(point);
                 var key = (gp[0], gp[1]);
-                if (!vertexAtGridPoint.TryGetValue(key, out int existing))
+                if (!vertexAtGridPoint.TryGetValue(key, out var existing))
                 {
                     vertexAtGridPoint.Add(key, vertex);
                     continue;
@@ -516,13 +517,13 @@ public static class HoleClosing
                 bool currentInserted = inserted.Contains(vertex);
                 if (!existingInserted && !currentInserted)
                 {
-                    failure = "existing-grid-coordinate-collision";
+                    failure = HealingFailureReason.ExistingGridCoordinateCollision;
                     return false;
                 }
                 if (existingInserted && currentInserted)
                 {
-                    int canonical = Math.Min(existing, vertex);
-                    int discarded = Math.Max(existing, vertex);
+                    var canonical = existing.Value < vertex.Value ? existing : vertex;
+                    var discarded = existing.Value < vertex.Value ? vertex : existing;
                     aliases[discarded] = canonical;
                     replacement[discarded] = canonical;
                     vertexAtGridPoint[key] = canonical;
@@ -541,11 +542,11 @@ public static class HoleClosing
         {
             for (int index = 0; index < ring.Vertices.Count; index++)
             {
-                int vertex = ring.Vertices[index];
-                if (replacement.TryGetValue(vertex, out int canonical))
+                var vertex = ring.Vertices[index];
+                if (replacement.TryGetValue(vertex, out var canonical))
                 {
                     ring.Vertices[index] = canonical;
-                    ring.Originals[index] = mesh.GetOriginalPointIndex(block, canonical);
+                    ring.Originals[index] = mesh.GetOriginalPointIndex(block, canonical).Value;
                 }
             }
             for (int index = ring.Vertices.Count - 1; index > 0; index--)
@@ -567,14 +568,14 @@ public static class HoleClosing
     {
         var original = replacement.Original;
         var temporary = replacement.Temporary;
-        foreach (int triangle in original.TriangleIndices.ToArray())
+        foreach (var triangle in original.TriangleIndices.ToArray())
             mesh.DeleteTriangle(triangle);
 
         original.BoundaryRingStarts.Clear();
         original.ExteriorBoundaryRingStarts.Clear();
         original.InteriorBoundaryRingStarts.Clear();
         original.OriginalPointOfVertex.Clear();
-        foreach (int triangle in temporary.TriangleIndices.ToArray())
+        foreach (var triangle in temporary.TriangleIndices.ToArray())
             mesh.ReassignTriangleSurface(triangle, original.Index);
         original.BoundaryRingStarts.AddRange(temporary.BoundaryRingStarts);
         original.ExteriorBoundaryRingStarts.AddRange(temporary.ExteriorBoundaryRingStarts);
@@ -586,25 +587,12 @@ public static class HoleClosing
         original.FullyStitched = false;
     }
 
-    private static void RollbackBoundaryReplacements(
-        SolidMesh mesh, List<BoundaryReplacement> replacements, int generatedVertexCount)
-    {
-        for (int index = replacements.Count - 1; index >= 0; index--)
-        {
-            var temporary = replacements[index].Temporary;
-            foreach (int triangle in temporary.TriangleIndices.ToArray())
-                mesh.DeleteTriangle(triangle);
-            mesh.Blocks.RemoveAt(temporary.Index);
-        }
-        mesh.TruncateGeneratedVertices(generatedVertexCount);
-    }
-
     private static bool Fail(
         out BoundaryAlignmentFailure failure,
-        string reason,
-        int block,
-        int edge,
-        int vertex = -1)
+        FailureReason reason,
+        BlockId block,
+        HalfEdgeId edge,
+        VertexId vertex = default)
     {
         failure = new BoundaryAlignmentFailure(reason, block, edge, vertex);
         return false;
@@ -612,7 +600,7 @@ public static class HoleClosing
 
 
     private static bool TryParameterOnSegment(
-        in Precision precision, SolidMesh mesh, int a, int b, int vertex, out double t)
+        in Precision precision, SolidMesh mesh, VertexId a, VertexId b, VertexId vertex, out double t)
     {
         var pa = mesh.GetSearchPoint(a);
         var direction = mesh.GetSearchPoint(b) - pa;
@@ -631,7 +619,7 @@ public static class HoleClosing
     }
 
     private static bool TryParameterOnLine(
-        in Precision precision, SolidMesh mesh, int a, int b, int vertex)
+        in Precision precision, SolidMesh mesh, VertexId a, VertexId b, VertexId vertex)
     {
         var pa = mesh.GetSearchPoint(a);
         var direction = mesh.GetSearchPoint(b) - pa;
@@ -644,18 +632,18 @@ public static class HoleClosing
     }
 
     public static bool TryCloseRemainingHoles(
-        in Precision precision, SolidMesh mesh, List<int> openHalfEdges, HealingLog? log = null)
+        in Precision precision, SolidMesh mesh, List<HalfEdgeId> openHalfEdges, HealingLog? log = null)
     {
         if (openHalfEdges.Count == 0)
             return true;
 
-        int initialBlockCount = mesh.Blocks.Count;
+        using var transaction = mesh.BeginBlockTransaction();
 
-        var byComponent = new Dictionary<int, List<int>>();
-        foreach (int edge in openHalfEdges)
+        var byComponent = new Dictionary<int, List<HalfEdgeId>>();
+        foreach (var edge in openHalfEdges)
         {
-            int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
-            if (blockIndex < 0)
+            var blockIndex = new BlockId(mesh.TriSurface[SolidMesh.TriangleOf(edge)]);
+            if (blockIndex.IsNone)
                 return false;
             int component = mesh.Blocks[blockIndex].ComponentId;
             if (component < 0) return false;
@@ -668,18 +656,13 @@ public static class HoleClosing
         {
             var cycles = GroupIntoCycles(mesh, edges);
             if (cycles.Count == 0)
-            {
-                RollbackNewBlocks(mesh, initialBlockCount);
                 return false;
-            }
             foreach (var cycle in cycles)
                 if (!TryFillHole(in precision, mesh, cycle, component, log))
-                {
-                    RollbackNewBlocks(mesh, initialBlockCount);
                     return false;
-                }
         }
 
+        transaction.Commit();
         return true;
     }
 
@@ -689,33 +672,33 @@ public static class HoleClosing
     /// beteiligten Flächen hinweg -- ein Loch kann von mehreren Nachbarflächen gemeinsam umrandet
     /// sein). Liefert je Zyklus Vertices und die beteiligten offenen Halbkanten (für Typinferenz).
     /// </summary>
-    private static List<HoleCycle> GroupIntoCycles(SolidMesh mesh, List<int> openHalfEdges)
+    private static List<HoleCycle> GroupIntoCycles(SolidMesh mesh, List<HalfEdgeId> openHalfEdges)
     {
-        var byOrigin = new Dictionary<int, List<int>>();
-        foreach (int he in openHalfEdges)
+        var byOrigin = new Dictionary<VertexId, List<HalfEdgeId>>();
+        foreach (var he in openHalfEdges)
         {
-            int origin = mesh.OriginVertex(he);
+            var origin = mesh.OriginVertex(he);
             if (!byOrigin.TryGetValue(origin, out var list))
                 byOrigin[origin] = list = [];
             list.Add(he);
         }
 
-        var consumed = new HashSet<int>();
+        var consumed = new HashSet<HalfEdgeId>();
         var cycles = new List<HoleCycle>();
 
-        foreach (int start in openHalfEdges)
+        foreach (var start in openHalfEdges)
         {
             if (!consumed.Add(start))
                 continue;
 
-            var vertices = new List<int> { mesh.OriginVertex(start) };
-            var cycleEdges = new List<int> { start };
-            int current = start;
+            var vertices = new List<VertexId> { mesh.OriginVertex(start) };
+            var cycleEdges = new List<HalfEdgeId> { start };
+            var current = start;
             int guard = openHalfEdges.Count + 16;
             bool closed = false;
             while (guard-- > 0)
             {
-                int dest = mesh.DestVertex(current);
+                var dest = mesh.DestVertex(current);
                 if (dest == vertices[0])
                 {
                     closed = true;
@@ -731,22 +714,22 @@ public static class HoleClosing
                 var incomingDirRaw = mesh.GetSearchPoint(dest) - mesh.GetSearchPoint(mesh.OriginVertex(current));
                 double incomingLen = Math.Sqrt(Vector256.Sum(incomingDirRaw * incomingDirRaw));
                 var incomingDir = incomingLen > 1e-12 ? incomingDirRaw / Vector256.Create(incomingLen) : incomingDirRaw;
-                int next = -1;
+                var next = HalfEdgeId.None;
                 double bestDot = double.NegativeInfinity;
-                foreach (int candidate in candidates)
+                foreach (var candidate in candidates)
                 {
                     if (consumed.Contains(candidate)) continue;
                     var candidateDirRaw = mesh.GetSearchPoint(mesh.DestVertex(candidate)) - mesh.GetSearchPoint(dest);
                     double candidateLen = Math.Sqrt(Vector256.Sum(candidateDirRaw * candidateDirRaw));
                     var candidateDir = candidateLen > 1e-12 ? candidateDirRaw / Vector256.Create(candidateLen) : candidateDirRaw;
                     double dot = Vector256.Dot(incomingDir, candidateDir);
-                    if (next < 0 || dot > bestDot)
+                    if (next == HalfEdgeId.None || dot > bestDot)
                     {
                         bestDot = dot;
                         next = candidate;
                     }
                 }
-                if (next < 0)
+                if (next == HalfEdgeId.None)
                     return [];
 
                 consumed.Add(next);
@@ -766,13 +749,13 @@ public static class HoleClosing
     /// Domänen-Typ aus den SurfaceTypes der den Zyklus umrandenden offenen Kanten.
     /// Wall+Ground (fehlende Fassade) → Wall; reines Dachloch → Roof; unklar → None.
     /// </summary>
-    private static HoleFillKind InferFillKind(SolidMesh mesh, List<int> openHalfEdges)
+    private static HoleFillKind InferFillKind(SolidMesh mesh, List<HalfEdgeId> openHalfEdges)
     {
         int wall = 0, ground = 0, roof = 0;
-        foreach (int he in openHalfEdges)
+        foreach (var he in openHalfEdges)
         {
-            int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(he)];
-            if ((uint)blockIndex >= (uint)mesh.Blocks.Count)
+            var blockIndex = new BlockId(mesh.TriSurface[SolidMesh.TriangleOf(he)]);
+            if (blockIndex.IsNone || blockIndex.Value >= mesh.Blocks.Count)
                 continue;
             switch (mesh.Blocks[blockIndex].SurfaceType)
             {
@@ -901,7 +884,7 @@ public static class HoleClosing
                 in precision, mesh, vertices, plane, componentId, surfaceType);
             if (built && log is not null) log.HolesFilledViaPlane++;
 #if DEBUG
-            if (!built) HealerDiagnostics.HoleFillFailed++;
+            if (!built) Interlocked.Increment(ref HealerDiagnostics.HoleFillFailed);
 #endif
             return built;
         }
@@ -910,7 +893,7 @@ public static class HoleClosing
         if (kind is HoleFillKind.Wall or HoleFillKind.Ground)
         {
 #if DEBUG
-            HealerDiagnostics.HoleFillFailed++;
+            Interlocked.Increment(ref HealerDiagnostics.HoleFillFailed);
 #endif
             return false;
         }
@@ -925,7 +908,7 @@ public static class HoleClosing
             if (log is not null) log.HolesFilledViaEarClip++;
         }
 #if DEBUG
-        else HealerDiagnostics.HoleFillFailed++;
+        else Interlocked.Increment(ref HealerDiagnostics.HoleFillFailed);
 #endif
         return earClipped;
     }
@@ -937,17 +920,17 @@ public static class HoleClosing
     private static bool TryBuildSurfaceFromRing(
         in Precision precision,
         SolidMesh mesh,
-        List<int> ring,
+        List<VertexId> ring,
         Plane plane,
         int componentId,
         SurfaceType surfaceType)
     {
         var block = new SurfaceBlock
         {
-            Index = mesh.Blocks.Count,
+            Index = new BlockId(mesh.Blocks.Count),
             SourceSurfaceIndex = -1,
             SurfaceType = surfaceType,
-            Start = mesh.TriangleCount,
+            Start = new TriangleId(mesh.TriangleCount),
             Plane = plane,
             ComponentId = componentId,
         };
@@ -971,7 +954,7 @@ public static class HoleClosing
     private static bool TryEarClip(
         in Precision precision,
         SolidMesh mesh,
-        List<int> cycle,
+        List<VertexId> cycle,
         int componentId,
         SurfaceType surfaceType)
     {
@@ -989,9 +972,9 @@ public static class HoleClosing
         axisX /= Math.Sqrt(Vector256.Sum(axisX * axisX));
         var axisY = n.CrossProduct(axisX);
 
-        var remaining = new List<int>(cycle);
+        var remaining = new List<VertexId>(cycle);
         var proj = new List<Vector128<double>>(cycle.Count);
-        foreach (int v in cycle)
+        foreach (var v in cycle)
         {
             var p = mesh.GetSearchPoint(v);
             proj.Add(Vector128.Create(Vector256.Dot(p, axisX), Vector256.Dot(p, axisY)));
@@ -1011,7 +994,7 @@ public static class HoleClosing
         }
 
         int guard = (cycle.Count * cycle.Count) + 16;
-        var triangles = new List<(int a, int b, int c)>(cycle.Count - 2);
+        var triangles = new List<(VertexId a, VertexId b, VertexId c)>(cycle.Count - 2);
         while (remaining.Count > 3 && guard-- > 0)
         {
             int earIndex = FindEar(proj);
@@ -1037,19 +1020,8 @@ public static class HoleClosing
         return true;
     }
 
-    private static void RollbackNewBlocks(SolidMesh mesh, int initialBlockCount)
-    {
-        for (int index = mesh.Blocks.Count - 1; index >= initialBlockCount; index--)
-        {
-            var block = mesh.Blocks[index];
-            foreach (int triangle in block.TriangleIndices.ToArray())
-                mesh.DeleteTriangle(triangle);
-            mesh.Blocks.RemoveAt(index);
-        }
-    }
-
     /// <summary>Newell-Normale: liefert für JEDE geschlossene Punktfolge (planar oder nicht) eine sinnvolle Referenzrichtung, im Gegensatz zu einem Ebenen-Fit, der bei zu großer Abweichung scheitert.</summary>
-    private static Vector256<double>? ComputeNewellNormal(SolidMesh mesh, List<int> cycle)
+    private static Vector256<double>? ComputeNewellNormal(SolidMesh mesh, List<VertexId> cycle)
     {
         var normal = Vector256<double>.Zero;
         for (int i = 0; i < cycle.Count; i++)
@@ -1111,9 +1083,9 @@ public static class HoleClosing
     private static bool TryBuildTriangleSurface(
         in Precision precision,
         SolidMesh mesh,
-        int a,
-        int b,
-        int c,
+        VertexId a,
+        VertexId b,
+        VertexId c,
         int componentId,
         SurfaceType surfaceType)
     {

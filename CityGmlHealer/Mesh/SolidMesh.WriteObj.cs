@@ -17,7 +17,7 @@ public sealed partial class SolidMesh
     {
         bool anyFace = false;
         foreach (var block in Blocks)
-            foreach (int t in block.TriangleIndices)
+            foreach (var t in block.TriangleIndices)
                 if (!IsGhostTriangle(t)) { anyFace = true; break; }
         if (!anyFace)
             return false;
@@ -36,7 +36,7 @@ public sealed partial class SolidMesh
 
         for (int i = 0; i < VertexCount; i++)
         {
-            var p = GetSearchPoint(i) + Anchor;
+            var p = GetSearchPoint(new VertexId(i)) + Anchor;
             writer.Write("v ");
             writer.Write(p[0].ToString(culture));
             writer.Write(' ');
@@ -48,7 +48,7 @@ public sealed partial class SolidMesh
         foreach (var block in Blocks)
         {
             bool wroteGroup = false;
-            foreach (int t in block.TriangleIndices)
+            foreach (var t in block.TriangleIndices)
             {
                 if (IsGhostTriangle(t))
                     continue;
@@ -58,7 +58,7 @@ public sealed partial class SolidMesh
                     writer.WriteLine($"g solid{block.ComponentId}_{block.SurfaceType}_{block.Index}");
                     wroteGroup = true;
                 }
-                int baseIdx = t * 3;
+                int baseIdx = t.Edge(0);
                 // OBJ-Indizes sind 1-basiert.
                 writer.WriteLine($"f {_triVerts[baseIdx] + 1} {_triVerts[baseIdx + 1] + 1} {_triVerts[baseIdx + 2] + 1}");
             }

@@ -24,33 +24,35 @@ public sealed partial class SolidMesh
     /// diese Kante besitzt -- die Pro-Dreieck-Prüfung deckt also auch diesen Fall ab.
     /// </summary>
     internal bool TryAliasVertices(
-        IReadOnlyDictionary<int, int> aliases,
-        IReadOnlySet<int>? ignoredBlocks = null)
+        IReadOnlyDictionary<VertexId, VertexId> aliases,
+        IReadOnlySet<BlockId>? ignoredBlocks = null)
     {
         if (aliases.Count == 0)
             return true;
 
-        int Resolve(int vertex)
+        VertexId Resolve(VertexId vertex)
         {
             int guard = aliases.Count + 1;
-            while (guard-- > 0 && aliases.TryGetValue(vertex, out int canonical))
+            while (guard-- > 0 && aliases.TryGetValue(vertex, out var canonical))
                 vertex = canonical;
-            return guard >= 0 ? vertex : -1;
+            return guard >= 0 ? vertex : VertexId.Ghost;
         }
 
         foreach (var block in Blocks)
         {
             if (ignoredBlocks?.Contains(block.Index) == true)
                 continue;
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 int start = triangle * 3;
-                int v0 = _triVerts[start], v1 = _triVerts[start + 1], v2 = _triVerts[start + 2];
-                if (v0 == GhostVertex || v1 == GhostVertex || v2 == GhostVertex)
+                var v0 = new VertexId(_triVerts[start]);
+                var v1 = new VertexId(_triVerts[start + 1]);
+                var v2 = new VertexId(_triVerts[start + 2]);
+                if (v0 == VertexId.Ghost || v1 == VertexId.Ghost || v2 == VertexId.Ghost)
                     continue;
-                int r0 = Resolve(v0), r1 = Resolve(v1), r2 = Resolve(v2);
-                if ((uint)r0 >= (uint)VertexCount || (uint)r1 >= (uint)VertexCount
-                    || (uint)r2 >= (uint)VertexCount)
+                var r0 = Resolve(v0); var r1 = Resolve(v1); var r2 = Resolve(v2);
+                if ((uint)r0.Value >= (uint)VertexCount || (uint)r1.Value >= (uint)VertexCount
+                    || (uint)r2.Value >= (uint)VertexCount)
                     return false;
                 if (r0 == r1 || r1 == r2 || r2 == r0)
                     return false; // echtes Kollabieren, keine blosse Mehrfachberuehrung
@@ -61,17 +63,17 @@ public sealed partial class SolidMesh
         {
             if (ignoredBlocks?.Contains(block.Index) == true)
                 continue;
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 int start = triangle * 3;
                 for (int corner = 0; corner < 3; corner++)
                     if (_triVerts[start + corner] != GhostVertex)
-                        _triVerts[start + corner] = Resolve(_triVerts[start + corner]);
+                        _triVerts[start + corner] = Resolve(new VertexId(_triVerts[start + corner]));
             }
 
             foreach (var (vertex, original) in block.OriginalPointOfVertex.ToArray())
             {
-                int resolved = Resolve(vertex);
+                var resolved = Resolve(vertex);
                 if (resolved == vertex)
                     continue;
                 block.OriginalPointOfVertex.Remove(vertex);
@@ -89,22 +91,22 @@ public sealed partial class SolidMesh
     }
 
     /// <summary>Findet eine reale fixierte Randkante eines Blocks ohne Sitzungs-/VertexIncident-Zustand.</summary>
-    internal int FindFixedBoundaryEdge(SurfaceBlock block, int a, int b)
+    internal HalfEdgeId FindFixedBoundaryEdge(SurfaceBlock block, VertexId a, VertexId b)
     {
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (IsGhostTriangle(triangle)) continue;
-            int baseEdge = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
+                var edge = triangle.Edge(corner);
                 if (!IsFixed(edge)) continue;
-                int origin = OriginVertex(edge), destination = DestVertex(edge);
+                var origin = OriginVertex(edge);
+                var destination = DestVertex(edge);
                 if ((origin == a && destination == b) || (origin == b && destination == a))
                     return edge;
             }
         }
-        return -1;
+        return HalfEdgeId.None;
     }
 
     /// <summary>
@@ -112,7 +114,7 @@ public sealed partial class SolidMesh
     /// Randkante. Die beiden neuen realen Dreiecke müssen im Integer-Gitter strikt positiv bleiben.
     /// Diese Methode ist rein lesend und dient der Batch-Vorvalidierung im HoleClosing.
     /// </summary>
-    internal bool CanSplitBoundaryEdge(in Precision precision, int edge, int vertex)
+    internal bool CanSplitBoundaryEdge(in Precision precision, HalfEdgeId edge, VertexId vertex)
         => TryGetBoundarySplitData(in precision, edge, vertex, out _, out _, out _, out _, out _, out _);
 
     /// <summary>
@@ -120,27 +122,26 @@ public sealed partial class SolidMesh
     /// zwei Ghost-Dreiecke; anschließend wird nur die betroffene Nachbarschaft nach-Delaunayisiert.
     /// </summary>
     internal bool TrySplitBoundaryEdge(
-        in Precision precision, int edge, int vertex, out int firstHalfEdge, out int secondHalfEdge)
+        in Precision precision, HalfEdgeId edge, VertexId vertex, out HalfEdgeId firstHalfEdge, out HalfEdgeId secondHalfEdge)
     {
-        firstHalfEdge = secondHalfEdge = -1;
+        firstHalfEdge = secondHalfEdge = HalfEdgeId.None;
         if (!TryGetBoundarySplitData(in precision, edge, vertex,
             out var block, out var grid, out _, out _, out _, out var gv))
             return false;
 
-        int a = OriginVertex(edge);
+        var a = OriginVertex(edge);
         var allStarts = CaptureBoundaryStarts(block.BoundaryRingStarts, edge, a, vertex);
         var exteriorStarts = CaptureBoundaryStarts(block.ExteriorBoundaryRingStarts, edge, a, vertex);
         var interiorStarts = CaptureBoundaryStarts(block.InteriorBoundaryRingStarts, edge, a, vertex);
 
         BeginInsertionSession(block.Index, block.Plane, grid);
         var registered = new BitSet(VertexCount);
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
-            int baseVertex = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int current = _triVerts[baseVertex + corner];
-                if (current == GhostVertex || !registered.Add(current)) continue;
+                var current = new VertexId(_triVerts[triangle.Edge(corner)]);
+                if (current == VertexId.Ghost || !registered.Add(current)) continue;
                 RegisterGridPoint(current, grid.ToGrid(
                     block.Plane.ProjectToLocal(GetSurfacePoint(block, current))));
             }
@@ -157,8 +158,8 @@ public sealed partial class SolidMesh
 
     private bool TryGetBoundarySplitData(
         in Precision precision,
-        int edge,
-        int vertex,
+        HalfEdgeId edge,
+        VertexId vertex,
         out SurfaceBlock block,
         out FixedGrid grid,
         out Vector128<long> ga,
@@ -169,17 +170,17 @@ public sealed partial class SolidMesh
         block = null!;
         grid = default;
         ga = gb = gc = gv = default;
-        if (edge < 0 || edge >= _triVerts.Count || vertex < 0 || vertex >= VertexCount
+        if (edge.Value < 0 || edge.Value >= _triVerts.Count || vertex.Value < 0 || vertex.Value >= VertexCount
             || !IsFixed(edge) || IsGhostTriangle(TriangleOf(edge))
             || !IsGhostTriangle(TriangleOf(Twin(edge))))
             return false;
 
-        int owner = _triSurface[TriangleOf(edge)];
-        if (owner < 0 || owner >= Blocks.Count)
+        var owner = new BlockId(_triSurface[TriangleOf(edge)]);
+        if (owner.IsNone || owner.Value >= Blocks.Count)
             return false;
         block = Blocks[owner];
 
-        int a = OriginVertex(edge), b = DestVertex(edge), c = _triVerts[edge];
+        var a = OriginVertex(edge); var b = DestVertex(edge); var c = new VertexId(_triVerts[edge]);
         if (vertex == a || vertex == b || vertex == c)
             return false;
         // Eine Mehrfachreferenz von vertex an anderer Stelle desselben Blocks (Rand beruehrt sich
@@ -205,13 +206,12 @@ public sealed partial class SolidMesh
 
         var min = Vector128.Min(Vector128.Min(pa, pb), Vector128.Min(pc, pv));
         var max = Vector128.Max(Vector128.Max(pa, pb), Vector128.Max(pc, pv));
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
-            int baseVertex = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int current = _triVerts[baseVertex + corner];
-                if (current == GhostVertex) continue;
+                var current = new VertexId(_triVerts[triangle.Edge(corner)]);
+                if (current == VertexId.Ghost) continue;
                 var point = block.Plane.ProjectToLocal(GetSurfacePoint(block, current));
                 min = Vector128.Min(min, point);
                 max = Vector128.Max(max, point);
@@ -224,9 +224,9 @@ public sealed partial class SolidMesh
             && VectorExtensions.DeterminantSign(gv, gb, gc) > 0;
     }
 
-    private (int a, int b)[] CaptureBoundaryStarts(List<int> starts, int splitEdge, int a, int vertex)
+    private (VertexId a, VertexId b)[] CaptureBoundaryStarts(List<HalfEdgeId> starts, HalfEdgeId splitEdge, VertexId a, VertexId vertex)
     {
-        var pairs = new (int a, int b)[starts.Count];
+        var pairs = new (VertexId a, VertexId b)[starts.Count];
         for (int i = 0; i < starts.Count; i++)
             pairs[i] = starts[i] == splitEdge
                 ? (a, vertex)
@@ -234,12 +234,12 @@ public sealed partial class SolidMesh
         return pairs;
     }
 
-    private void RestoreBoundaryStarts(SurfaceBlock block, List<int> starts, (int a, int b)[] pairs)
+    private void RestoreBoundaryStarts(SurfaceBlock block, List<HalfEdgeId> starts, (VertexId a, VertexId b)[] pairs)
     {
         for (int i = 0; i < pairs.Length; i++)
         {
-            int edge = FindFixedBoundaryEdge(block, pairs[i].a, pairs[i].b);
-            if (edge < 0)
+            var edge = FindFixedBoundaryEdge(block, pairs[i].a, pairs[i].b);
+            if (edge == HalfEdgeId.None)
                 throw new InvalidOperationException(
                     $"Boundary start {pairs[i].a}-{pairs[i].b} disappeared during a validated edge split.");
             starts[i] = edge;

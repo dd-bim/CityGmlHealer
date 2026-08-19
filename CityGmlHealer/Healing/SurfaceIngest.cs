@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 
@@ -12,7 +12,7 @@ using static CityGmlGeometry.VectorExtensions;
 namespace CityGmlHealer.Healing;
 
 internal readonly record struct SurfaceIngestFailure(
-    string Reason, int ElementIndex = -1, int VertexA = -1, int VertexB = -1);
+    HealingFailureReason Reason, int ElementIndex = -1, VertexId VertexA = default, VertexId VertexB = default);
 
 /// <summary>
 /// Phase 2: jede Fläche unabhängig in <see cref="SolidMesh"/> einfügen (unconstrained Delaunay-
@@ -61,11 +61,11 @@ public static class SurfaceIngest
 
                 var block = new SurfaceBlock
                 {
-                    Index = mesh.Blocks.Count,
+                    Index = new BlockId(mesh.Blocks.Count),
                     SourceSurfaceIndex = si,
                     OriginBuildingPartIndex = partIndex,
                     SurfaceType = data.EffectiveSurfaceType,
-                    Start = mesh.TriangleCount,
+                    Start = new TriangleId(mesh.TriangleCount),
                     Plane = data.Plane,
                     ReclassifiedFromRoof = data.EffectiveSurfaceType != surfaces[localSurfaceIndex].SurfaceType,
                 };
@@ -75,8 +75,8 @@ public static class SurfaceIngest
 
                 if (!TryIngestOne(in precision, mesh, block, data, out failure))
                 {
-                    if (failure.Reason is "too-few-unique-vertices" or "all-points-collinear"
-                        or "empty-winding-surface")
+                    if (failure.Reason is HealingFailureReason.TooFewUniqueVertices or HealingFailureReason.AllPointsCollinear
+                        or HealingFailureReason.EmptyWindingSurface)
                     {
                         RollbackEmptyBlock(mesh, block, generatedVertexCount);
                         continue;
@@ -84,7 +84,7 @@ public static class SurfaceIngest
                     failedSurfaceIndex = si;
                     return false;
                 }
-                block.Count = mesh.TriangleCount - block.Start;
+                block.Count = mesh.TriangleCount - block.Start.Value;
                 SplitDisconnectedPatches(mesh, block);
             }
         }
@@ -107,7 +107,7 @@ public static class SurfaceIngest
         var plane = data.Plane;
 
         // Alle Ring-Punkte (Außenring + Löcher) EINMAL sammeln, 2D projizieren, Bounding-Box bilden.
-        var globalIndices = new List<int>();
+        var globalIndices = new List<VertexId>();
         var originalIndices = new List<int>();
         foreach (var polygon in data.Polygons)
         {
@@ -124,7 +124,7 @@ public static class SurfaceIngest
 
         if (globalIndices.Count < 3)
         {
-            failure = new("too-few-ring-points");
+            failure = new(HealingFailureReason.TooFewRingPoints);
             return false;
         }
 
@@ -134,19 +134,19 @@ public static class SurfaceIngest
         // derselben virtuellen ID. Die erste Ringvorkommnis ist deterministisch und wird nicht
         // gemittelt.
         var seenGlobal = new BitSet(mesh.VertexCount);
-        var uniqueGlobal = new List<int>(globalIndices.Count);
+        var uniqueGlobal = new List<VertexId>(globalIndices.Count);
         var uniqueLocal = new List<Vector128<double>>(globalIndices.Count);
         var min = Vector128.Create(double.MaxValue);
         var max = Vector128.Create(double.MinValue);
         for (int i = 0; i < globalIndices.Count; i++)
         {
-            int global = globalIndices[i];
+            var global = globalIndices[i];
             int original = originalIndices[i];
             if (original >= 0)
-                block.OriginalPointOfVertex.TryAdd(global, original);
+                block.OriginalPointOfVertex.TryAdd(global, new PointIndex(original));
             if (!seenGlobal.Add(global))
                 continue;
-            var point = original >= 0 ? mesh.OriginalPoints[original] : mesh.GetSearchPoint(globalIndices[i]);
+            var point = original >= 0 ? mesh.OriginalPoints[original] : mesh.GetSearchPoint(global);
             var p2d = plane.ProjectToLocal(point);
             uniqueGlobal.Add(global);
             uniqueLocal.Add(p2d);
@@ -156,29 +156,29 @@ public static class SurfaceIngest
 
         if (uniqueGlobal.Count < 3)
         {
-            failure = new("too-few-unique-vertices");
+            failure = new(HealingFailureReason.TooFewUniqueVertices);
             return false;
         }
 
         if (!FixedGrid.TryDetermine(in precision, min, max, out var grid))
         {
-            failure = new("grid-unavailable");
+            failure = new(HealingFailureReason.GridUnavailable);
             return false;
         }
 
         // Keine zweite Deduplizierung: Treffen VERSCHIEDENE globale IDs auf dieselbe 2D-
         // Rasterkoordinate, bleibt das ein echter Konflikt. Mehrere Originalpunkte EINER virtuellen
         // ID wurden dagegen oben bereits absichtlich auf deren Surface-Realisierung reduziert.
-        var gridOwner = new Dictionary<(long, long), int>(uniqueGlobal.Count);
+        var gridOwner = new Dictionary<(long, long), VertexId>(uniqueGlobal.Count);
         var uniqueGridPoints = new List<Vector128<long>>(uniqueGlobal.Count);
         for (int i = 0; i < uniqueGlobal.Count; i++)
         {
-            int global = uniqueGlobal[i];
+            var global = uniqueGlobal[i];
             var g = grid.ToGrid(uniqueLocal[i]);
             var key = (g.GetElement(0), g.GetElement(1));
-            if (gridOwner.TryGetValue(key, out int existing) && existing != global)
+            if (gridOwner.TryGetValue(key, out var existing) && existing != global)
             {
-                failure = new("grid-coordinate-collision", ElementIndex: global,
+                failure = new(HealingFailureReason.GridCoordinateCollision, ElementIndex: global.Value,
                     VertexA: existing, VertexB: global);
                 return false;
             }
@@ -196,7 +196,7 @@ public static class SurfaceIngest
         }
         if (nonCollinear < 0)
         {
-            failure = new("all-points-collinear");
+            failure = new(HealingFailureReason.AllPointsCollinear);
             return false;
         }
 
@@ -220,7 +220,7 @@ public static class SurfaceIngest
         {
             if (!mesh.InsertPoint(uniqueGlobal[i]))
             {
-                failure = new("point-insertion-failed", ElementIndex: i,
+                failure = new(HealingFailureReason.PointInsertionFailed, ElementIndex: i,
                     VertexA: uniqueGlobal[i]);
                 return false;
             }
@@ -248,11 +248,11 @@ public static class SurfaceIngest
         int ringLength = ring.Vertices.Length;
         for (int i = 0; i < ringLength; i++)
         {
-            int a = ring.Vertices[i];
-            int b = ring.Vertices[(i + 1) % ringLength];
+            var a = ring.Vertices[i];
+            var b = ring.Vertices[(i + 1) % ringLength];
             if (a != b && !mesh.TryConstrainSegmentSnapped(a, b))
             {
-                failure = new("segment-constraint-failed", ElementIndex: i,
+                failure = new(HealingFailureReason.SegmentConstraintFailed, ElementIndex: i,
                     VertexA: a, VertexB: b);
                 return false;
             }
@@ -262,10 +262,10 @@ public static class SurfaceIngest
 
     private static void AddFitGroup(SurfaceBlock block, SurfaceRingData data)
     {
-        var originals = new List<int>();
-        var vertices = new List<int>();
+        var originals = new List<PointIndex>();
+        var vertices = new List<VertexId>();
         var seenOriginals = new HashSet<int>();
-        var seenVertices = new HashSet<int>();
+        var seenVertices = new HashSet<VertexId>();
         void AddRing(VertexRing ring)
         {
             for (int i = 0; i < ring.Vertices.Length; i++)
@@ -273,7 +273,7 @@ public static class SurfaceIngest
                 int original = ring.OriginalPointIndices[i];
                 if (original >= 0)
                 {
-                    if (seenOriginals.Add(original)) originals.Add(original);
+                    if (seenOriginals.Add(original)) originals.Add(new PointIndex(original));
                 }
                 else if (seenVertices.Add(ring.Vertices[i]))
                 {
@@ -303,7 +303,7 @@ public static class SurfaceIngest
         failure = default;
         var winding = ClassifyByWinding(mesh, block);
         var kept = new BitSet(mesh.TriangleCount);
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
@@ -313,17 +313,17 @@ public static class SurfaceIngest
 
         if (kept.Count == 0)
         {
-            failure = new("empty-winding-surface");
+            failure = new(HealingFailureReason.EmptyWindingSurface);
             return false;
         }
 
-        var boundaryEdges = new List<int>();
-        foreach (int triangle in kept)
+        var boundaryEdges = new List<HalfEdgeId>();
+        foreach (int triangleValue in kept)
         {
-            int baseEdge = triangle * 3;
+            var triangle = new TriangleId(triangleValue);
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
+                var edge = triangle.Edge(corner);
                 if (kept.Contains(SolidMesh.TriangleOf(mesh.Twin(edge))))
                     continue;
 
@@ -331,8 +331,8 @@ public static class SurfaceIngest
                 // Andernfalls wären Polygonklassifikation und CDT-Topologie widersprüchlich.
                 if (!mesh.IsFixed(edge) && !mesh.IsFixed(mesh.Twin(edge)))
                 {
-                    failure = new("unconstrained-classification-boundary",
-                        ElementIndex: edge);
+                    failure = new(HealingFailureReason.UnconstrainedClassificationBoundary,
+                        ElementIndex: edge.Value);
                     return false;
                 }
                 boundaryEdges.Add(edge);
@@ -341,16 +341,16 @@ public static class SurfaceIngest
 
         if (!TryBuildBoundaryRings(mesh, boundaryEdges, out var rings))
         {
-            failure = new("boundary-ring-build-failed");
+            failure = new(HealingFailureReason.BoundaryRingBuildFailed);
             return false;
         }
 
         block.BoundaryRingStarts.Clear();
         block.ExteriorBoundaryRingStarts.Clear();
         block.InteriorBoundaryRingStarts.Clear();
-        foreach (int[] ring in rings)
+        foreach (var ring in rings)
         {
-            int start = ring[0];
+            var start = ring[0];
             if (SignedArea2(mesh, ring) > 0)
                 block.ExteriorBoundaryRingStarts.Add(start);
             else
@@ -376,12 +376,12 @@ public static class SurfaceIngest
 
         var finalized = new BitSet(triangleCount);
         var nextLevelSet = new BitSet(triangleCount);
-        var currentLevel = new List<int>();
-        var nextLevel = new List<int>();
-        var touched = new List<int>();
-        var flood = new Queue<int>();
+        var currentLevel = new List<TriangleId>();
+        var nextLevel = new List<TriangleId>();
+        var touched = new List<TriangleId>();
+        var flood = new Queue<TriangleId>();
 
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (!mesh.IsGhostTriangle(triangle))
                 continue;
@@ -394,22 +394,21 @@ public static class SurfaceIngest
             nextLevelSet.Clear();
             nextLevel.Clear();
 
-            foreach (int seed in currentLevel)
+            foreach (var seed in currentLevel)
             {
                 if (!finalized.Add(seed))
                     continue;
 
                 flood.Clear();
                 flood.Enqueue(seed);
-                while (flood.TryDequeue(out int triangle))
+                while (flood.TryDequeue(out var triangle))
                 {
                     int currentWinding = winding[triangle];
-                    int baseEdge = triangle * 3;
                     for (int corner = 0; corner < 3; corner++)
                     {
-                        int edge = baseEdge + corner;
-                        int twin = mesh.Twin(edge);
-                        int neighbor = SolidMesh.TriangleOf(twin);
+                        var edge = triangle.Edge(corner);
+                        var twin = mesh.Twin(edge);
+                        var neighbor = SolidMesh.TriangleOf(twin);
                         if (!BelongsToBlock(mesh, block, neighbor) || finalized.Contains(neighbor))
                             continue;
 
@@ -442,14 +441,14 @@ public static class SurfaceIngest
             }
 
             currentLevel.Clear();
-            foreach (int triangle in nextLevel)
+            foreach (var triangle in nextLevel)
             {
                 if (finalized.Contains(triangle))
                     continue;
                 winding[triangle] = nextWinding[triangle];
                 currentLevel.Add(triangle);
             }
-            foreach (int triangle in touched)
+            foreach (var triangle in touched)
                 nextWinding[triangle] = int.MinValue;
             touched.Clear();
         }
@@ -457,37 +456,37 @@ public static class SurfaceIngest
         return winding;
     }
 
-    private static bool BelongsToBlock(SolidMesh mesh, SurfaceBlock block, int triangle)
-        => (uint)triangle < (uint)mesh.TriSurface.Count
-            && mesh.TriSurface[triangle] == block.Index
+    private static bool BelongsToBlock(SolidMesh mesh, SurfaceBlock block, TriangleId triangle)
+        => (uint)triangle.Value < (uint)mesh.TriSurface.Count
+            && mesh.TriSurface[triangle] == block.Index.Value
             && !mesh.DeletedTriangles.Contains(triangle);
 
     private static bool TryBuildBoundaryRings(
-        SolidMesh mesh, List<int> boundaryEdges, out List<int[]> rings)
+        SolidMesh mesh, List<HalfEdgeId> boundaryEdges, out List<HalfEdgeId[]> rings)
     {
         rings = [];
         var remaining = new BitSet(mesh.TriangleCount * 3);
-        foreach (int edge in boundaryEdges) remaining.Set(edge);
+        foreach (var edge in boundaryEdges) remaining.Set(edge);
         var visited = new BitSet(mesh.TriangleCount * 3);
-        foreach (int start in boundaryEdges)
+        foreach (var start in boundaryEdges)
         {
             if (visited.Contains(start))
                 continue;
 
-            var ring = new List<int>();
-            int current = start;
+            var ring = new List<HalfEdgeId>();
+            var current = start;
             int guard = boundaryEdges.Count + 1;
             while (guard-- > 0 && !visited.Contains(current))
             {
                 visited.Set(current);
                 remaining.Unset(current);
                 ring.Add(current);
-                int destination = mesh.DestVertex(current);
+                var destination = mesh.DestVertex(current);
                 if (destination == mesh.OriginVertex(start))
                     break;
 
-                int breakEdge = mesh.Twin(current);
-                int next = mesh.Twin(SolidMesh.PrevInTriangle(breakEdge));
+                var breakEdge = mesh.Twin(current);
+                var next = mesh.Twin(SolidMesh.PrevInTriangle(breakEdge));
                 while (next != breakEdge && !remaining.Contains(next))
                     next = mesh.Twin(SolidMesh.PrevInTriangle(next));
                 if (next == breakEdge)
@@ -505,7 +504,7 @@ public static class SurfaceIngest
     private static void RollbackEmptyBlock(
         SolidMesh mesh, SurfaceBlock block, int generatedVertexCount)
     {
-        foreach (int triangle in block.TriangleIndices.ToArray())
+        foreach (var triangle in block.TriangleIndices.ToArray())
             mesh.DeleteTriangle(triangle);
         mesh.Blocks.RemoveAt(block.Index);
         mesh.TruncateGeneratedVertices(generatedVertexCount);
@@ -522,28 +521,27 @@ public static class SurfaceIngest
     {
         var componentOfTriangle = new int[mesh.TriangleCount];
         Array.Fill(componentOfTriangle, -1);
-        var components = new List<List<int>>();
-        var queue = new Queue<int>();
+        var components = new List<List<TriangleId>>();
+        var queue = new Queue<TriangleId>();
 
-        foreach (int seed in block.TriangleIndices)
+        foreach (var seed in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(seed) || componentOfTriangle[seed] >= 0)
                 continue;
             int component = components.Count;
-            var triangles = new List<int>();
+            var triangles = new List<TriangleId>();
             components.Add(triangles);
             componentOfTriangle[seed] = component;
             queue.Enqueue(seed);
-            while (queue.TryDequeue(out int triangle))
+            while (queue.TryDequeue(out var triangle))
             {
                 triangles.Add(triangle);
-                int baseEdge = triangle * 3;
                 for (int corner = 0; corner < 3; corner++)
                 {
-                    int neighbor = SolidMesh.TriangleOf(mesh.Twin(baseEdge + corner));
-                    if ((uint)neighbor >= (uint)componentOfTriangle.Length
+                    var neighbor = SolidMesh.TriangleOf(mesh.Twin(triangle.Edge(corner)));
+                    if ((uint)neighbor.Value >= (uint)componentOfTriangle.Length
                         || componentOfTriangle[neighbor] >= 0
-                        || mesh.TriSurface[neighbor] != block.Index
+                        || mesh.TriSurface[neighbor] != block.Index.Value
                         || mesh.IsGhostTriangle(neighbor))
                         continue;
                     componentOfTriangle[neighbor] = component;
@@ -574,11 +572,11 @@ public static class SurfaceIngest
         {
             var patch = new SurfaceBlock
             {
-                Index = mesh.Blocks.Count,
+                Index = new BlockId(mesh.Blocks.Count),
                 SourceSurfaceIndex = block.SourceSurfaceIndex,
                 OriginBuildingPartIndex = block.OriginBuildingPartIndex,
                 SurfaceType = block.SurfaceType,
-                Start = components[component].Min(),
+                Start = new TriangleId(components[component].Min(static t => t.Value)),
                 Plane = block.Plane,
                 ReclassifiedFromRoof = block.ReclassifiedFromRoof,
             };
@@ -602,30 +600,29 @@ public static class SurfaceIngest
         {
             var patch = blocks[component];
             var movedGhosts = new BitSet(mesh.TriangleCount);
-            foreach (int triangle in components[component])
+            foreach (var triangle in components[component])
             {
-                int baseEdge = triangle * 3;
                 for (int corner = 0; corner < 3; corner++)
                 {
-                    int neighbor = SolidMesh.TriangleOf(mesh.Twin(baseEdge + corner));
+                    var neighbor = SolidMesh.TriangleOf(mesh.Twin(triangle.Edge(corner)));
                     if (mesh.IsGhostTriangle(neighbor))
                         movedGhosts.Set(neighbor);
                 }
                 mesh.ReassignTriangleSurface(triangle, patch.Index);
             }
             foreach (int ghost in movedGhosts)
-                mesh.ReassignTriangleSurface(ghost, patch.Index);
+                mesh.ReassignTriangleSurface(new TriangleId(ghost), patch.Index);
             patch.Count = patch.TriangleIndices.Count;
         }
         block.Count = block.TriangleIndices.Count;
 
         void DistributeRingStarts(
-            List<int> source,
-            Func<SurfaceBlock, List<int>> destination)
+            List<HalfEdgeId> source,
+            Func<SurfaceBlock, List<HalfEdgeId>> destination)
         {
             var starts = source.ToArray();
             source.Clear();
-            foreach (int start in starts)
+            foreach (var start in starts)
             {
                 int component = componentOfTriangle[SolidMesh.TriangleOf(start)];
                 if ((uint)component >= (uint)blocks.Length)
@@ -647,7 +644,7 @@ public static class SurfaceIngest
     /// zwei "getrennte" Komponenten fallen).
     /// </summary>
     private static void MergeComponentsSharingARing(
-        SolidMesh mesh, SurfaceBlock block, int[] componentOfTriangle, List<List<int>> components)
+        SolidMesh mesh, SurfaceBlock block, int[] componentOfTriangle, List<List<TriangleId>> components)
     {
         var parent = new int[components.Count];
         for (int i = 0; i < parent.Length; i++) parent[i] = i;
@@ -663,9 +660,9 @@ public static class SurfaceIngest
             if (a != b) parent[b] = a;
         }
 
-        foreach (int start in block.BoundaryRingStarts)
+        foreach (var start in block.BoundaryRingStarts)
         {
-            int current = start;
+            var current = start;
             int firstComponent = componentOfTriangle[SolidMesh.TriangleOf(current)];
             int guard = block.TriangleIndices.Count + 2;
             do
@@ -678,7 +675,7 @@ public static class SurfaceIngest
 
         var oldToNew = new int[components.Count];
         var rootToNewIndex = new Dictionary<int, int>();
-        var merged = new List<List<int>>();
+        var merged = new List<List<TriangleId>>();
         for (int i = 0; i < components.Count; i++)
         {
             int root = Find(i);
@@ -706,10 +703,10 @@ public static class SurfaceIngest
         components.AddRange(merged);
     }
 
-    private static Int128 SignedArea2(SolidMesh mesh, int[] ring)
+    private static Int128 SignedArea2(SolidMesh mesh, HalfEdgeId[] ring)
     {
         Int128 area = 0;
-        foreach (int edge in ring)
+        foreach (var edge in ring)
         {
             var a = mesh.GetSessionGridPoint(mesh.OriginVertex(edge));
             var b = mesh.GetSessionGridPoint(mesh.DestVertex(edge));

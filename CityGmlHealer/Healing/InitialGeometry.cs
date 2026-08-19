@@ -7,8 +7,12 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlHealer.Healing;
 
-/// <summary>Ergebnis von Phase 1 je Fläche: Ebene und Ringe aus globalen Originalpunkt-Indizes.</summary>
-public sealed record VertexRing(int[] Vertices, int[] OriginalPointIndices);
+/// <summary>Ergebnis von Phase 1 je Fläche: Ebene und Ringe aus globalen Originalpunkt-Indizes.
+/// <paramref name="OriginalPointIndices"/> bleibt bewusst roher <c>int[]</c> (statt <see cref="PointIndex"/>[]):
+/// die weitverbreitete <c>&gt;= 0</c>-Sentinel-Prüfung "hat dieser Vertex hier eine echte
+/// Originalkoordinate" bleibt dadurch unverändert lesbar, während <see cref="Vertices"/> -- die weitaus
+/// häufiger verwechselbare Identität -- als <see cref="VertexId"/>[] typsicher ist.</summary>
+public sealed record VertexRing(VertexId[] Vertices, int[] OriginalPointIndices);
 public sealed record SurfacePolygonData(VertexRing Exterior, VertexRing[] Holes);
 
 /// <summary>
@@ -129,12 +133,12 @@ public static class InitialGeometry
         int end = buildingPart.PosListPointIndices[globalPosList + 1];
         if (end - start < 3) return false;
 
-        var vertices = new int[end - start];
+        var vertices = new VertexId[end - start];
         var originals = new int[end - start];
         for (int localPointIndex = start; localPointIndex < end; localPointIndex++)
         {
             int originalIndex = pointOffset + localPointIndex;
-            vertices[localPointIndex - start] = vertexMap.VertexOfPoint[originalIndex];
+            vertices[localPointIndex - start] = new VertexId(vertexMap.VertexOfPoint[originalIndex]);
             originals[localPointIndex - start] = originalIndex;
             fitIndices.Set(originalIndex);
             sourceIndices.Set(originalIndex);

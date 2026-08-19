@@ -36,26 +36,27 @@ namespace CityGmlHealer.Mesh;
 /// </summary>
 public sealed partial class SolidMesh
 {
-    private readonly List<(int a, int b)> _transversalEdges = new(16);
+    private readonly List<(VertexId a, VertexId b)> _transversalEdges = new(16);
+    // Reine 0-basierte Indizes IN _transversalEdges (kein Mesh-Identitätstyp).
     private readonly Queue<int> _flipQueue = new(16);
     private readonly HashSet<int> _flipQueued = new(16);
-    private readonly Queue<int> _delaunayQueue = new(16);
-    private readonly HashSet<int> _delaunayQueued = new(16);
+    private readonly Queue<HalfEdgeId> _delaunayQueue = new(16);
+    private readonly HashSet<HalfEdgeId> _delaunayQueued = new(16);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int SkipGhost(int halfEdge)
+    private HalfEdgeId SkipGhost(HalfEdgeId halfEdge)
     {
-        while (DestVertex(halfEdge) == GhostVertex) halfEdge = RightOf(halfEdge);
+        while (DestVertex(halfEdge) == VertexId.Ghost) halfEdge = RightOf(halfEdge);
         return halfEdge;
     }
 
-    /// <summary>Findet den aktuell fixierten Halbkantenindex zwischen zwei Vertices (in welcher Richtung auch immer das Fixed-Bit sitzt), oder -1.</summary>
-    public int FindFixedEdge(int a, int b)
+    /// <summary>Findet den aktuell fixierten Halbkantenindex zwischen zwei Vertices (in welcher Richtung auch immer das Fixed-Bit sitzt), oder <see cref="HalfEdgeId.None"/>.</summary>
+    public HalfEdgeId FindFixedEdge(VertexId a, VertexId b)
     {
-        int e = FindEdge(a, b);
+        var e = FindEdge(a, b);
         if (IsFixed(e)) return e;
-        int twin = Twin(e);
-        return IsFixed(twin) ? twin : -1;
+        var twin = Twin(e);
+        return IsFixed(twin) ? twin : HalfEdgeId.None;
     }
 
     /// <summary>
@@ -63,10 +64,10 @@ public sealed partial class SolidMesh
     /// per Stern-Rotation um <paramref name="a"/>. Kanten-Ids sind rein positionell -- ein Flip
     /// verschiebt eine Kante ggf. auf einen anderen Slot, ihr Vertex-Paar bleibt aber stabil.
     /// </summary>
-    private int FindEdge(int a, int b)
+    private HalfEdgeId FindEdge(VertexId a, VertexId b)
     {
-        int start = SkipGhost(_vertexIncident[a]);
-        int curr = start;
+        var start = SkipGhost(_vertexIncident[a]);
+        var curr = start;
         int guard = TriangleCount + 16;
         do
         {
@@ -83,11 +84,11 @@ public sealed partial class SolidMesh
     /// einzufügen. Schlägt das fehl, weil eine kreuzende Kante bereits selbst fixiert ist (echter
     /// Kantenschnitt), nutzt <see cref="TryConstrainSegmentSnapped"/> stattdessen Phase 2.
     /// </summary>
-    public bool TryConstrainSegment(int source, int target) => TryConstrainSegmentCore(source, target, out _);
+    public bool TryConstrainSegment(VertexId source, VertexId target) => TryConstrainSegmentCore(source, target, out _);
 
-    private bool TryConstrainSegmentCore(int source, int target, out int blockingFixedEdge)
+    private bool TryConstrainSegmentCore(VertexId source, VertexId target, out HalfEdgeId blockingFixedEdge)
     {
-        blockingFixedEdge = -1;
+        blockingFixedEdge = HalfEdgeId.None;
         if (source == target) return true;
 
         var src = _gridPointOf[source];
@@ -100,7 +101,7 @@ public sealed partial class SolidMesh
 
         if (_transversalEdges.Count > 0 && !TryClearSegmentPath(src, tgt))
         {
-            blockingFixedEdge = -1;
+            blockingFixedEdge = HalfEdgeId.None;
             return false;
         }
 
@@ -121,7 +122,7 @@ public sealed partial class SolidMesh
 
         EnforceDelaunay();
 
-        if (done) blockingFixedEdge = -1;
+        if (done) blockingFixedEdge = HalfEdgeId.None;
         return done;
     }
 
@@ -135,13 +136,13 @@ public sealed partial class SolidMesh
     /// </summary>
     private bool GetTransversalsAndConstrainCollinear(
         Vector128<long> src, Vector128<long> tgt,
-        int source, int target, out bool skippedConstraint, out int blockingFixedEdge)
+        VertexId source, VertexId target, out bool skippedConstraint, out HalfEdgeId blockingFixedEdge)
     {
         skippedConstraint = false;
-        blockingFixedEdge = -1;
+        blockingFixedEdge = HalfEdgeId.None;
         int guard = (TriangleCount * 2) + 16;
         bool onVertex = true;
-        int currRight = -1;
+        var currRight = HalfEdgeId.None;
 
         while (guard-- > 0)
         {
@@ -155,7 +156,7 @@ public sealed partial class SolidMesh
                 }
             }
 
-            int dest = DestVertex(currRight);
+            var dest = DestVertex(currRight);
             if (dest == target) return true;
 
             int sign = DeterminantSign(_gridPointOf[dest], src, tgt);
@@ -169,8 +170,8 @@ public sealed partial class SolidMesh
                 continue;
             }
 
-            int exitSide = sign > 0 ? currRight : NextInTriangle(currRight);
-            int entrySide = Twin(exitSide);
+            var exitSide = sign > 0 ? currRight : NextInTriangle(currRight);
+            var entrySide = Twin(exitSide);
 
             // Segment-Walk hat die Hülle getroffen, bevor target erreicht wurde: Constraint ist
             // unvollständig. Früher soft-success bei _transversalEdges.Count > 0 erzeugte stille
@@ -185,7 +186,7 @@ public sealed partial class SolidMesh
             else
             {
                 skippedConstraint = true;
-                if (blockingFixedEdge < 0)
+                if (blockingFixedEdge == HalfEdgeId.None)
                     blockingFixedEdge = IsFixed(exitSide) ? exitSide : entrySide;
             }
 
@@ -204,10 +205,10 @@ public sealed partial class SolidMesh
     /// ausgehende Kante relativ zur Richtung src→tgt (oder eine kollineare Kante in derselben
     /// Richtung). Ghost-adjazente Kanten werden bei der Stern-Rotation übersprungen.
     /// </summary>
-    private bool TryFindRightIncident(int vertex, Vector128<long> src, Vector128<long> tgt, out int right)
+    private bool TryFindRightIncident(VertexId vertex, Vector128<long> src, Vector128<long> tgt, out HalfEdgeId right)
     {
-        int start = SkipGhost(_vertexIncident[vertex]);
-        int curr = start;
+        var start = SkipGhost(_vertexIncident[vertex]);
+        var curr = start;
         var currSrc = _gridPointOf[OriginVertex(curr)];
         var currTgt = _gridPointOf[DestVertex(curr)];
         int startOrientation = GetOrientation(src, tgt, currSrc, currTgt, out bool startSameDir);
@@ -283,11 +284,12 @@ public sealed partial class SolidMesh
                 if (!OtherCrossesLine(src, tgt, pa, pb))
                     continue;
 
-                int edge = FindEdge(va, vb);
-                if (FlipSide(edge, delaunay: false, out int newEdge))
+                var edge = FindEdge(va, vb);
+                if (FlipSide(edge, delaunay: false, out var newEdge))
                 {
                     progress++;
-                    int nva = OriginVertex(newEdge), nvb = DestVertex(newEdge);
+                    var nva = OriginVertex(newEdge);
+                    var nvb = DestVertex(newEdge);
                     _transversalEdges[idx] = (nva, nvb);
                     if (OtherCrossesLine(src, tgt, _gridPointOf[nva], _gridPointOf[nvb]) && _flipQueued.Add(idx))
                     {
@@ -312,25 +314,25 @@ public sealed partial class SolidMesh
     /// die rohen Eckwerte an den Slots <paramref name="edge"/>/Twin (siehe <see cref="SolidMesh"/>-Typ-Doku)
     /// -- kein Next/Prev-Umweg nötig, um den Apex zu finden.
     /// </summary>
-    private bool FlipSide(int edge, bool delaunay, out int newDiagonal)
+    private bool FlipSide(HalfEdgeId edge, bool delaunay, out HalfEdgeId newDiagonal)
     {
-        int t1 = TriangleOf(edge);
-        int twinEdge = Twin(edge);
-        int t2 = TriangleOf(twinEdge);
+        var t1 = TriangleOf(edge);
+        var twinEdge = Twin(edge);
+        var t2 = TriangleOf(twinEdge);
 
-        newDiagonal = -1;
+        newDiagonal = HalfEdgeId.None;
 
         if (IsFixed(edge) || IsFixed(twinEdge) || t1 == t2 || IsGhostTriangle(t1) || IsGhostTriangle(t2))
             return false;
 
-        int eBC = NextInTriangle(edge);
-        int eCA = PrevInTriangle(edge);
-        int eAD = NextInTriangle(twinEdge);
-        int eDB = PrevInTriangle(twinEdge);
+        var eBC = NextInTriangle(edge);
+        var eCA = PrevInTriangle(edge);
+        var eAD = NextInTriangle(twinEdge);
+        var eDB = PrevInTriangle(twinEdge);
 
-        int a = OriginVertex(edge), b = DestVertex(edge);
-        int c = _triVerts[edge];
-        int d = _triVerts[twinEdge];
+        var a = OriginVertex(edge); var b = DestVertex(edge);
+        var c = new VertexId(_triVerts[edge]);
+        var d = new VertexId(_triVerts[twinEdge]);
 
         var pa = _gridPointOf[a]; var pb = _gridPointOf[b]; var pc = _gridPointOf[c]; var pd = _gridPointOf[d];
 
@@ -343,30 +345,30 @@ public sealed partial class SolidMesh
             if (!(IsCCW(pc, pa, pd) && IsCCW(pd, pb, pc))) return false;
         }
 
-        int twinBC = Twin(eBC);
-        int twinCA = Twin(eCA);
-        int twinAD = Twin(eAD);
-        int twinDB = Twin(eDB);
+        var twinBC = Twin(eBC);
+        var twinCA = Twin(eCA);
+        var twinAD = Twin(eAD);
+        var twinDB = Twin(eDB);
         bool fixedBC = IsFixed(eBC);
         bool fixedCA = IsFixed(eCA);
         bool fixedAD = IsFixed(eAD);
         bool fixedDB = IsFixed(eDB);
 
-        int t1Base = t1 * 3;
-        int t2Base = t2 * 3;
+        int t1Base = t1.Edge(0);
+        int t2Base = t2.Edge(0);
 
         // Neue Diagonale d-c: t1'=(a,d,c) [gegenüber a die Kante d-c], t2'=(b,c,d).
         _triVerts[t1Base + 0] = a; _triVerts[t1Base + 1] = d; _triVerts[t1Base + 2] = c;
         _triVerts[t2Base + 0] = b; _triVerts[t2Base + 1] = c; _triVerts[t2Base + 2] = d;
 
         // t1: Ecke0(a) gegenüber d->c, Ecke1(d) gegenüber c->a, Ecke2(c) gegenüber a->d.
-        int newDC = t1Base + 0;
-        int newCA = t1Base + 1;
-        int newAD = t1Base + 2;
+        HalfEdgeId newDC = new(t1Base + 0);
+        HalfEdgeId newCA = new(t1Base + 1);
+        HalfEdgeId newAD = new(t1Base + 2);
         // t2: Ecke0(b) gegenüber c->d, Ecke1(c) gegenüber d->b, Ecke2(d) gegenüber b->c.
-        int newCD = t2Base + 0;
-        int newDB = t2Base + 1;
-        int newBC = t2Base + 2;
+        HalfEdgeId newCD = new(t2Base + 0);
+        HalfEdgeId newDB = new(t2Base + 1);
+        HalfEdgeId newBC = new(t2Base + 2);
 
         SetTwin(newDC, newCD);
         SetTwin(newCA, twinCA);
@@ -398,7 +400,7 @@ public sealed partial class SolidMesh
         return true;
     }
 
-    private void EnqueueDelaunayCheck(int edge)
+    private void EnqueueDelaunayCheck(HalfEdgeId edge)
     {
         if (_delaunayQueued.Add(edge)) _delaunayQueue.Enqueue(edge);
     }
@@ -406,7 +408,7 @@ public sealed partial class SolidMesh
     /// <summary>Arbeitet die von <see cref="FlipSide"/> befüllte Warteschlange ab, bis lokal wieder überall die Delaunay-Bedingung gilt (außerhalb fixierter Kanten).</summary>
     private void EnforceDelaunay()
     {
-        while (_delaunayQueue.TryDequeue(out int e))
+        while (_delaunayQueue.TryDequeue(out var e))
         {
             _delaunayQueued.Remove(e);
             FlipSide(e, delaunay: true, out _);
@@ -420,7 +422,7 @@ public sealed partial class SolidMesh
     /// eingefügt wird. Läuft iterativ von <paramref name="source"/> Richtung <paramref name="target"/>,
     /// materialisiert bei jedem Blocker einen neuen Punkt und macht von dort weiter.
     /// </summary>
-    public bool TryConstrainSegmentSnapped(int source, int target)
+    public bool TryConstrainSegmentSnapped(VertexId source, VertexId target)
     {
         int guard = (TriangleCount * 2) + 16;
 
@@ -429,13 +431,13 @@ public sealed partial class SolidMesh
             if (guard-- <= 0)
                 return false;
 
-            if (TryConstrainSegmentCore(source, target, out int blockingFixedEdge))
+            if (TryConstrainSegmentCore(source, target, out var blockingFixedEdge))
                 return true;
 
-            if (blockingFixedEdge < 0)
+            if (blockingFixedEdge == HalfEdgeId.None)
                 return false;
 
-            if (!TryInsertSteinerPointOnEdge(blockingFixedEdge, source, target, out int p))
+            if (!TryInsertSteinerPointOnEdge(blockingFixedEdge, source, target, out var p))
                 return false;
 
             if (!TryConstrainSegmentCore(source, p, out _))
@@ -459,14 +461,14 @@ public sealed partial class SolidMesh
     /// dann einfach schon auf dieser Kante) wird stattdessen DIESE Kante gesplittet, kein
     /// entartetes Dreieck entsteht dadurch je.
     /// </summary>
-    private bool TryInsertSteinerPointOnEdge(int blockingEdge, int source, int target, out int newVertex)
+    private bool TryInsertSteinerPointOnEdge(HalfEdgeId blockingEdge, VertexId source, VertexId target, out VertexId newVertex)
     {
-        newVertex = -1;
+        newVertex = VertexId.Ghost;
 
         var src = _gridPointOf[source];
         var tgt = _gridPointOf[target];
-        int a = OriginVertex(blockingEdge);
-        int b = DestVertex(blockingEdge);
+        var a = OriginVertex(blockingEdge);
+        var b = DestVertex(blockingEdge);
         var edgeSrc = _gridPointOf[a];
         var edgeTgt = _gridPointOf[b];
 
@@ -475,7 +477,7 @@ public sealed partial class SolidMesh
 
         // Kollision mit einem der vier Quadrat-Eckpunkte -> auf den vorhandenen Vertex einrasten
         // statt einen (geometrisch identischen) neuen anzulegen.
-        int twinEdge = Twin(blockingEdge);
+        var twinEdge = Twin(blockingEdge);
 
         // Die Kanten-/Delaunay-Flips zwischen der Entdeckung von blockingEdge (in
         // GetTransversalsAndConstrainCollinear) und diesem Aufruf (TryClearSegmentPath/
@@ -490,8 +492,8 @@ public sealed partial class SolidMesh
         if (IsGhostTriangle(TriangleOf(blockingEdge)) || IsGhostTriangle(TriangleOf(twinEdge)))
             return false;
 
-        int c = _triVerts[blockingEdge];
-        int d = _triVerts[twinEdge];
+        var c = new VertexId(_triVerts[blockingEdge]);
+        var d = new VertexId(_triVerts[twinEdge]);
         var pc = _gridPointOf[c];
         var pd = _gridPointOf[d];
         if (snapped == edgeSrc) { newVertex = a; return true; }
@@ -512,13 +514,13 @@ public sealed partial class SolidMesh
         // Kollinear mit genau einer Nachbarkante -> DIESE Kante splitten statt der urspruenglich
         // blockierenden. Reihenfolge/Wahl ist beliebig, falls (exotisch) mehrere gleichzeitig 0 sind --
         // das kann nur bei snapped==c oder snapped==d passieren, was die Guards oben bereits abfangen.
-        int redirectEdge = signAvc == 0 ? PrevInTriangle(blockingEdge)
+        var redirectEdge = signAvc == 0 ? PrevInTriangle(blockingEdge)
             : signVbc == 0 ? NextInTriangle(blockingEdge)
             : signBvd == 0 ? PrevInTriangle(twinEdge)
             : signVad == 0 ? NextInTriangle(twinEdge)
-            : -1;
+            : HalfEdgeId.None;
 
-        if (redirectEdge >= 0)
+        if (redirectEdge != HalfEdgeId.None)
         {
             // Die Nachbarseite der Umleitungskante muss real sein (Split setzt zwei echte Dreiecke
             // voraus) -- ist sie Ghost, ist der Punkt auf dem aktuellen Flaechenrand, dort bewusst
@@ -537,19 +539,19 @@ public sealed partial class SolidMesh
     }
 
     /// <summary>Materialisiert einen neuen Steiner-Vertex: Rasterpunkt -> 3D über die aktuelle Sitzungs-Ebene, neuer globaler Punktindex, sofort für die Sitzung registriert.</summary>
-    private int AppendSteinerVertex(Vector128<long> gridPoint)
+    private VertexId AppendSteinerVertex(Vector128<long> gridPoint)
     {
         var local2d = _sessionGrid.ToDouble(gridPoint);
         var global3d = _sessionPlane.ProjectToGlobal(local2d);
-        int v = AddGeneratedVertex(global3d);
+        var v = AddGeneratedVertex(global3d);
         RegisterGridPoint(v, gridPoint);
         return v;
     }
 
     /// <summary>Normalisiert auf die tatsächlich fixierte Richtung von <paramref name="edge"/> und delegiert an <see cref="SplitEdgeAtVertex"/>.</summary>
-    private void SplitFixedEdgeAt(int edge, int v)
+    private void SplitFixedEdgeAt(HalfEdgeId edge, VertexId v)
     {
-        int e = IsFixed(edge) ? edge : Twin(edge);
+        var e = IsFixed(edge) ? edge : Twin(edge);
         SplitEdgeAtVertex(e, v);
     }
 
@@ -560,26 +562,26 @@ public sealed partial class SolidMesh
     /// <c>(b,a,Ghost)</c> erzeugt dieselbe Verdrahtung automatisch zwei Real- und zwei Ghost-Dreiecke,
     /// ohne einen Sonderfall in der Gegenüber-Ecke-Logik zu benötigen.
     /// </summary>
-    private (int first, int second) SplitEdgeAtVertex(int e, int v)
+    private (HalfEdgeId first, HalfEdgeId second) SplitEdgeAtVertex(HalfEdgeId e, VertexId v)
     {
-        int twinE = Twin(e);
+        var twinE = Twin(e);
 
-        int t1 = TriangleOf(e);
-        int t2 = TriangleOf(twinE);
+        var t1 = TriangleOf(e);
+        var t2 = TriangleOf(twinE);
 
-        int eBC = NextInTriangle(e);
-        int eCA = PrevInTriangle(e);
-        int eAD = NextInTriangle(twinE);
-        int eDB = PrevInTriangle(twinE);
+        var eBC = NextInTriangle(e);
+        var eCA = PrevInTriangle(e);
+        var eAD = NextInTriangle(twinE);
+        var eDB = PrevInTriangle(twinE);
 
-        int a = OriginVertex(e), b = DestVertex(e);
-        int c = _triVerts[e];
-        int d = _triVerts[twinE];
+        var a = OriginVertex(e); var b = DestVertex(e);
+        var c = new VertexId(_triVerts[e]);
+        var d = new VertexId(_triVerts[twinE]);
 
-        int twinBC = Twin(eBC);
-        int twinCA = Twin(eCA);
-        int twinAD = Twin(eAD);
-        int twinDB = Twin(eDB);
+        var twinBC = Twin(eBC);
+        var twinCA = Twin(eCA);
+        var twinAD = Twin(eAD);
+        var twinDB = Twin(eDB);
         bool fixedBC = IsFixed(eBC);
         bool fixedCA = IsFixed(eCA);
         bool fixedAD = IsFixed(eAD);
@@ -589,11 +591,11 @@ public sealed partial class SolidMesh
 
         // t3 = (v,b,c), t4 = (v,a,d) -- dieselbe Vertex-Wahl wie im Vorgänger, hier nur unter der
         // "gegenüber Ecke i"-Konvention neu verdrahtet.
-        int t3Base = AllocateTriangle(v, b, c, -1, -1, -1, _sessionSurface);
-        int t4Base = AllocateTriangle(v, a, d, -1, -1, -1, _sessionSurface);
+        var t3Base = AllocateTriangle(v, b, c, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
+        var t4Base = AllocateTriangle(v, a, d, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
 
-        int t1Base = t1 * 3;
-        int t2Base = t2 * 3;
+        int t1Base = t1.Edge(0);
+        int t2Base = t2.Edge(0);
 
         // t1' = (a,v,c): Ecke0(a) gegenüber v->c, Ecke1(v) gegenüber c->a, Ecke2(c) gegenüber a->v.
         _triVerts[t1Base + 0] = a; _triVerts[t1Base + 1] = v; _triVerts[t1Base + 2] = c;
@@ -604,21 +606,21 @@ public sealed partial class SolidMesh
         // t4 = (v,a,d) [bereits gesetzt]: Ecke0(v) gegenüber a->d (= aussen, war eAD), Ecke1(a)
         // gegenüber d->v, Ecke2(d) gegenüber v->a.
 
-        int t1_VC = t1Base + 0; // gegenüber a: v->c
-        int t1_CA = t1Base + 1; // gegenüber v: c->a (aussen, war eCA)
-        int t1_AV = t1Base + 2; // gegenüber c: a->v
+        HalfEdgeId t1_VC = new(t1Base + 0); // gegenüber a: v->c
+        HalfEdgeId t1_CA = new(t1Base + 1); // gegenüber v: c->a (aussen, war eCA)
+        HalfEdgeId t1_AV = new(t1Base + 2); // gegenüber c: a->v
 
-        int t2_VD = t2Base + 0; // gegenüber b: v->d
-        int t2_DB = t2Base + 1; // gegenüber v: d->b (aussen, war eDB)
-        int t2_BV = t2Base + 2; // gegenüber d: b->v
+        HalfEdgeId t2_VD = new(t2Base + 0); // gegenüber b: v->d
+        HalfEdgeId t2_DB = new(t2Base + 1); // gegenüber v: d->b (aussen, war eDB)
+        HalfEdgeId t2_BV = new(t2Base + 2); // gegenüber d: b->v
 
-        int t3_BC = t3Base + 0; // gegenüber v: b->c (aussen, war eBC)
-        int t3_CV = t3Base + 1; // gegenüber b: c->v
-        int t3_VB = t3Base + 2; // gegenüber c: v->b
+        HalfEdgeId t3_BC = t3Base;              // gegenüber v: b->c (aussen, war eBC)
+        HalfEdgeId t3_CV = t3Base.WithCorner(1); // gegenüber b: c->v
+        HalfEdgeId t3_VB = t3Base.WithCorner(2); // gegenüber c: v->b
 
-        int t4_AD = t4Base + 0; // gegenüber v: a->d (aussen, war eAD)
-        int t4_DV = t4Base + 1; // gegenüber a: d->v
-        int t4_VA = t4Base + 2; // gegenüber d: v->a
+        HalfEdgeId t4_AD = t4Base;              // gegenüber v: a->d (aussen, war eAD)
+        HalfEdgeId t4_DV = t4Base.WithCorner(1); // gegenüber a: d->v
+        HalfEdgeId t4_VA = t4Base.WithCorner(2); // gegenüber d: v->a
 
         SetTwin(t1_CA, twinCA);
         SetTwin(t3_BC, twinBC);

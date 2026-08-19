@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -19,12 +19,6 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 internal static class BlockPlaneRefit
 {
-    /// <summary>
-    /// Residuum-Schwelle für den Ausnahme-Split: deutlich über normalem Plane-Fit-Rauschen.
-    /// Darunter bleibt die Wall ungesplittet (normale CR-Pfad).
-    /// </summary>
-    private const double WallSplitMinResidualMeters = 0.08;
-
     public static int RefitFromMesh(in Precision precision, SolidMesh mesh, HealingLog? log = null)
     {
         int updated = RefitAllBlockPlanes(in precision, mesh);
@@ -193,7 +187,7 @@ internal static class BlockPlaneRefit
     /// grössere Offsets erzeugen — die heilen wir nicht erzwingen (Fail-Closed / SV).
     /// </summary>
     private static double WallUnifyMaxResidual(in Precision precision)
-        => Math.Clamp(precision.PlaneThreshold, 0.01, 0.03);
+        => HealingTolerances.WallUnifyMaxResidual(in precision);
 
     private static int CandidateScore(SurfaceBlock b)
     {
@@ -217,15 +211,14 @@ internal static class BlockPlaneRefit
     {
         double max = 0;
         var seen = new BitSet(mesh.VertexCount);
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseV = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
-                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
+                if (v == VertexId.Ghost || !seen.Add(v))
                     continue;
                 max = Math.Max(max,
                     Math.Abs(Vector256.Dot(n, mesh.GetSearchPoint(v)) - d));
@@ -241,15 +234,14 @@ internal static class BlockPlaneRefit
         foreach (int bi in blockIndices)
         {
             var block = mesh.Blocks[bi];
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(triangle))
                     continue;
-                int baseV = triangle * 3;
                 for (int c = 0; c < 3; c++)
                 {
-                    int v = mesh.TriVerts[baseV + c];
-                    if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                    var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
+                    if (v == VertexId.Ghost || !seen.Add(v))
                         continue;
                     list.Add(mesh.GetSearchPoint(v));
                 }
@@ -280,7 +272,7 @@ internal static class BlockPlaneRefit
         int updated = 0;
         var pointScratch = new Vector256<double>[Math.Max(8, mesh.VertexCount)];
         var seen = new BitSet(mesh.VertexCount);
-        double maxAcceptable = Math.Max(precision.PlaneThreshold * 10.0, 0.05);
+        double maxAcceptable = HealingTolerances.BlockRefitMaxAcceptable(in precision);
         var strict = new Precision(
             precision.Decimals, precision.PointThreshold, precision.PlaneThreshold,
             maxPlaneOutlierRatio: 0.0);
@@ -345,9 +337,9 @@ internal static class BlockPlaneRefit
     public static int SplitNonPlanarWallsException(
         in Precision precision, SolidMesh mesh, HealingLog? log)
     {
-        double splitThr = Math.Max(WallSplitMinResidualMeters, precision.PlaneThreshold * 8.0);
+        double splitThr = HealingTolerances.WallSplitMinResidual(in precision);
         double coplanarDot = 0.99;
-        double coplanarD = Math.Max(precision.PlaneThreshold * 4.0, 0.04);
+        double coplanarD = HealingTolerances.WallSplitCoplanarDistance(in precision);
         int splitEvents = 0;
 
         int originalBlockCount = mesh.Blocks.Count;
@@ -360,8 +352,8 @@ internal static class BlockPlaneRefit
             if (block.WallPlaneSplitException)
                 continue;
 
-            var realTris = new List<int>();
-            foreach (int t in block.TriangleIndices)
+            var realTris = new List<TriangleId>();
+            foreach (var t in block.TriangleIndices)
             {
                 if (!mesh.IsGhostTriangle(t))
                     realTris.Add(t);
@@ -419,7 +411,7 @@ internal static class BlockPlaneRefit
                 }
             }
 
-            var groups = new Dictionary<int, List<int>>();
+            var groups = new Dictionary<int, List<TriangleId>>();
             for (int i = 0; i < realTris.Count; i++)
             {
                 int r = Find(i);
@@ -441,11 +433,11 @@ internal static class BlockPlaneRefit
                 var patchTris = ordered[g];
                 var patch = new SurfaceBlock
                 {
-                    Index = mesh.Blocks.Count,
+                    Index = new BlockId(mesh.Blocks.Count),
                     SourceSurfaceIndex = block.SourceSurfaceIndex,
                     OriginBuildingPartIndex = block.OriginBuildingPartIndex,
                     SurfaceType = block.SurfaceType,
-                    Start = patchTris.Min(),
+                    Start = new TriangleId(patchTris.Min(static t => t.Value)),
                     Plane = block.Plane,
                     ComponentId = block.ComponentId,
                     ReclassifiedFromRoof = block.ReclassifiedFromRoof,
@@ -459,19 +451,18 @@ internal static class BlockPlaneRefit
                 mesh.Blocks.Add(patch);
 
                 var movedGhosts = new BitSet(mesh.TriangleCount);
-                foreach (int triangle in patchTris)
+                foreach (var triangle in patchTris)
                 {
-                    int baseEdge = triangle * 3;
                     for (int corner = 0; corner < 3; corner++)
                     {
-                        int neighbor = SolidMesh.TriangleOf(mesh.Twin(baseEdge + corner));
+                        var neighbor = SolidMesh.TriangleOf(mesh.Twin(triangle.Edge(corner)));
                         if (mesh.IsGhostTriangle(neighbor))
                             movedGhosts.Set(neighbor);
                     }
                     mesh.ReassignTriangleSurface(triangle, patch.Index);
                 }
                 foreach (int ghost in movedGhosts)
-                    mesh.ReassignTriangleSurface(ghost, patch.Index);
+                    mesh.ReassignTriangleSurface(new TriangleId(ghost), patch.Index);
 
                 patch.Count = patch.TriangleIndices.Count;
                 if (!TryRebuildBoundaryRings(mesh, patch))
@@ -516,15 +507,14 @@ internal static class BlockPlaneRefit
     {
         double maxRes = 0;
         var seen = new BitSet(mesh.VertexCount);
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseV = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
-                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
+                if (v == VertexId.Ghost || !seen.Add(v))
                     continue;
                 maxRes = Math.Max(maxRes,
                     Math.Abs(block.Plane.DistanceToPoint(mesh.GetSearchPoint(v))));
@@ -544,19 +534,18 @@ internal static class BlockPlaneRefit
         block.InteriorBoundaryRingStarts.Clear();
 
         // Alle Rand-Halbkanten (Twin = Ghost oder anderer Surface-Block).
-        var boundaryEdges = new List<int>();
-        foreach (int triangle in block.TriangleIndices)
+        var boundaryEdges = new List<HalfEdgeId>();
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseE = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int edge = baseE + c;
-                int twin = mesh.Twin(edge);
-                int otherTri = SolidMesh.TriangleOf(twin);
+                var edge = triangle.Edge(c);
+                var twin = mesh.Twin(edge);
+                var otherTri = SolidMesh.TriangleOf(twin);
                 bool foreign = mesh.IsGhostTriangle(otherTri)
-                    || mesh.TriSurface[otherTri] != block.Index;
+                    || mesh.TriSurface[otherTri] != block.Index.Value;
                 if (foreign)
                     boundaryEdges.Add(edge);
             }
@@ -565,19 +554,19 @@ internal static class BlockPlaneRefit
             return false;
 
         // Ringe über Surface-Rand-Walk (nicht Ghost-NextBoundary — Inter-Patch ist Real–Real).
-        var remaining = new HashSet<int>(boundaryEdges);
+        var remaining = new HashSet<HalfEdgeId>(boundaryEdges);
         while (remaining.Count > 0)
         {
-            int start = -1;
-            foreach (int e in remaining)
+            var start = HalfEdgeId.None;
+            foreach (var e in remaining)
             {
                 start = e;
                 break;
             }
-            if (start < 0)
+            if (start == HalfEdgeId.None)
                 break;
-            var ring = new List<int>();
-            int current = start;
+            var ring = new List<HalfEdgeId>();
+            var current = start;
             int guard = boundaryEdges.Count + 4;
             bool closed = false;
             while (guard-- > 0)
@@ -585,9 +574,9 @@ internal static class BlockPlaneRefit
                 if (!remaining.Remove(current))
                     break;
                 ring.Add(current);
-                int dest = mesh.DestVertex(current);
-                int next = -1;
-                foreach (int cand in remaining)
+                var dest = mesh.DestVertex(current);
+                var next = HalfEdgeId.None;
+                foreach (var cand in remaining)
                 {
                     if (mesh.OriginVertex(cand) != dest)
                         continue;
@@ -595,12 +584,12 @@ internal static class BlockPlaneRefit
                     break;
                 }
                 // Auch bereits besuchte Startkante zum Schließen.
-                if (next < 0 && mesh.OriginVertex(start) == dest && ring.Count >= 3)
+                if (next == HalfEdgeId.None && mesh.OriginVertex(start) == dest && ring.Count >= 3)
                 {
                     closed = true;
                     break;
                 }
-                if (next < 0)
+                if (next == HalfEdgeId.None)
                     break;
                 current = next;
                 if (current == start)
@@ -618,12 +607,11 @@ internal static class BlockPlaneRefit
     }
 
     private static (Vector256<double> n, double d, bool ok) TryTriangleVerticalPlane(
-        SolidMesh mesh, int triangle)
+        SolidMesh mesh, TriangleId triangle)
     {
-        int baseV = triangle * 3;
-        var a = mesh.GetSearchPoint(mesh.TriVerts[baseV]);
-        var b = mesh.GetSearchPoint(mesh.TriVerts[baseV + 1]);
-        var c = mesh.GetSearchPoint(mesh.TriVerts[baseV + 2]);
+        var a = mesh.GetSearchPoint(new VertexId(mesh.TriVerts[triangle.Edge(0)]));
+        var b = mesh.GetSearchPoint(new VertexId(mesh.TriVerts[triangle.Edge(1)]));
+        var c = mesh.GetSearchPoint(new VertexId(mesh.TriVerts[triangle.Edge(2)]));
         var n = (b - a).CrossProduct(c - a);
         double nx = n[0], ny = n[1];
         double len = Math.Sqrt(nx * nx + ny * ny);
@@ -662,15 +650,14 @@ internal static class BlockPlaneRefit
     {
         count = 0;
         seen.Clear();
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseV = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
-                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
+                if (v == VertexId.Ghost || !seen.Add(v))
                     continue;
                 if (count >= pointScratch.Length)
                     return count >= 3;
@@ -689,15 +676,15 @@ internal static class BlockPlaneRefit
     {
         count = 0;
         seen.Clear();
-        foreach (int start in block.ExteriorBoundaryRingStarts)
+        foreach (var start in block.ExteriorBoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges)
                 || ringEdges.Length < 3)
                 continue;
-            foreach (int edge in ringEdges)
+            foreach (var edge in ringEdges)
             {
-                int v = mesh.OriginVertex(edge);
-                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                var v = mesh.OriginVertex(edge);
+                if (v == VertexId.Ghost || !seen.Add(v))
                     continue;
                 if (count >= pointScratch.Length)
                     return count >= 3;

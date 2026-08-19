@@ -30,17 +30,17 @@ public sealed partial class SolidMesh
         internal required int ComponentId;
         internal required int Count;
         internal required bool FullyStitched;
-        internal required int[] TriangleIndices;
-        internal required int[] BoundaryRingStarts;
-        internal required int[] ExteriorBoundaryRingStarts;
-        internal required int[] InteriorBoundaryRingStarts;
-        internal required Dictionary<int, int> OriginalPointOfVertex;
+        internal required TriangleId[] TriangleIndices;
+        internal required HalfEdgeId[] BoundaryRingStarts;
+        internal required HalfEdgeId[] ExteriorBoundaryRingStarts;
+        internal required HalfEdgeId[] InteriorBoundaryRingStarts;
+        internal required Dictionary<VertexId, PointIndex> OriginalPointOfVertex;
         internal required PlaneFitGroup[] PlaneFitGroups;
         internal required Plane Plane;
-        internal required int ExtrusionGroundVertexA;
-        internal required int ExtrusionGroundVertexB;
-        internal required int EavesRoofVertexA;
-        internal required int EavesRoofVertexB;
+        internal required VertexId ExtrusionGroundVertexA;
+        internal required VertexId ExtrusionGroundVertexB;
+        internal required VertexId EavesRoofVertexA;
+        internal required VertexId EavesRoofVertexB;
         internal required bool PlaneConstraintRelaxed;
         internal required bool ExportAsTriangles;
         internal required bool HoleFilledViaEarClip;
@@ -64,7 +64,7 @@ public sealed partial class SolidMesh
                 BoundaryRingStarts = [.. b.BoundaryRingStarts],
                 ExteriorBoundaryRingStarts = [.. b.ExteriorBoundaryRingStarts],
                 InteriorBoundaryRingStarts = [.. b.InteriorBoundaryRingStarts],
-                OriginalPointOfVertex = new Dictionary<int, int>(b.OriginalPointOfVertex),
+                OriginalPointOfVertex = new Dictionary<VertexId, PointIndex>(b.OriginalPointOfVertex),
                 PlaneFitGroups = [.. b.PlaneFitGroups],
                 Plane = b.Plane,
                 ExtrusionGroundVertexA = b.ExtrusionGroundVertexA,

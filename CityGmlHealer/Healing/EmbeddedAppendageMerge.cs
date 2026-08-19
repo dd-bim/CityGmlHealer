@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -27,9 +27,6 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 internal static class EmbeddedAppendageMerge
 {
-    /// <summary>Max. Variation der Dachstiche unter dem Anbau-Footprint (quasi-ebene Schnittlinie).</summary>
-    private const double MaxCutHeightRangeMeters = 0.15;
-
     public static int TryMergeAll(in Precision precision, SolidMesh mesh, HealingLog? log)
     {
         var components = CollectComponents(mesh);
@@ -130,7 +127,7 @@ internal static class EmbeddedAppendageMerge
         }
 
         // Unterfall A: Schnittlinie muss einigermaßen konstant sein.
-        if (cutZMax - cutZMin > Math.Max(MaxCutHeightRangeMeters, precision.PlaneThreshold * 4))
+        if (cutZMax - cutZMin > HealingTolerances.AppendageMaxCutHeightRange(in precision))
             return false;
 
         return TryMergePiercing(in precision, mesh, carrier, appendage, cutZ, log);
@@ -193,7 +190,7 @@ internal static class EmbeddedAppendageMerge
                 continue;
 
             bool anyReal = false;
-            foreach (int t in block.TriangleIndices)
+            foreach (var t in block.TriangleIndices)
             {
                 if (!mesh.IsGhostTriangle(t))
                 {
@@ -217,13 +214,13 @@ internal static class EmbeddedAppendageMerge
             if (block.ExteriorBoundaryRingStarts.Count == 0)
                 return false;
 
-            foreach (int start in block.ExteriorBoundaryRingStarts)
+            foreach (var start in block.ExteriorBoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring)
                     || ring.Length < 3)
                     return false;
             }
-            foreach (int start in block.InteriorBoundaryRingStarts)
+            foreach (var start in block.InteriorBoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ring)
                     || ring.Length < 3)
@@ -370,13 +367,13 @@ internal static class EmbeddedAppendageMerge
         if (Math.Abs(p0[0] - p1[0]) + Math.Abs(p0[1] - p1[1]) < precision.DecimalsThreshold)
             return false;
 
-        int v0b = AddResolvedVertex(mesh, Vector256.Create(p0[0], p0[1], cutZ, 0.0), in precision);
-        int v1b = AddResolvedVertex(mesh, Vector256.Create(p1[0], p1[1], cutZ, 0.0), in precision);
-        int v1t = AddResolvedVertex(mesh, Vector256.Create(p1[0], p1[1], maxZ, 0.0), in precision);
-        int v0t = AddResolvedVertex(mesh, Vector256.Create(p0[0], p0[1], maxZ, 0.0), in precision);
+        var v0b = AddResolvedVertex(mesh, Vector256.Create(p0[0], p0[1], cutZ, 0.0), in precision);
+        var v1b = AddResolvedVertex(mesh, Vector256.Create(p1[0], p1[1], cutZ, 0.0), in precision);
+        var v1t = AddResolvedVertex(mesh, Vector256.Create(p1[0], p1[1], maxZ, 0.0), in precision);
+        var v0t = AddResolvedVertex(mesh, Vector256.Create(p0[0], p0[1], maxZ, 0.0), in precision);
 
         // Außenring CCW relativ zur Wall-Normalen (outward).
-        int[] verts = [v0b, v1b, v1t, v0t];
+        VertexId[] verts = [v0b, v1b, v1t, v0t];
         int[] originals = [-1, -1, -1, -1];
         // Orientierung gegen Plane.Normal.
         var a = mesh.GetSearchPoint(v0b);
@@ -428,16 +425,16 @@ internal static class EmbeddedAppendageMerge
             || exteriorEdges.Length < 3)
             return false;
 
-        var exteriorVerts = new int[exteriorEdges.Length];
+        var exteriorVerts = new VertexId[exteriorEdges.Length];
         var exteriorOrig = new int[exteriorEdges.Length];
         for (int i = 0; i < exteriorEdges.Length; i++)
         {
             exteriorVerts[i] = mesh.OriginVertex(exteriorEdges[i]);
-            exteriorOrig[i] = mesh.GetOriginalPointIndex(best, exteriorVerts[i]);
+            exteriorOrig[i] = mesh.GetOriginalPointIndex(best, exteriorVerts[i]).Value;
         }
 
         // Loch-Ring: Footprint-XY auf cutZ (bzw. Dachhöhe pro Punkt via Projektion auf Roof-Ebene).
-        var holeVerts = new int[footprintXy.Length];
+        var holeVerts = new VertexId[footprintXy.Length];
         var holeOrig = new int[footprintXy.Length];
         for (int i = 0; i < footprintXy.Length; i++)
         {
@@ -468,14 +465,14 @@ internal static class EmbeddedAppendageMerge
     }
 
     private static bool EnsureHoleOppositeWinding(
-        SolidMesh mesh, Plane plane, int[] exterior, int[] hole)
+        SolidMesh mesh, Plane plane, VertexId[] exterior, VertexId[] hole)
     {
         double ext = SignedArea2D(mesh, plane, exterior);
         double hol = SignedArea2D(mesh, plane, hole);
         return ext * hol < 0;
     }
 
-    private static double SignedArea2D(SolidMesh mesh, Plane plane, int[] ring)
+    private static double SignedArea2D(SolidMesh mesh, Plane plane, VertexId[] ring)
     {
         double a = 0;
         for (int i = 0; i < ring.Length; i++)
@@ -487,14 +484,15 @@ internal static class EmbeddedAppendageMerge
         return a;
     }
 
-    private static int AddResolvedVertex(SolidMesh mesh, Vector256<double> point, in Precision precision)
+    private static VertexId AddResolvedVertex(SolidMesh mesh, Vector256<double> point, in Precision precision)
     {
         double scale = double.Exp10(precision.Decimals);
         long kx = (long)Math.Round(point[0] * scale, MidpointRounding.ToEven);
         long ky = (long)Math.Round(point[1] * scale, MidpointRounding.ToEven);
         long kz = (long)Math.Round(point[2] * scale, MidpointRounding.ToEven);
-        for (int v = 0; v < mesh.VertexCount; v++)
+        for (int vValue = 0; vValue < mesh.VertexCount; vValue++)
         {
+            var v = new VertexId(vValue);
             var p = mesh.GetSearchPoint(v);
             long px = (long)Math.Round(p[0] * scale, MidpointRounding.ToEven);
             long py = (long)Math.Round(p[1] * scale, MidpointRounding.ToEven);
@@ -502,7 +500,7 @@ internal static class EmbeddedAppendageMerge
             if (px == kx && py == ky && pz == kz)
                 return v;
         }
-        int vertex = mesh.AddGeneratedVertex(point);
+        var vertex = mesh.AddGeneratedVertex(point);
         mesh.SetResolvedPoint(vertex, point);
         return vertex;
     }
@@ -520,7 +518,7 @@ internal static class EmbeddedAppendageMerge
 
     private static void ClearBlockTriangles(SolidMesh mesh, SurfaceBlock block)
     {
-        foreach (int t in block.TriangleIndices.ToArray())
+        foreach (var t in block.TriangleIndices.ToArray())
             mesh.DeleteTriangle(t);
         block.BoundaryRingStarts.Clear();
         block.ExteriorBoundaryRingStarts.Clear();
@@ -615,15 +613,14 @@ internal static class EmbeddedAppendageMerge
     {
         var list = new List<Vector256<double>>();
         var seen = new BitSet(mesh.VertexCount);
-        foreach (int t in block.TriangleIndices)
+        foreach (var t in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(t))
                 continue;
-            int baseV = t * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
-                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                var v = new VertexId(mesh.TriVerts[t.Edge(c)]);
+                if (v == VertexId.Ghost || !seen.Add(v))
                     continue;
                 list.Add(mesh.GetFinalPoint(block, v));
             }
@@ -711,14 +708,13 @@ internal static class EmbeddedAppendageMerge
     private static double EstimateBlockArea(SolidMesh mesh, SurfaceBlock block)
     {
         double area = 0;
-        foreach (int t in block.TriangleIndices)
+        foreach (var t in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(t))
                 continue;
-            int baseV = t * 3;
-            var a = mesh.GetFinalPoint(block, mesh.TriVerts[baseV]);
-            var b = mesh.GetFinalPoint(block, mesh.TriVerts[baseV + 1]);
-            var c = mesh.GetFinalPoint(block, mesh.TriVerts[baseV + 2]);
+            var a = mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[t.Edge(0)]));
+            var b = mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[t.Edge(1)]));
+            var c = mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[t.Edge(2)]));
             var cross = (b - a).CrossProduct(c - a);
             area += 0.5 * Math.Sqrt(Vector256.Dot(cross, cross));
         }
@@ -746,15 +742,14 @@ internal static class EmbeddedAppendageMerge
         {
             if (block.SurfaceType != SurfaceType.Roof)
                 continue;
-            foreach (int t in block.TriangleIndices)
+            foreach (var t in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(t))
                     continue;
-                int baseV = t * 3;
                 roofTris.Add((
-                    mesh.GetFinalPoint(block, mesh.TriVerts[baseV]),
-                    mesh.GetFinalPoint(block, mesh.TriVerts[baseV + 1]),
-                    mesh.GetFinalPoint(block, mesh.TriVerts[baseV + 2])));
+                    mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[t.Edge(0)])),
+                    mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[t.Edge(1)])),
+                    mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[t.Edge(2)]))));
             }
         }
         if (roofTris.Count == 0)

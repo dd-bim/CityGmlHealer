@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 using CityGmlGeometry;
 
 using CityGmlHealer.Mesh;
@@ -45,9 +45,9 @@ namespace CityGmlHealer.Healing;
 public static class Stitching
 {
     internal readonly record struct StitchingFailure(
-        string Reason, int Block = -1, int Edge = -1,
-        IReadOnlyList<(int BlockA, int BlockB)>? OrientationConflicts = null);
-    private readonly record struct EdgeOwner(int Block, int HalfEdge);
+        HealingFailureReason Reason, BlockId Block = default, HalfEdgeId Edge = default,
+        IReadOnlyList<(BlockId BlockA, BlockId BlockB)>? OrientationConflicts = null);
+    private readonly record struct EdgeOwner(BlockId Block, HalfEdgeId HalfEdge);
     private readonly record struct SurfacePair(EdgeOwner First, EdgeOwner Second, bool SameDirection);
 
     /// <summary>
@@ -55,11 +55,11 @@ public static class Stitching
     /// Löcher im Solid) -- Rohmaterial für <see cref="HoleClosing"/>, das daraus geschlossene
     /// Randzyklen bildet (mehrere Flächen können gemeinsam den Rand EINES Lochs bilden).
     /// </summary>
-    public static bool TryStitchAll(SolidMesh mesh, out List<int> openHalfEdges)
+    public static bool TryStitchAll(SolidMesh mesh, out List<HalfEdgeId> openHalfEdges)
         => TryStitchAll(mesh, out openHalfEdges, out _);
 
     internal static bool TryStitchAll(
-        SolidMesh mesh, out List<int> openHalfEdges, out StitchingFailure failure)
+        SolidMesh mesh, out List<HalfEdgeId> openHalfEdges, out StitchingFailure failure)
     {
         openHalfEdges = [];
         failure = default;
@@ -68,16 +68,16 @@ public static class Stitching
             return true;
 
         // 1. Pro Fläche jeden Ring über seine fixierten Kanten ablaufen.
-        var ringsPerBlock = new List<int[]>[blockCount];
+        var ringsPerBlock = new List<HalfEdgeId[]>[blockCount];
         for (int bi = 0; bi < blockCount; bi++)
         {
             var block = mesh.Blocks[bi];
-            var rings = new List<int[]>(block.BoundaryRingStarts.Count);
-            foreach (int start in block.BoundaryRingStarts)
+            var rings = new List<HalfEdgeId[]>(block.BoundaryRingStarts.Count);
+            foreach (var start in block.BoundaryRingStarts)
             {
                 if (!TryCollectFixedRing(mesh, block, start, out var ring))
                 {
-                    failure = new("fixed-ring-invalid", bi, start);
+                    failure = new(HealingFailureReason.FixedRingInvalid, new BlockId(bi), start);
                     return false;
                 }
                 rings.Add(ring);
@@ -86,25 +86,25 @@ public static class Stitching
         }
 
         // 2. Randkanten solid-weit nach ungeordnetem Vertex-Paar gruppieren.
-        var owners = new Dictionary<(int, int), List<EdgeOwner>>();
+        var owners = new Dictionary<(VertexId, VertexId), List<EdgeOwner>>();
         var seenBoundaryEdges = new BitSet(mesh.TriangleCount * 3);
         for (int bi = 0; bi < blockCount; bi++)
         {
             foreach (var ring in ringsPerBlock[bi])
             {
-                foreach (int he in ring)
+                foreach (var he in ring)
                 {
                     if (seenBoundaryEdges.Contains(he))
                     {
-                        failure = new("boundary-edge-repeated", bi, he);
+                        failure = new(HealingFailureReason.BoundaryEdgeRepeated, new BlockId(bi), he);
                         return false;
                     }
                     seenBoundaryEdges.Set(he);
-                    int a = mesh.OriginVertex(he), b = mesh.DestVertex(he);
-                    var key = a < b ? (a, b) : (b, a);
+                    var a = mesh.OriginVertex(he); var b = mesh.DestVertex(he);
+                    var key = a.Value < b.Value ? (a, b) : (b, a);
                     if (!owners.TryGetValue(key, out var list))
                         owners[key] = list = [];
-                    list.Add(new EdgeOwner(bi, he));
+                    list.Add(new EdgeOwner(new BlockId(bi), he));
                 }
             }
         }
@@ -126,14 +126,14 @@ public static class Stitching
 
             if (!TryResolveGroupPairing(mesh, list, out var resolvedPairs, out var stillOpen))
             {
-                failure = new("ambiguous-edge-owners", list[0].Block, list[0].HalfEdge);
+                failure = new(HealingFailureReason.AmbiguousEdgeOwners, list[0].Block, list[0].HalfEdge);
                 return false;
             }
             foreach (var (first, second) in resolvedPairs)
             {
                 if (first.Block == second.Block)
                 {
-                    failure = new("same-block-edge-owners", first.Block, first.HalfEdge);
+                    failure = new(HealingFailureReason.SameBlockEdgeOwners, first.Block, first.HalfEdge);
                     return false;
                 }
                 AddPair(mesh, first, second, pairs, pairedHalfEdges);
@@ -142,7 +142,7 @@ public static class Stitching
                 openHalfEdges.Add(owner.HalfEdge);
         }
 
-        var adjacency = new List<(int neighbor, bool sameDirection)>[blockCount];
+        var adjacency = new List<(BlockId neighbor, bool sameDirection)>[blockCount];
         for (int i = 0; i < blockCount; i++) adjacency[i] = [];
         foreach (var pair in pairs)
         {
@@ -174,7 +174,7 @@ public static class Stitching
         // Paritätsgraphen -- kein anderer Wurzel-/Reihenfolge-Versuch könnte ihn auflösen. Das
         // Sammeln dient ausschließlich einer aussagekräftigeren Diagnose, ändert aber nicht, OB
         // dieser Aufruf am Ende erfolgreich ist).
-        var conflicts = new List<(int BlockA, int BlockB)>();
+        var conflicts = new List<(BlockId BlockA, BlockId BlockB)>();
 
         // Zuerst ausschließlich Ground-Komponenten verankern. Eine kombinierte Schleife würde bei
         // kleinerem Blockindex versehentlich ein Roof wählen, obwohl dieselbe Shell einen eindeutig
@@ -219,10 +219,10 @@ public static class Stitching
             // erkannt (einmal beim Dequeue von A, einmal beim Dequeue von B) -- als ungeordnetes Paar
             // deduplizieren, damit die Diagnose jeden Widerspruch nur einmal nennt.
             var distinctConflicts = conflicts
-                .Select(c => c.BlockA < c.BlockB ? c : (c.BlockB, c.BlockA))
+                .Select(c => c.BlockA.Value < c.BlockB.Value ? c : (c.BlockB, c.BlockA))
                 .Distinct()
                 .ToList();
-            failure = new("orientation-conflict", distinctConflicts[0].Item1,
+            failure = new(HealingFailureReason.OrientationConflict, distinctConflicts[0].Item1,
                 OrientationConflicts: distinctConflicts);
             return false;
         }
@@ -231,7 +231,7 @@ public static class Stitching
         var fullyStitched = new bool[blockCount];
         for (int bi = 0; bi < blockCount; bi++)
             fullyStitched[bi] = ringsPerBlock[bi].Count > 0
-                && ringsPerBlock[bi].All(ring => ring.All(pairedHalfEdges.Contains));
+                && ringsPerBlock[bi].All(ring => ring.All(he => pairedHalfEdges.Contains(he)));
 
         // Transaktionaler Commit: erst ab hier wird irgendein dauerhafter Mesh-/Blockzustand
         // verändert. Jeder vorherige Fehler hinterlässt das Gesamtmodell bitgenau unverändert.
@@ -255,9 +255,9 @@ public static class Stitching
         // scheinbar offene Randkanten, die tatsaechlich laengst gepaarte, interne Kanten sind.
         for (int i = 0; i < openHalfEdges.Count; i++)
         {
-            int edge = openHalfEdges[i];
-            int owner = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
-            if (owner >= 0 && flip[owner])
+            var edge = openHalfEdges[i];
+            var owner = new BlockId(mesh.TriSurface[SolidMesh.TriangleOf(edge)]);
+            if (!owner.IsNone && flip[owner.Value])
                 openHalfEdges[i] = SolidMesh.RemapAfterFlip(edge);
         }
 
@@ -290,8 +290,8 @@ public static class Stitching
         if (Math.Abs(firstBlock.Plane.NormalDot(secondBlock.Plane)) < 1.0 - 1e-8)
             return true;
 
-        int a = mesh.OriginVertex(first.HalfEdge);
-        int b = mesh.DestVertex(first.HalfEdge);
+        var a = mesh.OriginVertex(first.HalfEdge);
+        var b = mesh.DestVertex(first.HalfEdge);
         var edge = mesh.GetSearchPoint(b) - mesh.GetSearchPoint(a);
         double edgeLengthSquared = Vector256.Dot(edge, edge);
         if (!(edgeLengthSquared > 1e-24))
@@ -299,8 +299,10 @@ public static class Stitching
 
         var firstMidpoint = (mesh.GetSurfacePoint(firstBlock, a) + mesh.GetSurfacePoint(firstBlock, b)) * 0.5;
         var secondMidpoint = (mesh.GetSurfacePoint(secondBlock, a) + mesh.GetSurfacePoint(secondBlock, b)) * 0.5;
-        var firstInward = mesh.GetSurfacePoint(firstBlock, mesh.TriVerts[first.HalfEdge]) - firstMidpoint;
-        var secondInward = mesh.GetSurfacePoint(secondBlock, mesh.TriVerts[second.HalfEdge]) - secondMidpoint;
+        var firstApex = new VertexId(mesh.TriVerts[first.HalfEdge]);
+        var secondApex = new VertexId(mesh.TriVerts[second.HalfEdge]);
+        var firstInward = mesh.GetSurfacePoint(firstBlock, firstApex) - firstMidpoint;
+        var secondInward = mesh.GetSurfacePoint(secondBlock, secondApex) - secondMidpoint;
 
         firstInward -= edge * (Vector256.Dot(firstInward, edge) / edgeLengthSquared);
         secondInward -= edge * (Vector256.Dot(secondInward, edge) / edgeLengthSquared);
@@ -426,12 +428,12 @@ public static class Stitching
     /// </summary>
     private static void PropagateOrientation(
         int root,
-        List<(int neighbor, bool sameDirection)>[] adjacency,
+        List<(BlockId neighbor, bool sameDirection)>[] adjacency,
         SolidMesh mesh,
         bool[] visited,
         bool[] flip,
         List<int> componentMembers,
-        List<(int BlockA, int BlockB)> conflicts)
+        List<(BlockId BlockA, BlockId BlockB)> conflicts)
     {
         visited[root] = true;
         flip[root] = false;
@@ -447,28 +449,28 @@ public static class Stitching
             {
                 bool expectedFlip = sameDirection ? !flip[current] : flip[current];
 
-                if (!visited[neighbor])
+                if (!visited[neighbor.Value])
                 {
                     if (expectedFlip && mesh.Blocks[neighbor].SurfaceType == SurfaceType.Ground)
                     {
                         // Ground ist konstruktiv nach unten orientiert und gesperrt -- trotzdem mit
                         // dem erzwungenen flip=false in den Baum aufnehmen, damit die BFS über den
                         // Rest der Komponente vollständig weiterlaufen kann.
-                        conflicts.Add((current, neighbor));
-                        visited[neighbor] = true;
-                        flip[neighbor] = false;
-                        componentMembers.Add(neighbor);
-                        queue.Enqueue(neighbor);
+                        conflicts.Add((new BlockId(current), neighbor));
+                        visited[neighbor.Value] = true;
+                        flip[neighbor.Value] = false;
+                        componentMembers.Add(neighbor.Value);
+                        queue.Enqueue(neighbor.Value);
                         continue;
                     }
 
-                    visited[neighbor] = true;
-                    flip[neighbor] = expectedFlip;
-                    componentMembers.Add(neighbor);
-                    queue.Enqueue(neighbor);
+                    visited[neighbor.Value] = true;
+                    flip[neighbor.Value] = expectedFlip;
+                    componentMembers.Add(neighbor.Value);
+                    queue.Enqueue(neighbor.Value);
                 }
-                else if (flip[neighbor] != expectedFlip)
-                    conflicts.Add((current, neighbor)); // Paritaetswiderspruch, siehe Typ-Doku oben.
+                else if (flip[neighbor.Value] != expectedFlip)
+                    conflicts.Add((new BlockId(current), neighbor)); // Paritaetswiderspruch, siehe Typ-Doku oben.
             }
         }
     }
@@ -478,15 +480,15 @@ public static class Stitching
     /// Ghost-Topologie bestimmt die Fortsetzung eindeutig; mehrere Ringe dürfen denselben Vertex
     /// berühren, ohne dadurch fälschlich als non-manifold zu gelten.
     /// </summary>
-    internal static bool TryCollectFixedRing(SolidMesh mesh, SurfaceBlock block, int start, out int[] ring)
+    internal static bool TryCollectFixedRing(SolidMesh mesh, SurfaceBlock block, HalfEdgeId start, out HalfEdgeId[] ring)
     {
         ring = [];
-        if (start < 0 || start >= mesh.TriVerts.Count || !mesh.IsFixed(start)
+        if (start.Value < 0 || start.Value >= mesh.TriVerts.Count || !mesh.IsFixed(start)
             || mesh.TriSurface[SolidMesh.TriangleOf(start)] != block.Index)
             return false;
 
-        var result = new List<int>();
-        int current = start;
+        var result = new List<HalfEdgeId>();
+        var current = start;
         int guard = block.TriangleIndices.Count + 1;
         do
         {
@@ -505,7 +507,7 @@ public static class Stitching
     /// <summary>Baut den eindeutigen Origin→Fixed-Halbkante-Index eines Blocks einmalig auf. Der
     /// Aufrufer darf Dictionary und Kapazität über viele Blocks hinweg wiederverwenden.</summary>
     internal static bool TryBuildFixedRingIndex(
-        SolidMesh mesh, SurfaceBlock block, Dictionary<int, int> byOrigin)
+        SolidMesh mesh, SurfaceBlock block, Dictionary<VertexId, HalfEdgeId> byOrigin)
     {
         byOrigin.Clear();
         // Lokale Origin -> fixierte Halbkante. Mehr als eine ausgehende Randkante desselben Blocks
@@ -515,15 +517,15 @@ public static class Stitching
         // reiner Zahlenbereich nach mesh-weitem Slot-Recycling nicht mehr verlässlich ist (genau das
         // war die Ursache für die vielen scheinbar offenen Randkanten bei eigentlich geschlossenen
         // Gebäuden).
-        foreach (int t in block.TriangleIndices)
+        foreach (var t in block.TriangleIndices)
         {
             for (int c = 0; c < 3; c++)
             {
-                int he = (t * 3) + c;
+                var he = t.Edge(c);
                 if (!mesh.IsFixed(he))
                     continue;
-                int origin = mesh.OriginVertex(he);
-                if (origin == SolidMesh.GhostVertex || mesh.DestVertex(he) == SolidMesh.GhostVertex
+                var origin = mesh.OriginVertex(he);
+                if (origin == VertexId.Ghost || mesh.DestVertex(he) == VertexId.Ghost
                     || !byOrigin.TryAdd(origin, he))
                     return false;
             }
@@ -535,22 +537,22 @@ public static class Stitching
     /// funktionale Origin→Kante-Abbildung benötigt kein separates Visited-Bitset: jeder fremde
     /// Zyklus überschreitet den durch die Indexgröße begrenzten Guard.</summary>
     internal static bool TryCollectFixedRing(
-        SolidMesh mesh, SurfaceBlock block, int start,
-        Dictionary<int, int> byOrigin, List<int> result)
+        SolidMesh mesh, SurfaceBlock block, HalfEdgeId start,
+        Dictionary<VertexId, HalfEdgeId> byOrigin, List<HalfEdgeId> result)
     {
         result.Clear();
-        if (start < 0 || start >= mesh.TriVerts.Count
+        if (start.Value < 0 || start.Value >= mesh.TriVerts.Count
             || !mesh.IsFixed(start)
             || mesh.TriSurface[SolidMesh.TriangleOf(start)] != block.Index)
             return false;
 
-        int current = start;
+        var current = start;
         int guard = byOrigin.Count + 1;
         while (guard-- > 0)
         {
             result.Add(current);
 
-            int dest = mesh.DestVertex(current);
+            var dest = mesh.DestVertex(current);
             if (dest == mesh.OriginVertex(start))
             {
                 if (result.Count < 3)

@@ -10,7 +10,7 @@ namespace CityGmlHealer.Mesh;
 /// Die Trennung bleibt über Ketten-Merges erhalten, damit Outlier je Teil-Surface geprüft werden.
 /// Gruppen mit insgesamt drei Fit-Punkten sind Dreiecke und erlauben beim Merge keinen Outlier.
 /// </summary>
-public sealed record PlaneFitGroup(int[] OriginalPointIndices, int[] Vertices);
+public sealed record PlaneFitGroup(PointIndex[] OriginalPointIndices, VertexId[] Vertices);
 
 /// <summary>
 /// Beschreibt den Dreiecksbereich einer einzelnen Fläche innerhalb der gemeinsamen,
@@ -21,9 +21,9 @@ public sealed record PlaneFitGroup(int[] OriginalPointIndices, int[] Vertices);
 public sealed class SurfaceBlock
 {
     /// <summary>Index in <see cref="SolidMesh.Blocks"/> -- identisch mit dem Wert, der in <see cref="SolidMesh.TriSurface"/> für die Dreiecke dieser Fläche steht. NICHT identisch mit dem ursprünglichen CityGML-Flächenindex, siehe <see cref="SourceSurfaceIndex"/>.</summary>
-    public required int Index;
+    public required BlockId Index;
 
-    /// <summary>Index dieser Fläche in <c>BuildingPart.Surfaces</c>, oder <c>-1</c> für eine synthetische, beim Lochschließen (<c>HoleClosing</c>) neu entstandene Fläche ohne CityGML-Ursprung.</summary>
+    /// <summary>Index dieser Fläche in <c>BuildingPart.Surfaces</c>, oder <c>-1</c> für eine synthetische, beim Lochschließen (<c>HoleClosing</c>) neu entstandene Fläche ohne CityGML-Ursprung. Bewusst roher <c>int</c>: adressiert einen Building-weiten CityGML-Flächenindex, eine vom Mesh unabhängige Domäne (siehe <c>Building.BuildingPartSurfaceOffsets</c>), keine der fünf Mesh-Identitäten.</summary>
     public required int SourceSurfaceIndex;
 
     /// <summary>
@@ -34,6 +34,7 @@ public sealed class SurfaceBlock
     /// Randkante mehrere gültige Nachbarn hat (typisch: eine je Solid komplett duplizierte
     /// Trennwand) -- KEINE Aussage über Solid-Zugehörigkeit (die bleibt ausschließlich Ergebnis der
     /// Stitching-BFS, ein einzelner BuildingPart kann weiterhin aus mehreren Solids bestehen).
+    /// Ebenfalls roher <c>int</c> -- eine Building-weite BuildingPart-Domäne, kein Mesh-Identitätstyp.
     /// </summary>
     public int OriginBuildingPartIndex = -1;
 
@@ -56,7 +57,7 @@ public sealed class SurfaceBlock
     /// <see cref="TriangleIndices"/> (von <see cref="SolidMesh"/> bei jeder Allokation/Löschung
     /// gepflegt) bzw. <see cref="SolidMesh.TriSurface"/>.
     /// </summary>
-    public required int Start;
+    public required TriangleId Start;
     public int Count;
 
     /// <summary>
@@ -65,12 +66,12 @@ public sealed class SurfaceBlock
     /// unabhängig davon, wo im gemeinsamen Array diese Slots liegen (siehe <see cref="Start"/>-Doku,
     /// warum ein reiner Zahlenbereich dafür NICHT ausreicht).
     /// </summary>
-    public readonly List<int> TriangleIndices = [];
+    public readonly List<TriangleId> TriangleIndices = [];
 
     public required Plane Plane;
 
     /// <summary>Flächenspezifische Realisation eines virtuellen Vertex in BuildingPart.Points.</summary>
-    public readonly Dictionary<int, int> OriginalPointOfVertex = [];
+    public readonly Dictionary<VertexId, PointIndex> OriginalPointOfVertex = [];
 
     public readonly List<PlaneFitGroup> PlaneFitGroups = [];
 
@@ -118,16 +119,17 @@ public sealed class SurfaceBlock
     /// Domänenmodell LOD2: Wall oft senkrechte Extrusion einer Ground-Kante (Kataster-Grundriss).
     /// Gesetzt von <c>WallGroundLinking</c>: koplanare Walls derselben Solid-Komponente teilen die
     /// laengste Ground-Naht der Fassaden-Gruppe (<see cref="ExtrusionGroundVertexA"/>–
-    /// <see cref="ExtrusionGroundVertexB"/>). −1 = keine Zuordnung. CoordinateRepair nutzt die Kante
-    /// fuer eine stabile Vertikalebene (eine pro Fassadenrichtung, nicht pro Splitter-Block).
+    /// <see cref="ExtrusionGroundVertexB"/>). <see cref="VertexId.Ghost"/> = keine Zuordnung.
+    /// CoordinateRepair nutzt die Kante fuer eine stabile Vertikalebene (eine pro Fassadenrichtung,
+    /// nicht pro Splitter-Block).
     /// </summary>
-    public int ExtrusionGroundVertexA = -1;
+    public VertexId ExtrusionGroundVertexA = VertexId.Ghost;
 
     /// <summary>Siehe <see cref="ExtrusionGroundVertexA"/>.</summary>
-    public int ExtrusionGroundVertexB = -1;
+    public VertexId ExtrusionGroundVertexB = VertexId.Ghost;
 
     public bool HasExtrusionGroundEdge =>
-        ExtrusionGroundVertexA >= 0 && ExtrusionGroundVertexB >= 0
+        !ExtrusionGroundVertexA.IsGhost && !ExtrusionGroundVertexB.IsGhost
         && ExtrusionGroundVertexA != ExtrusionGroundVertexB;
 
     /// <summary>
@@ -135,13 +137,13 @@ public sealed class SurfaceBlock
     /// gleichem Z). Giebelkanten (schraeg) werden nicht gesetzt. CoordinateRepair nutzt sie als
     /// Z-Anker nur fuer Vertices auf dieser Kante — nicht fuer die ganze Wandflaeche.
     /// </summary>
-    public int EavesRoofVertexA = -1;
+    public VertexId EavesRoofVertexA = VertexId.Ghost;
 
     /// <summary>Siehe <see cref="EavesRoofVertexA"/>.</summary>
-    public int EavesRoofVertexB = -1;
+    public VertexId EavesRoofVertexB = VertexId.Ghost;
 
     public bool HasEavesRoofEdge =>
-        EavesRoofVertexA >= 0 && EavesRoofVertexB >= 0
+        !EavesRoofVertexA.IsGhost && !EavesRoofVertexB.IsGhost
         && EavesRoofVertexA != EavesRoofVertexB;
 
     /// <summary>
@@ -151,13 +153,13 @@ public sealed class SurfaceBlock
     /// <see cref="ExteriorBoundaryRingStarts"/> und <see cref="InteriorBoundaryRingStarts"/>;
     /// Fixed-Flags allein sind nur noch die dauerhafte topologische Markierung dieser Ränder.
     /// </summary>
-    public readonly List<int> BoundaryRingStarts = [];
+    public readonly List<HalfEdgeId> BoundaryRingStarts = [];
 
     /// <summary>Teilmenge von <see cref="BoundaryRingStarts"/>: äußere Ränder der Polygone.</summary>
-    public readonly List<int> ExteriorBoundaryRingStarts = [];
+    public readonly List<HalfEdgeId> ExteriorBoundaryRingStarts = [];
 
     /// <summary>Teilmenge von <see cref="BoundaryRingStarts"/>: Ränder echter Polygonlöcher.</summary>
-    public readonly List<int> InteriorBoundaryRingStarts = [];
+    public readonly List<HalfEdgeId> InteriorBoundaryRingStarts = [];
 
     /// <summary>Ob diese Fläche nach dem Stitching vollständig mit Nachbarn verknüpft ist (kein offener Randring mehr) -- reine Bequemlichkeits-Kennzahl, kein Ersatz für den echten Randring-Walk.</summary>
     public bool FullyStitched;
@@ -167,7 +169,9 @@ public sealed class SurfaceBlock
     /// diese Fläche angehört -- ein BuildingPart kann in mehrere, sich höchstens an einzelnen Kanten
     /// berührende Solids zerfallen (z. B. Haupthaus + Anbau), siehe <c>Stitching</c>-Typ-Doku.
     /// <see cref="CityGmlHealer.Export.SurfaceExport"/> gruppiert danach in mehrere Ausgabe-
-    /// <c>BuildingPart</c>s. -1 = noch nicht zugewiesen (vor Stitching).
+    /// <c>BuildingPart</c>s. -1 = noch nicht zugewiesen (vor Stitching). Bewusst roher <c>int</c>,
+    /// keiner der fünf Mesh-Identitätstypen (eine eigene <c>ComponentId</c>-Typisierung ist ein
+    /// naheliegender, aber separater Folgeschritt).
     /// </summary>
     public int ComponentId = -1;
 }

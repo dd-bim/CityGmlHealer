@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -7,6 +7,7 @@ using CityGmlHealer.Mesh;
 
 using System.Buffers;
 using System.Runtime.Intrinsics;
+using System.Threading;
 
 namespace CityGmlHealer.Healing;
 
@@ -42,11 +43,11 @@ public static class CoordinateRepair
 
     private readonly record struct GridPointKey(long X, long Y, long Z);
 
-    private readonly record struct IncidentBlockMap(int[] Offsets, int[] BlockIndices)
+    private readonly record struct IncidentBlockMap(int[] Offsets, BlockId[] BlockIndices)
     {
         public int VertexCount => Offsets.Length - 1;
 
-        public ReadOnlySpan<int> GetBlocks(int vertex)
+        public ReadOnlySpan<BlockId> GetBlocks(VertexId vertex)
             => BlockIndices.AsSpan(Offsets[vertex], Offsets[vertex + 1] - Offsets[vertex]);
     }
 
@@ -79,14 +80,14 @@ public static class CoordinateRepair
         var incidentBlocks = CollectIncidentBlocks(mesh);
         var areaCache = new double[mesh.Blocks.Count];
         Array.Fill(areaCache, double.NaN);
-        var failedVertices = new List<int>();
+        var failedVertices = new List<VertexId>();
         var relaxationCandidates = new BitSet(mesh.Blocks.Count);
         // Belegte Rasterzellen je Durchlauf: verhindert, dass zwei ORIGINAL verschiedene, korrekt
         // nicht global deduplizierte Vertices (Abstand > PointThreshold) unabhaengig voneinander
         // auf demselben gerundeten Punkt landen (Nutzer-Fund: SurfaceExport-Kollisionen/kollabierte
         // Dreiecke). Wird jeden Durchlauf neu geleert, da sich Ebenenzwaenge zwischen Durchlaeufen
         // aendern koennen.
-        var claimedGridPoints = new Dictionary<GridPointKey, int>(mesh.VertexCount);
+        var claimedGridPoints = new Dictionary<GridPointKey, VertexId>(mesh.VertexCount);
         var resolvedThisPass = new BitSet(incidentBlocks.VertexCount);
         int relaxationGuard = mesh.Blocks.Count + 1;
         bool adjustmentAttemptedThisRelaxation = false;
@@ -101,8 +102,9 @@ public static class CoordinateRepair
             // ihre Rasterzelle zuerst -- sie sollen niemals einem Vertex weichen muessen, der wegen
             // eines Mehrebenen-Zwangs tatsaechlich verschoben werden muss (derselbe physische Punkt
             // waere sonst von der Bearbeitungsreihenfolge abhaengig).
-            for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
+            for (int vertexValue = 0; vertexValue < incidentBlocks.VertexCount; vertexValue++)
             {
+                var vertex = new VertexId(vertexValue);
                 var blocks = incidentBlocks.GetBlocks(vertex);
                 if (blocks.IsEmpty)
                     continue;
@@ -118,8 +120,9 @@ public static class CoordinateRepair
 
             // Phase 2: die restlichen Vertices (echte Mehrebenen-Korrektur noetig) respektieren die
             // bereits in Phase 1 (und untereinander) beanspruchten Zellen.
-            for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
+            for (int vertexValue = 0; vertexValue < incidentBlocks.VertexCount; vertexValue++)
             {
+                var vertex = new VertexId(vertexValue);
                 if (resolvedThisPass.Contains(vertex))
                     continue;
                 var blocks = incidentBlocks.GetBlocks(vertex);
@@ -172,7 +175,7 @@ public static class CoordinateRepair
                 DebugCr($"no relax candidate left; failedVertices={failedVertices.Count}");
                 LogFailedVertexContext(mesh, incidentBlocks, failedVertices);
 #if DEBUG
-                HealerDiagnostics.CoordinateRepairFailed++;
+                Interlocked.Increment(ref HealerDiagnostics.CoordinateRepairFailed);
 #endif
                 return false;
             }
@@ -183,7 +186,7 @@ public static class CoordinateRepair
             {
                 DebugCr("refusing to relax structural Wall/Ground");
 #if DEBUG
-                HealerDiagnostics.CoordinateRepairFailed++;
+                Interlocked.Increment(ref HealerDiagnostics.CoordinateRepairFailed);
 #endif
                 return false;
             }
@@ -191,20 +194,20 @@ public static class CoordinateRepair
             block.PlaneConstraintRelaxed = true;
             adjustmentAttemptedThisRelaxation = false;
 #if DEBUG
-            HealerDiagnostics.CoordinatePlaneConstraintsRelaxed++;
+            Interlocked.Increment(ref HealerDiagnostics.CoordinatePlaneConstraintsRelaxed);
 #endif
             // Roof/None nicht-dreieckig → TIN-Export; dreieckige Roofs bleiben ein Polygon.
             if (!IsTrianglePolygon(mesh, block))
             {
                 block.ExportAsTriangles = true;
 #if DEBUG
-                HealerDiagnostics.CoordinateSurfacesTriangulated++;
+                Interlocked.Increment(ref HealerDiagnostics.CoordinateSurfacesTriangulated);
 #endif
             }
         }
 
 #if DEBUG
-        HealerDiagnostics.CoordinateRepairFailed++;
+        Interlocked.Increment(ref HealerDiagnostics.CoordinateRepairFailed);
 #endif
         return false;
     }
@@ -218,8 +221,8 @@ public static class CoordinateRepair
     /// <summary>CR_DEBUG: pro Wall Residuen zur eigenen/parallelen Extrusionsebene (Fassaden-Diagnose).</summary>
     private static void DumpWallFacadeResiduals(SolidMesh mesh, in Precision precision)
     {
-        double exportTol = Math.Sqrt(3.0) / 2.0 * precision.DecimalsThreshold;
-        double unifyTol = Math.Clamp(precision.PlaneThreshold, 0.01, 0.03);
+        double exportTol = HealingTolerances.ExportPlanarity(in precision);
+        double unifyTol = HealingTolerances.WallUnifyMaxResidual(in precision);
         foreach (var block in mesh.Blocks)
         {
             if (block.SurfaceType != SurfaceType.Wall || block.TriangleIndices.Count == 0)
@@ -267,14 +270,13 @@ public static class CoordinateRepair
         {
             double max = 0;
             var seen = new BitSet(mesh.VertexCount);
-            foreach (int t in block.TriangleIndices)
+            foreach (var t in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(t)) continue;
-                int baseV = t * 3;
                 for (int c = 0; c < 3; c++)
                 {
-                    int v = mesh.TriVerts[baseV + c];
-                    if (v == SolidMesh.GhostVertex || !seen.Add(v)) continue;
+                    var v = new VertexId(mesh.TriVerts[t.Edge(c)]);
+                    if (v == VertexId.Ghost || !seen.Add(v)) continue;
                     max = Math.Max(max, Math.Abs(Vector256.Dot(n, mesh.GetSearchPoint(v)) - d));
                 }
             }
@@ -283,27 +285,25 @@ public static class CoordinateRepair
 
         static int CountSharedVerts(SolidMesh mesh, SurfaceBlock a, SurfaceBlock b)
         {
-            var set = new HashSet<int>();
-            foreach (int t in a.TriangleIndices)
+            var set = new HashSet<VertexId>();
+            foreach (var t in a.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(t)) continue;
-                int baseV = t * 3;
                 for (int c = 0; c < 3; c++)
                 {
-                    int v = mesh.TriVerts[baseV + c];
-                    if (v != SolidMesh.GhostVertex) set.Add(v);
+                    var v = new VertexId(mesh.TriVerts[t.Edge(c)]);
+                    if (v != VertexId.Ghost) set.Add(v);
                 }
             }
             int shared = 0;
             var seen = new BitSet(mesh.VertexCount);
-            foreach (int t in b.TriangleIndices)
+            foreach (var t in b.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(t)) continue;
-                int baseV = t * 3;
                 for (int c = 0; c < 3; c++)
                 {
-                    int v = mesh.TriVerts[baseV + c];
-                    if (v == SolidMesh.GhostVertex || !seen.Add(v)) continue;
+                    var v = new VertexId(mesh.TriVerts[t.Edge(c)]);
+                    if (v == VertexId.Ghost || !seen.Add(v)) continue;
                     if (set.Contains(v)) shared++;
                 }
             }
@@ -319,16 +319,16 @@ public static class CoordinateRepair
         in Precision precision,
         SolidMesh mesh,
         IncidentBlockMap incidentBlocks,
-        List<int> failedVertices,
-        Dictionary<GridPointKey, int> claimedGridPoints,
+        List<VertexId> failedVertices,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
         BitSet resolvedThisPass)
     {
         // Mehrere Outer-Passes: spaet geloeste Vertices koennen Zellen freigeben / blockieren.
         for (int outer = 0; outer < MaxAdjustmentOuter; outer++)
         {
             bool anyResolved = false;
-            var stillFailed = new List<int>(failedVertices.Count);
-            foreach (int vertex in failedVertices)
+            var stillFailed = new List<VertexId>(failedVertices.Count);
+            foreach (var vertex in failedVertices)
             {
                 if (resolvedThisPass.Contains(vertex))
                     continue;
@@ -373,24 +373,23 @@ public static class CoordinateRepair
             if (block.TriangleIndices.Count == 0)
                 continue;
             seen.Clear();
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(triangle))
                     continue;
-                int baseVertex = triangle * 3;
                 for (int corner = 0; corner < 3; corner++)
                 {
-                    int vertex = mesh.TriVerts[baseVertex + corner];
-                    if (vertex == SolidMesh.GhostVertex || !seen.Add(vertex))
+                    var vertex = new VertexId(mesh.TriVerts[triangle.Edge(corner)]);
+                    if (vertex == VertexId.Ghost || !seen.Add(vertex))
                         continue;
-                    offsets[vertex + 1]++;
+                    offsets[vertex.Value + 1]++;
                 }
             }
         }
 
         for (int vertex = 1; vertex < offsets.Length; vertex++)
             offsets[vertex] += offsets[vertex - 1];
-        var blockIndices = new int[offsets[^1]];
+        var blockIndices = new BlockId[offsets[^1]];
         var writeOffsets = offsets.AsSpan(0, mesh.VertexCount).ToArray();
 
         foreach (var block in mesh.Blocks)
@@ -398,15 +397,14 @@ public static class CoordinateRepair
             if (block.TriangleIndices.Count == 0)
                 continue;
             seen.Clear();
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(triangle))
                     continue;
-                int baseVertex = triangle * 3;
                 for (int corner = 0; corner < 3; corner++)
                 {
-                    int vertex = mesh.TriVerts[baseVertex + corner];
-                    if (vertex != SolidMesh.GhostVertex && seen.Add(vertex))
+                    var vertex = new VertexId(mesh.TriVerts[triangle.Edge(corner)]);
+                    if (vertex != VertexId.Ghost && seen.Add(vertex))
                         blockIndices[writeOffsets[vertex]++] = block.Index;
                 }
             }
@@ -424,8 +422,8 @@ public static class CoordinateRepair
     private static bool IsStableWithoutMovement(
         in Precision precision,
         SolidMesh mesh,
-        int vertex,
-        ReadOnlySpan<int> blockIndices,
+        VertexId vertex,
+        ReadOnlySpan<BlockId> blockIndices,
         Vector256<double> current)
     {
         double scale = double.Exp10(precision.Decimals);
@@ -441,9 +439,9 @@ public static class CoordinateRepair
     private static bool TryResolveVertex(
         in Precision precision,
         SolidMesh mesh,
-        int vertex,
-        ReadOnlySpan<int> blockIndices,
-        Dictionary<GridPointKey, int> claimedGridPoints,
+        VertexId vertex,
+        ReadOnlySpan<BlockId> blockIndices,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
         out Vector256<double> resolved,
         out GridPointKey key)
         => TryResolveVertexCore(in precision, mesh, vertex, blockIndices, claimedGridPoints,
@@ -452,9 +450,9 @@ public static class CoordinateRepair
     private static bool TryResolveVertexWithAdjustment(
         in Precision precision,
         SolidMesh mesh,
-        int vertex,
-        ReadOnlySpan<int> blockIndices,
-        Dictionary<GridPointKey, int> claimedGridPoints,
+        VertexId vertex,
+        ReadOnlySpan<BlockId> blockIndices,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
         out Vector256<double> resolved,
         out GridPointKey key)
         => TryResolveVertexCore(in precision, mesh, vertex, blockIndices, claimedGridPoints,
@@ -463,9 +461,9 @@ public static class CoordinateRepair
     private static bool TryResolveVertexCore(
         in Precision precision,
         SolidMesh mesh,
-        int vertex,
-        ReadOnlySpan<int> blockIndices,
-        Dictionary<GridPointKey, int> claimedGridPoints,
+        VertexId vertex,
+        ReadOnlySpan<BlockId> blockIndices,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
         bool useAdjustmentSeeds,
         out Vector256<double> resolved,
         out GridPointKey key)
@@ -485,7 +483,7 @@ public static class CoordinateRepair
                 // Keine verbindliche Ebene mehr (alles relaxed) → nur Raster-Snap.
                 var free = mesh.GetSearchPoint(vertex);
                 if (TryRoundToGrid(free, double.Exp10(precision.Decimals), out resolved, out key)
-                    && (!claimedGridPoints.TryGetValue(key, out int owner) || owner == vertex))
+                    && (!claimedGridPoints.TryGetValue(key, out var owner) || owner == vertex))
                     return true;
                 resolved = default;
                 key = default;
@@ -495,7 +493,7 @@ public static class CoordinateRepair
             // Weicher Trauf-Z-Prior: horizontal Wall/Roof-Kante zieht den Soft-Start in Z,
             // ohne harte SatisfiesAll-Gleichung (sonst Kollision mit DOM-Roof-Ebenen).
             Vector256<double>? eavesPrior = null;
-            foreach (int blockIndex in blockIndices)
+            foreach (var blockIndex in blockIndices)
             {
                 var block = mesh.Blocks[blockIndex];
                 if (block.SurfaceType != SurfaceType.Wall || !block.HasEavesRoofEdge)
@@ -620,20 +618,20 @@ public static class CoordinateRepair
             || (eq.Kind != PlaneKind.Horizontal && Math.Abs(eq.Normal[2]) < 0.2);
 
     private static void LogFailedVertexContext(
-        SolidMesh mesh, IncidentBlockMap incidentBlocks, List<int> failedVertices)
+        SolidMesh mesh, IncidentBlockMap incidentBlocks, List<VertexId> failedVertices)
     {
         if (Environment.GetEnvironmentVariable("CR_DEBUG") != "1")
             return;
         // max. Inzidenz fuer Diagnose-Buffer (CA2014: stackalloc ausserhalb der Schleife).
         int maxInc = 8;
-        foreach (int vertex in failedVertices)
+        foreach (var vertex in failedVertices)
             maxInc = Math.Max(maxInc, incidentBlocks.GetBlocks(vertex).Length);
         Span<PlaneEquation> buf = stackalloc PlaneEquation[maxInc];
         double quantum = 0.001; // nur Diagnose; n/d der Extrusion unabhaengig von quantum
-        foreach (int vertex in failedVertices)
+        foreach (var vertex in failedVertices)
         {
             var parts = new List<string>();
-            foreach (int bi in incidentBlocks.GetBlocks(vertex))
+            foreach (var bi in incidentBlocks.GetBlocks(vertex))
             {
                 var b = mesh.Blocks[bi];
                 if (b.PlaneConstraintRelaxed)
@@ -657,7 +655,7 @@ public static class CoordinateRepair
             // Diagnose: Filter aus (maxResidual gross), alle Inzidenzen zeigen.
             var p = mesh.GetSearchPoint(vertex);
             int nEq = 0;
-            foreach (int bi in blocks)
+            foreach (var bi in blocks)
             {
                 var b = mesh.Blocks[bi];
                 if (b.PlaneConstraintRelaxed || nEq >= buf.Length)
@@ -681,7 +679,7 @@ public static class CoordinateRepair
     /// <paramref name="vertex"/> bleibt fuer API-Symmetrie/Compact-Pfad reserviert.
     /// </summary>
     private static PlaneEquation BuildPlaneEquation(
-        SolidMesh mesh, SurfaceBlock block, double quantum, int vertex)
+        SolidMesh mesh, SurfaceBlock block, double quantum, VertexId vertex)
     {
         _ = vertex;
         var plane = block.Plane;
@@ -712,7 +710,7 @@ public static class CoordinateRepair
 
         double l1Tol = 0.5 * quantum
             * (Math.Abs(normal[0]) + Math.Abs(normal[1]) + Math.Abs(normal[2]));
-        double exportTol = Math.Sqrt(3.0) / 2.0 * quantum;
+        double exportTol = HealingTolerances.ExportPlanarity(quantum);
         double tolerance = Math.Max(l1Tol, exportTol);
         double weight = block.SurfaceType switch
         {
@@ -728,9 +726,9 @@ public static class CoordinateRepair
     private static bool TryResolveFromEquations(
         in Precision precision,
         SolidMesh mesh,
-        int vertex,
+        VertexId vertex,
         ReadOnlySpan<PlaneEquation> equations,
-        Dictionary<GridPointKey, int> claimedGridPoints,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
         bool useAdjustmentSeeds,
         double movementScale,
         Vector256<double>? eavesPrior,
@@ -981,8 +979,8 @@ public static class CoordinateRepair
         double maxMovementSquared,
         ReadOnlySpan<PlaneEquation> equations,
         double quantum,
-        Dictionary<GridPointKey, int> claimedGridPoints,
-        int vertex,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
+        VertexId vertex,
         Span<GridPointKey> keys,
         Span<int> keySlots,
         ref int keyCount,
@@ -1006,8 +1004,8 @@ public static class CoordinateRepair
         double maxMovementSquared,
         ReadOnlySpan<PlaneEquation> equations,
         double quantum,
-        Dictionary<GridPointKey, int> claimedGridPoints,
-        int vertex,
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
+        VertexId vertex,
         Span<GridPointKey> keys,
         Span<int> keySlots,
         ref int keyCount,
@@ -1018,7 +1016,7 @@ public static class CoordinateRepair
     {
         // Bereits von einem ANDEREN Vertex beanspruchte Rasterzelle -- derselbe physische Punkt darf
         // nicht zwei verschiedenen virtuellen Vertex-IDs zugewiesen werden.
-        if (claimedGridPoints.TryGetValue(key, out int owner) && owner != vertex)
+        if (claimedGridPoints.TryGetValue(key, out var owner) && owner != vertex)
             return;
         if (!TryAddCandidateKey(key, keys, keySlots, ref keyCount))
             return;
@@ -1152,16 +1150,16 @@ public static class CoordinateRepair
     private static bool TrySelectConstraintToRelax(
         SolidMesh mesh,
         IncidentBlockMap incidentBlocks,
-        List<int> failedVertices,
+        List<VertexId> failedVertices,
         double[] areaCache,
         BitSet candidateIndices,
         out SurfaceBlock selected)
     {
         selected = null!;
         candidateIndices.Clear();
-        foreach (int vertex in failedVertices)
+        foreach (var vertex in failedVertices)
         {
-            foreach (int blockIndex in incidentBlocks.GetBlocks(vertex))
+            foreach (var blockIndex in incidentBlocks.GetBlocks(vertex))
             {
                 var candidate = mesh.Blocks[blockIndex];
                 if (candidate.PlaneConstraintRelaxed)
@@ -1175,8 +1173,9 @@ public static class CoordinateRepair
 
         int bestRank = int.MaxValue;
         double bestArea = double.MaxValue;
-        foreach (int blockIndex in candidateIndices)
+        foreach (int blockIndexValue in candidateIndices)
         {
+            var blockIndex = new BlockId(blockIndexValue);
             var block = mesh.Blocks[blockIndex];
             bool triangle = IsTrianglePolygon(mesh, block);
             // Nur None/Roof erreichbar. Dreiecke zuerst (kein TIN noetig).
@@ -1209,14 +1208,13 @@ public static class CoordinateRepair
     private static double ComputeBlockArea(SolidMesh mesh, SurfaceBlock block)
     {
         double area = 0.0;
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseVertex = triangle * 3;
-            var a = mesh.GetSurfacePoint(block, mesh.TriVerts[baseVertex]);
-            var b = mesh.GetSurfacePoint(block, mesh.TriVerts[baseVertex + 1]);
-            var c = mesh.GetSurfacePoint(block, mesh.TriVerts[baseVertex + 2]);
+            var a = mesh.GetSurfacePoint(block, new VertexId(mesh.TriVerts[triangle.Edge(0)]));
+            var b = mesh.GetSurfacePoint(block, new VertexId(mesh.TriVerts[triangle.Edge(1)]));
+            var c = mesh.GetSurfacePoint(block, new VertexId(mesh.TriVerts[triangle.Edge(2)]));
             var cross = (b - a).CrossProduct(c - a);
             area += 0.5 * Math.Sqrt(Vector256.Dot(cross, cross));
         }
@@ -1233,10 +1231,11 @@ public static class CoordinateRepair
         // buffer ausserhalb der Vertex-Schleife (CA2014); max. Inzidenz abschaetzen.
         int maxBlocks = 8;
         for (int v = 0; v < incidentBlocks.VertexCount; v++)
-            maxBlocks = Math.Max(maxBlocks, incidentBlocks.GetBlocks(v).Length);
+            maxBlocks = Math.Max(maxBlocks, incidentBlocks.GetBlocks(new VertexId(v)).Length);
         Span<PlaneEquation> eqBuf = stackalloc PlaneEquation[maxBlocks];
-        for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
+        for (int vertexValue = 0; vertexValue < incidentBlocks.VertexCount; vertexValue++)
         {
+            var vertex = new VertexId(vertexValue);
             var blocks = incidentBlocks.GetBlocks(vertex);
             if (blocks.IsEmpty)
                 continue;
@@ -1258,8 +1257,8 @@ public static class CoordinateRepair
     private static bool BuildCompactedEquations(
         Precision precision,
         SolidMesh mesh,
-        int vertex,
-        ReadOnlySpan<int> blockIndices,
+        VertexId vertex,
+        ReadOnlySpan<BlockId> blockIndices,
         double quantum,
         Span<PlaneEquation> buffer,
         out ReadOnlySpan<PlaneEquation> equations)
@@ -1268,13 +1267,13 @@ public static class CoordinateRepair
         // Ebenen mit Residuum ≫ PointThreshold am Search-Punkt sind keine echten Zwänge
         // (gebogene Wall-Patches / T-Junction). Schwelle absichtlich grob (dm), damit nur
         // meter-weite Fehl-Inzidenzen entfallen — nicht mm-Rauschen.
-        double maxIncidentResidual = Math.Max(0.12, precision.PointThreshold * 3.0);
+        double maxIncidentResidual = HealingTolerances.CoordinateMaxIncidentResidual(in precision);
 
         // Extrusion gewinnt gegen Fit-Walls: (1) hohes Residuum, (2) fast parallel zur Extrusion.
         // Orthogonal sitzende Fit-Walls (zweite Fassade) bleiben.
         Span<PlaneEquation> extScratch = stackalloc PlaneEquation[8];
         int extCount = 0;
-        foreach (int blockIndex in blockIndices)
+        foreach (var blockIndex in blockIndices)
         {
             var b = mesh.Blocks[blockIndex];
             if (b.PlaneConstraintRelaxed || b.SurfaceType != SurfaceType.Wall
@@ -1282,10 +1281,10 @@ public static class CoordinateRepair
                 continue;
             extScratch[extCount++] = BuildPlaneEquation(mesh, b, quantum, vertex);
         }
-        double dropFitWallResidual = Math.Max(0.05, precision.PlaneThreshold * 2.0);
+        double dropFitWallResidual = HealingTolerances.CoordinateDropFitWallResidual(in precision);
 
         int equationCount = 0;
-        foreach (int blockIndex in blockIndices)
+        foreach (var blockIndex in blockIndices)
         {
             var block = mesh.Blocks[blockIndex];
             if (block.PlaneConstraintRelaxed)
@@ -1398,15 +1397,14 @@ public static class CoordinateRepair
             // Nur Rand-relevante Degeneration: wenn ALLE realen Dreiecke kollabieren, ist der Block tot.
             // Ein einzelnes Innen-Sliver ist fuer den Polygon-Export egal.
             int real = 0, collapsed = 0;
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(triangle))
                     continue;
                 real++;
-                int baseVertex = triangle * 3;
-                var a = mesh.GetFinalPoint(block, mesh.TriVerts[baseVertex]);
-                var b = mesh.GetFinalPoint(block, mesh.TriVerts[baseVertex + 1]);
-                var c = mesh.GetFinalPoint(block, mesh.TriVerts[baseVertex + 2]);
+                var a = mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[triangle.Edge(0)]));
+                var b = mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[triangle.Edge(1)]));
+                var c = mesh.GetFinalPoint(block, new VertexId(mesh.TriVerts[triangle.Edge(2)]));
                 var cross = (b - a).CrossProduct(c - a);
                 if (Vector256.Dot(cross, cross) < minDoubleAreaSq)
                     collapsed++;
@@ -1426,8 +1424,9 @@ public static class CoordinateRepair
         if (log is null)
             return;
         double maxShiftSquared = 0;
-        for (int vertex = 0; vertex < incidentBlocks.VertexCount; vertex++)
+        for (int vertexValue = 0; vertexValue < incidentBlocks.VertexCount; vertexValue++)
         {
+            var vertex = new VertexId(vertexValue);
             var blocks = incidentBlocks.GetBlocks(vertex);
             if (blocks.IsEmpty)
                 continue;

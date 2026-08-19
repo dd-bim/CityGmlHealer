@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 
 using CityGmlGeometry;
@@ -40,7 +40,7 @@ public static class SurfaceExport
         double Area);
 
     internal readonly record struct SurfaceExportFailure(
-        string Reason, int Block = -1, int Triangle = -1, int Ring = -1);
+        HealingFailureReason Reason, int Block = -1, int Triangle = -1, int Ring = -1);
 
     /// <summary>
     /// Liefert bei Erfolg ein Element je Zusammenhangskomponente (Solid) in <paramref name="mesh"/>
@@ -87,7 +87,7 @@ public static class SurfaceExport
 
         if (byComponent.Count == 0)
         {
-            failure = new("mesh-has-no-components");
+            failure = new(HealingFailureReason.MeshHasNoComponents);
             return false;
         }
 
@@ -242,7 +242,7 @@ public static class SurfaceExport
         {
             if (block.BoundaryRingStarts.Count == 0)
             {
-                failure = new("block-has-no-boundary", block.Index);
+                failure = new(HealingFailureReason.BlockHasNoBoundary, block.Index);
                 return false; // nach Stitching + HoleClosing sollte jeder verbliebene Block mind. einen Randring haben
             }
 
@@ -253,7 +253,7 @@ public static class SurfaceExport
             if (block.ExportAsTriangles
                 && (block.SurfaceType == SurfaceType.Wall || block.SurfaceType == SurfaceType.Ground))
             {
-                failure = new("structural-surface-must-remain-polygon", block.Index);
+                failure = new(HealingFailureReason.StructuralSurfaceMustRemainPolygon, block.Index);
                 return false;
             }
 
@@ -308,14 +308,13 @@ public static class SurfaceExport
     {
         failure = default;
         var posLists = new List<PosList>();
-        foreach (int triangle in block.TriangleIndices.Order())
+        foreach (var triangle in block.TriangleIndices.OrderBy(static t => t.Value))
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseVertex = triangle * 3;
-            int aVertex = mesh.TriVerts[baseVertex];
-            int bVertex = mesh.TriVerts[baseVertex + 1];
-            int cVertex = mesh.TriVerts[baseVertex + 2];
+            var aVertex = new VertexId(mesh.TriVerts[triangle.Edge(0)]);
+            var bVertex = new VertexId(mesh.TriVerts[triangle.Edge(1)]);
+            var cVertex = new VertexId(mesh.TriVerts[triangle.Edge(2)]);
             var a = mesh.GetFinalPoint(block, aVertex);
             var b = mesh.GetFinalPoint(block, bVertex);
             var c = mesh.GetFinalPoint(block, cVertex);
@@ -324,7 +323,7 @@ public static class SurfaceExport
             if (!(doubleAreaSquared
                 > precision.DecimalsThresholdSquared * precision.DecimalsThresholdSquared))
             {
-                failure = new("rounded-triangle-collapsed", block.Index, triangle);
+                failure = new(HealingFailureReason.RoundedTriangleCollapsed, block.Index, triangle);
                 return false;
             }
             // KEINE Neuausrichtung gegen block.Plane.Normal: Stitching/FlipBlockWinding haben die
@@ -350,7 +349,7 @@ public static class SurfaceExport
         }
         if (posLists.Count == 0)
         {
-            failure = new("block-has-no-real-triangles", block.Index);
+            failure = new(HealingFailureReason.BlockHasNoRealTriangles, block.Index);
             return false;
         }
 
@@ -394,7 +393,7 @@ public static class SurfaceExport
             if (!TryCollectAllSplitBoundaryVertexRings(mesh, block, out var vertexRings)
                 || vertexRings.Count == 0)
             {
-                failure = new("fixed-ring-invalid", block.Index);
+                failure = new(HealingFailureReason.FixedRingInvalid, block.Index);
                 return false;
             }
             exteriors = new ExportRing[vertexRings.Count];
@@ -422,7 +421,7 @@ public static class SurfaceExport
                 double area = VectorExtensions.CalculatePolygonArea(pts, block.Plane.Normal);
                 if (degenerate || area <= precision.DecimalsThresholdSquared)
                 {
-                    failure = new("rounded-ring-area-collapsed", block.Index);
+                    failure = new(HealingFailureReason.RoundedRingAreaCollapsed, block.Index);
                     return false;
                 }
                 exteriors[i] = new ExportRing(pts, local2D, area);
@@ -438,7 +437,7 @@ public static class SurfaceExport
             {
                 if (!TryCollectExportRing(in precision, mesh, block,
                     block.ExteriorBoundaryRingStarts[exteriorIndex], dropAxis, scale,
-                    out exteriors[exteriorIndex], out string ringFailure))
+                    out exteriors[exteriorIndex], out var ringFailure))
                 {
                     failure = new(ringFailure, block.Index,
                         Ring: block.ExteriorBoundaryRingStarts[exteriorIndex]);
@@ -448,10 +447,10 @@ public static class SurfaceExport
 
             holesByExterior = new List<ExportRing>[exteriors.Length];
             for (int i = 0; i < holesByExterior.Length; i++) holesByExterior[i] = [];
-            foreach (int start in block.InteriorBoundaryRingStarts)
+            foreach (var start in block.InteriorBoundaryRingStarts)
             {
                 if (!TryCollectExportRing(
-                    in precision, mesh, block, start, dropAxis, scale, out var hole, out string ringFailure))
+                    in precision, mesh, block, start, dropAxis, scale, out var hole, out var ringFailure))
                 {
                     failure = new(ringFailure, block.Index, Ring: start);
                     return false;
@@ -459,7 +458,7 @@ public static class SurfaceExport
                 int owner = FindSmallestContainingExterior(exteriors, hole.Local2D);
                 if (owner < 0)
                 {
-                    failure = new("interior-ring-without-exterior", block.Index, Ring: start);
+                    failure = new(HealingFailureReason.InteriorRingWithoutExterior, block.Index, Ring: start);
                     return false;
                 }
                 holesByExterior[owner].Add(hole);
@@ -618,14 +617,14 @@ public static class SurfaceExport
         in Precision precision,
         SolidMesh mesh,
         SurfaceBlock block,
-        int start,
+        HalfEdgeId start,
         int dropAxis,
         double scale,
         out ExportRing ring,
-        out string failure)
+        out HealingFailureReason failure)
     {
         ring = null!;
-        failure = string.Empty;
+        failure = HealingFailureReason.None;
         Vector256<double>[] points;
         if (block.WallPlaneSplitException)
         {
@@ -634,15 +633,15 @@ public static class SurfaceExport
             if (!TryCollectSplitBlockBoundaryPoints(mesh, block, start, out points)
                 && !TryCollectAnySplitBlockBoundaryPoints(mesh, block, out points))
             {
-                failure = "fixed-ring-invalid";
+                failure = HealingFailureReason.FixedRingInvalid;
                 return false;
             }
         }
         else
         {
-            if (!Stitching.TryCollectFixedRing(mesh, block, start, out int[] halfEdges))
+            if (!Stitching.TryCollectFixedRing(mesh, block, start, out var halfEdges))
             {
-                failure = "fixed-ring-invalid";
+                failure = HealingFailureReason.FixedRingInvalid;
                 return false;
             }
             points = new Vector256<double>[halfEdges.Length];
@@ -665,7 +664,7 @@ public static class SurfaceExport
             var current = points[pointIndex];
             if (current[0] == previous[0] && current[1] == previous[1] && current[2] == previous[2])
             {
-                failure = "rounded-ring-vertex-collision";
+                failure = HealingFailureReason.RoundedRingVertexCollision;
                 return false; // echte Nullkante zwischen zwei aufeinanderfolgenden Ringpositionen.
             }
         }
@@ -673,7 +672,7 @@ public static class SurfaceExport
         double area = VectorExtensions.CalculatePolygonArea(points, block.Plane.Normal);
         if (area <= precision.DecimalsThresholdSquared)
         {
-            failure = "rounded-ring-area-collapsed";
+            failure = HealingFailureReason.RoundedRingAreaCollapsed;
             return false;
         }
         ring = new ExportRing(points, local2D, area);
@@ -686,20 +685,20 @@ public static class SurfaceExport
     /// Inter-Patch-Nähte → watertight.
     /// </summary>
     private static bool TryCollectSplitBlockBoundaryPoints(
-        SolidMesh mesh, SurfaceBlock block, int preferredStart, out Vector256<double>[] points)
+        SolidMesh mesh, SurfaceBlock block, HalfEdgeId preferredStart, out Vector256<double>[] points)
     {
         points = [];
         if (!TryCollectAllSplitBoundaryVertexRings(mesh, block, out var rings) || rings.Count == 0)
             return false;
 
-        int preferVertex = -1;
-        if (preferredStart >= 0 && preferredStart < mesh.TriVerts.Count
-            && mesh.TriSurface[SolidMesh.TriangleOf(preferredStart)] == block.Index
+        var preferVertex = VertexId.Ghost;
+        if (preferredStart.Value >= 0 && preferredStart.Value < mesh.TriVerts.Count
+            && mesh.TriSurface[SolidMesh.TriangleOf(preferredStart)] == block.Index.Value
             && IsBlockBoundaryEdge(mesh, block, preferredStart))
             preferVertex = mesh.OriginVertex(preferredStart);
 
-        List<int>? chosen = null;
-        if (preferVertex >= 0)
+        List<VertexId>? chosen = null;
+        if (!preferVertex.IsGhost)
         {
             foreach (var r in rings)
             {
@@ -720,15 +719,15 @@ public static class SurfaceExport
 
     private static bool TryCollectAnySplitBlockBoundaryPoints(
         SolidMesh mesh, SurfaceBlock block, out Vector256<double>[] points)
-        => TryCollectSplitBlockBoundaryPoints(mesh, block, preferredStart: -1, out points);
+        => TryCollectSplitBlockBoundaryPoints(mesh, block, preferredStart: HalfEdgeId.None, out points);
 
-    private static bool IsBlockBoundaryEdge(SolidMesh mesh, SurfaceBlock block, int halfEdge)
+    private static bool IsBlockBoundaryEdge(SolidMesh mesh, SurfaceBlock block, HalfEdgeId halfEdge)
     {
-        int twin = mesh.Twin(halfEdge);
-        int other = SolidMesh.TriangleOf(twin);
+        var twin = mesh.Twin(halfEdge);
+        var other = SolidMesh.TriangleOf(twin);
         if (mesh.IsGhostTriangle(other))
             return true;
-        return mesh.TriSurface[other] != block.Index;
+        return mesh.TriSurface[other] != block.Index.Value;
     }
 
     /// <summary>
@@ -736,23 +735,23 @@ public static class SurfaceExport
     /// Intern auch für Pre-Commit von <c>EmbeddedAppendageMerge</c> (Export-Parität).
     /// </summary>
     internal static bool TryCollectAllSplitBoundaryVertexRings(
-        SolidMesh mesh, SurfaceBlock block, out List<List<int>> rings)
+        SolidMesh mesh, SurfaceBlock block, out List<List<VertexId>> rings)
     {
         rings = [];
-        var unused = new HashSet<(int a, int b)>();
-        var outgoing = new Dictionary<int, List<int>>();
-        foreach (int t in block.TriangleIndices)
+        var unused = new HashSet<(VertexId a, VertexId b)>();
+        var outgoing = new Dictionary<VertexId, List<VertexId>>();
+        foreach (var t in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(t))
                 continue;
             for (int c = 0; c < 3; c++)
             {
-                int he = (t * 3) + c;
+                var he = t.Edge(c);
                 if (!IsBlockBoundaryEdge(mesh, block, he))
                     continue;
-                int a = mesh.OriginVertex(he);
-                int b = mesh.DestVertex(he);
-                if (a == b || a == SolidMesh.GhostVertex || b == SolidMesh.GhostVertex)
+                var a = mesh.OriginVertex(he);
+                var b = mesh.DestVertex(he);
+                if (a == b || a == VertexId.Ghost || b == VertexId.Ghost)
                     continue;
                 if (!unused.Add((a, b)))
                     continue;
@@ -766,25 +765,25 @@ public static class SurfaceExport
 
         while (unused.Count > 0)
         {
-            int start = -1;
+            var start = VertexId.Ghost;
             foreach (var e in unused)
             {
                 start = e.a;
                 break;
             }
-            if (start < 0)
+            if (start.IsGhost)
                 break;
 
-            var ring = new List<int>();
-            int current = start;
+            var ring = new List<VertexId>();
+            var current = start;
             int guard = unused.Count + 8;
             bool closed = false;
             while (guard-- > 0)
             {
                 if (!outgoing.TryGetValue(current, out var nexts))
                     return false;
-                int chosen = -1;
-                foreach (int n in nexts.OrderBy(static x => x))
+                var chosen = VertexId.Ghost;
+                foreach (var n in nexts.OrderBy(static x => x.Value))
                 {
                     if (unused.Contains((current, n)))
                     {
@@ -792,7 +791,7 @@ public static class SurfaceExport
                         break;
                     }
                 }
-                if (chosen < 0)
+                if (chosen.IsGhost)
                     return false;
                 unused.Remove((current, chosen));
                 ring.Add(current);

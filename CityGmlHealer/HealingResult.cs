@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 
 namespace CityGmlHealer;
@@ -47,7 +47,7 @@ public sealed record HealingResult(
         BuildingPart source,
         HealingStatus status,
         HealingPhase? phase,
-        string reason,
+        FailureReason reason,
         params QualityParameter[] details)
         => new(status, phase, [source],
             [BuildIssue(new GeometryTarget(GeometryTargetKind.BuildingPart,
@@ -57,7 +57,7 @@ public sealed record HealingResult(
         BuildingPart source,
         HealingStatus status,
         HealingPhase phase,
-        string reason,
+        FailureReason reason,
         GeometryTarget target,
         params QualityParameter[] details)
         => new(status, phase, [source], [BuildIssue(target, phase, reason, details)]);
@@ -72,7 +72,7 @@ public sealed record HealingResult(
         Building building,
         HealingStatus status,
         HealingPhase? phase,
-        string reason,
+        FailureReason reason,
         params QualityParameter[] details)
         => new(status, phase, building.BuildingParts,
             [BuildIssue(new GeometryTarget(GeometryTargetKind.Building, building.GmlId), phase, reason, details)]);
@@ -81,7 +81,7 @@ public sealed record HealingResult(
         Building building,
         HealingStatus status,
         HealingPhase phase,
-        string reason,
+        FailureReason reason,
         GeometryTarget target,
         params QualityParameter[] details)
         => new(status, phase, building.BuildingParts, [BuildIssue(target, phase, reason, details)]);
@@ -93,14 +93,14 @@ public sealed record HealingResult(
         => additionalIssues.Length == 0 ? this : this with { Issues = [.. Issues, .. additionalIssues] };
 
     private static QualityIssue BuildIssue(
-        GeometryTarget target, HealingPhase? phase, string reason, QualityParameter[] details)
+        GeometryTarget target, HealingPhase? phase, FailureReason reason, QualityParameter[] details)
     {
         int fixedParameters = phase.HasValue ? 2 : 1;
         var parameters = new QualityParameter[fixedParameters + details.Length];
         int index = 0;
         if (phase.HasValue)
             parameters[index++] = new QualityParameter("phase", phase.Value.ToString());
-        parameters[index++] = new QualityParameter("reason", reason);
+        parameters[index++] = new QualityParameter("reason", reason.ToWireString());
         details.CopyTo(parameters, index);
 
         return new QualityIssue(QualityCodes.HealingFailed,

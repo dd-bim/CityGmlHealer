@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace CityGmlHealer;
@@ -31,6 +31,24 @@ public sealed class HealingMetrics
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Scope Measure(HealingPhase phase) => new(this, phase);
+
+    /// <summary>
+    /// Führt die Messwerte eines Worker-Exemplars in dieses zusammen. Nötig für die parallele
+    /// Building-Verarbeitung: <see cref="Add"/> arbeitet mit nicht-atomarem <c>+=</c> auf Arrays und
+    /// <see cref="GC.GetAllocatedBytesForCurrentThread"/> ist ohnehin thread-lokal -- deshalb bekommt
+    /// jeder Worker ein eigenes Exemplar (wie in der Typ-Doku bereits vorgesehen) und meldet es am
+    /// Ende EINMAL hierher zurück. Der Aufrufer serialisiert diesen Aufruf.
+    /// </summary>
+    public void AddFrom(HealingMetrics other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        for (int index = 0; index < _calls.Length; index++)
+        {
+            _elapsedTicks[index] += other._elapsedTicks[index];
+            _allocatedBytes[index] += other._allocatedBytes[index];
+            _calls[index] += other._calls[index];
+        }
+    }
 
     public IEnumerable<HealingPhaseMeasurement> GetMeasurements()
     {

@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -142,11 +142,7 @@ public static class SurfaceMerge
     /// Unter SV-Toleranz bleibt Spielraum für CR-Mehrebenen-Snap, aber cm-Offset-Merges entfallen.
     /// </summary>
     private static double WallMergeMaxResidual(in Precision precision)
-    {
-        double exportTol = Math.Sqrt(3.0) / 2.0 * precision.DecimalsThreshold;
-        // ~4× Export-Toleranz, hart gekappt bei 4 mm und ≤ ½ PlaneThreshold.
-        return Math.Max(4.0 * exportTol, Math.Min(precision.PlaneThreshold * 0.5, 0.004));
-    }
+        => HealingTolerances.WallMergeMaxResidual(in precision);
 
     private static int CountSharedBoundaryVertices(SolidMesh mesh, SurfaceBlock a, SurfaceBlock b)
     {
@@ -154,7 +150,7 @@ public static class SurfaceMerge
         if (vertsA.Count == 0)
             return 0;
         int shared = 0;
-        foreach (int v in CollectBoundaryVertices(mesh, b))
+        foreach (var v in CollectBoundaryVertices(mesh, b))
             if (vertsA.Contains(v))
                 shared++;
         return shared;
@@ -222,15 +218,14 @@ public static class SurfaceMerge
         Span<Vector256<double>> scratch,
         ref int count)
     {
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseV = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
-                if (v == SolidMesh.GhostVertex || !seen.Add(v))
+                var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
+                if (v == VertexId.Ghost || !seen.Add(v))
                     continue;
                 if (count >= scratch.Length)
                     return count >= 3;
@@ -240,14 +235,14 @@ public static class SurfaceMerge
         return true;
     }
 
-    private static HashSet<int> CollectBoundaryVertices(SolidMesh mesh, SurfaceBlock block)
+    private static HashSet<VertexId> CollectBoundaryVertices(SolidMesh mesh, SurfaceBlock block)
     {
-        var set = new HashSet<int>();
-        foreach (int start in block.BoundaryRingStarts)
+        var set = new HashSet<VertexId>();
+        foreach (var start in block.BoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges))
                 continue;
-            foreach (int edge in ringEdges)
+            foreach (var edge in ringEdges)
                 set.Add(mesh.OriginVertex(edge));
         }
         return set;
@@ -256,20 +251,19 @@ public static class SurfaceMerge
     /// <summary>Sammelt ausschließlich durch eine exakt gepaarte Fixed-Kante direkte Nachbarn.</summary>
     private static List<CandidatePair> CollectCandidatePairs(SolidMesh mesh)
     {
-        var owners = new Dictionary<(int a, int b), List<int>>();
+        var owners = new Dictionary<(VertexId a, VertexId b), List<BlockId>>();
         foreach (var block in mesh.Blocks)
         {
             if (block.TriangleIndices.Count == 0) continue;
-            foreach (int triangle in block.TriangleIndices)
+            foreach (var triangle in block.TriangleIndices)
             {
                 if (mesh.IsGhostTriangle(triangle)) continue;
-                int baseEdge = triangle * 3;
                 for (int corner = 0; corner < 3; corner++)
                 {
-                    int edge = baseEdge + corner;
+                    var edge = triangle.Edge(corner);
                     if (!mesh.IsFixed(edge)) continue;
-                    int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
-                    var key = a < b ? (a, b) : (b, a);
+                    var a = mesh.OriginVertex(edge); var b = mesh.DestVertex(edge);
+                    var key = a.Value < b.Value ? (a, b) : (b, a);
                     if (!owners.TryGetValue(key, out var list))
                         owners[key] = list = [];
                     list.Add(block.Index);
@@ -281,8 +275,8 @@ public static class SurfaceMerge
         foreach (var list in owners.Values)
         {
             if (list.Count != 2 || list[0] == list[1]) continue;
-            int first = Math.Min(list[0], list[1]);
-            int second = Math.Max(list[0], list[1]);
+            int first = Math.Min(list[0].Value, list[1].Value);
+            int second = Math.Max(list[0].Value, list[1].Value);
             if (mesh.Blocks[first].ComponentId == mesh.Blocks[second].ComponentId)
                 unique.Add((first, second));
         }
@@ -385,29 +379,26 @@ public static class SurfaceMerge
         if (!TryBuildUnionSurfaceData(mesh, primary, secondary, refitted, out var data))
             return false;
 
+        using var transaction = mesh.BeginBlockTransaction();
         var temporary = new SurfaceBlock
         {
-            Index = mesh.Blocks.Count,
+            Index = new BlockId(mesh.Blocks.Count),
             SourceSurfaceIndex = primary.SourceSurfaceIndex,
             // Nur uebernehmen, wenn beide Teilflaechen ohnehin aus demselben BuildingPart stammen --
             // sonst -1 (kein Tie-Break-Vorteil fuer die Union), siehe SurfaceBlock.OriginBuildingPartIndex.
             OriginBuildingPartIndex = primary.OriginBuildingPartIndex == secondary.OriginBuildingPartIndex
                 ? primary.OriginBuildingPartIndex : -1,
             SurfaceType = mergedType,
-            Start = mesh.TriangleCount,
+            Start = new TriangleId(mesh.TriangleCount),
             Plane = refitted,
             ComponentId = primary.ComponentId,
         };
         temporary.PlaneFitGroups.AddRange(groups);
         mesh.Blocks.Add(temporary);
-        int generatedVertexCount = mesh.GeneratedVertexCount;
 
         if (!SurfaceIngest.TryIngestOne(in precision, mesh, temporary, data))
-        {
-            RollbackTemporary(mesh, temporary, generatedVertexCount);
             return false;
-        }
-        temporary.Count = mesh.TriangleCount - temporary.Start;
+        temporary.Count = mesh.TriangleCount - temporary.Start.Value;
 
         // Sicherheitsnetz (Nutzer-Invariante 9, "vor dem Commit vollstaendig validieren"): der CDT-
         // Erfolg von TryIngestOne allein beweist nur, dass die neue Union-Flaeche in sich trianguliert
@@ -418,12 +409,10 @@ public static class SurfaceMerge
         // Randkante bis zur spaeteren CollinearCleanup-Endvalidierung unbemerkt und wuerde dort
         // faelschlich der falschen Phase zugeschrieben.
         if (!TryVerifyMergeKeepsMeshStitched(mesh, primary, secondary))
-        {
-            RollbackTemporary(mesh, temporary, generatedVertexCount);
             return false;
-        }
 
         CommitTemporary(mesh, primary, secondary, temporary, mergedType, refitted, groups);
+        transaction.Commit();
         // Heilungsdokumentation: der Export uebersetzt das in RE_S_MERGED an der ueberlebenden
         // Surface (Quellindizes sind stabil, anders als Blockindizes; -1 = synthetisches Loch).
         log?.SurfaceMerges.Add((primary.SourceSurfaceIndex, secondary.SourceSurfaceIndex));
@@ -433,12 +422,12 @@ public static class SurfaceMerge
     private static bool TryVerifyMergeKeepsMeshStitched(
         SolidMesh mesh, SurfaceBlock primary, SurfaceBlock secondary)
     {
-        int[] primaryBoundary = [.. primary.BoundaryRingStarts];
-        int[] primaryExterior = [.. primary.ExteriorBoundaryRingStarts];
-        int[] primaryInterior = [.. primary.InteriorBoundaryRingStarts];
-        int[] secondaryBoundary = [.. secondary.BoundaryRingStarts];
-        int[] secondaryExterior = [.. secondary.ExteriorBoundaryRingStarts];
-        int[] secondaryInterior = [.. secondary.InteriorBoundaryRingStarts];
+        HalfEdgeId[] primaryBoundary = [.. primary.BoundaryRingStarts];
+        HalfEdgeId[] primaryExterior = [.. primary.ExteriorBoundaryRingStarts];
+        HalfEdgeId[] primaryInterior = [.. primary.InteriorBoundaryRingStarts];
+        HalfEdgeId[] secondaryBoundary = [.. secondary.BoundaryRingStarts];
+        HalfEdgeId[] secondaryExterior = [.. secondary.ExteriorBoundaryRingStarts];
+        HalfEdgeId[] secondaryInterior = [.. secondary.InteriorBoundaryRingStarts];
 
         primary.BoundaryRingStarts.Clear();
         primary.ExteriorBoundaryRingStarts.Clear();
@@ -516,9 +505,9 @@ public static class SurfaceMerge
         {
             offsets[groupIndex] = index;
             var group = groups[groupIndex];
-            foreach (int original in group.OriginalPointIndices)
+            foreach (var original in group.OriginalPointIndices)
                 points[index++] = mesh.OriginalPoints[original];
-            foreach (int vertex in group.Vertices)
+            foreach (var vertex in group.Vertices)
                 points[index++] = mesh.GetSearchPoint(vertex);
         }
         offsets[^1] = index;
@@ -548,18 +537,17 @@ public static class SurfaceMerge
         double maxDistance = precision.PlaneThreshold;
         bool foundShared = false;
 
-        foreach (int triangle in primary.TriangleIndices)
+        foreach (var triangle in primary.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseEdge = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
+                var edge = triangle.Edge(corner);
                 if (!mesh.IsFixed(edge))
                     continue;
-                int a = mesh.OriginVertex(edge);
-                int b = mesh.DestVertex(edge);
+                var a = mesh.OriginVertex(edge);
+                var b = mesh.DestVertex(edge);
                 if (!BlockHasFixedEdge(mesh, secondary, a, b))
                     continue;
 
@@ -576,9 +564,9 @@ public static class SurfaceMerge
         // Wall-Wall ohne gepaarte Fixed-Naht: gemeinsame Randvertices auf der Joint-Ebene.
         if (primary.SurfaceType == SurfaceType.Wall && secondary.SurfaceType == SurfaceType.Wall)
         {
-            var shared = new List<int>();
+            var shared = new List<VertexId>();
             var vertsB = CollectBoundaryVertices(mesh, secondary);
-            foreach (int v in CollectBoundaryVertices(mesh, primary))
+            foreach (var v in CollectBoundaryVertices(mesh, primary))
             {
                 if (!vertsB.Contains(v))
                     continue;
@@ -592,23 +580,22 @@ public static class SurfaceMerge
         return false;
     }
 
-    private static bool BlockHasFixedEdge(SolidMesh mesh, SurfaceBlock block, int vertexA, int vertexB)
+    private static bool BlockHasFixedEdge(SolidMesh mesh, SurfaceBlock block, VertexId vertexA, VertexId vertexB)
     {
-        int lo = Math.Min(vertexA, vertexB);
-        int hi = Math.Max(vertexA, vertexB);
-        foreach (int triangle in block.TriangleIndices)
+        int lo = Math.Min(vertexA.Value, vertexB.Value);
+        int hi = Math.Max(vertexA.Value, vertexB.Value);
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseEdge = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
+                var edge = triangle.Edge(corner);
                 if (!mesh.IsFixed(edge))
                     continue;
-                int a = mesh.OriginVertex(edge);
-                int b = mesh.DestVertex(edge);
-                if (Math.Min(a, b) == lo && Math.Max(a, b) == hi)
+                var a = mesh.OriginVertex(edge);
+                var b = mesh.DestVertex(edge);
+                if (Math.Min(a.Value, b.Value) == lo && Math.Max(a.Value, b.Value) == hi)
                     return true;
             }
         }
@@ -616,7 +603,7 @@ public static class SurfaceMerge
     }
 
     private static bool VertexWithinPlaneThreshold(
-        SolidMesh mesh, int vertex, in Plane plane, double maxDistance)
+        SolidMesh mesh, VertexId vertex, in Plane plane, double maxDistance)
     {
         // Dieselbe Punktquelle wie der Joint-Fit für generierte/Suchpunkte.
         var point = mesh.GetSearchPoint(vertex);
@@ -648,24 +635,24 @@ public static class SurfaceMerge
         bool AddBlockRings(SurfaceBlock block)
         {
             bool reverse = block.Plane.NormalDot(targetPlane) < 0;
-            foreach (int start in block.BoundaryRingStarts)
+            foreach (var start in block.BoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges)
                     || ringEdges.Length < 3)
                     return false;
 
-                var vertices = new int[ringEdges.Length];
+                var vertices = new VertexId[ringEdges.Length];
                 var originals = new int[ringEdges.Length];
                 for (int i = 0; i < ringEdges.Length; i++)
                 {
                     int sourceIndex = reverse ? ringEdges.Length - 1 - i : i;
-                    int edge = ringEdges[sourceIndex];
-                    int vertex = reverse ? mesh.DestVertex(edge) : mesh.OriginVertex(edge);
+                    var edge = ringEdges[sourceIndex];
+                    var vertex = reverse ? mesh.DestVertex(edge) : mesh.OriginVertex(edge);
                     vertices[i] = vertex;
-                    int original = mesh.GetOriginalPointIndex(block, vertex);
-                    if (original < 0) original = mesh.GetOriginalPointIndex(primary, vertex);
-                    if (original < 0) original = mesh.GetOriginalPointIndex(secondary, vertex);
-                    originals[i] = original;
+                    var original = mesh.GetOriginalPointIndex(block, vertex);
+                    if (!original.HasValue) original = mesh.GetOriginalPointIndex(primary, vertex);
+                    if (!original.HasValue) original = mesh.GetOriginalPointIndex(secondary, vertex);
+                    originals[i] = original.Value;
                 }
                 polygons.Add(new SurfacePolygonData(new VertexRing(vertices, originals), []));
             }
@@ -683,8 +670,8 @@ public static class SurfaceMerge
         List<PlaneFitGroup> groups)
     {
         bool fullyStitched = primary.FullyStitched && secondary.FullyStitched;
-        foreach (int triangle in primary.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
-        foreach (int triangle in secondary.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
+        foreach (var triangle in primary.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
+        foreach (var triangle in secondary.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
 
         primary.BoundaryRingStarts.Clear();
         primary.ExteriorBoundaryRingStarts.Clear();
@@ -692,7 +679,7 @@ public static class SurfaceMerge
         primary.OriginalPointOfVertex.Clear();
         primary.PlaneFitGroups.Clear();
 
-        foreach (int triangle in temporary.TriangleIndices.ToArray())
+        foreach (var triangle in temporary.TriangleIndices.ToArray())
             mesh.ReassignTriangleSurface(triangle, primary.Index);
         primary.BoundaryRingStarts.AddRange(temporary.BoundaryRingStarts);
         primary.ExteriorBoundaryRingStarts.AddRange(temporary.ExteriorBoundaryRingStarts);
@@ -716,14 +703,6 @@ public static class SurfaceMerge
         secondary.FullyStitched = false;
 
         mesh.Blocks.RemoveAt(temporary.Index);
-    }
-
-    private static void RollbackTemporary(
-        SolidMesh mesh, SurfaceBlock temporary, int generatedVertexCount)
-    {
-        foreach (int triangle in temporary.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
-        mesh.Blocks.RemoveAt(temporary.Index);
-        mesh.TruncateGeneratedVertices(generatedVertexCount);
     }
 
     /// <summary>Auch von <see cref="CoplanarUnion"/> genutzt (gleiche Verschmelzungsregel, dort für

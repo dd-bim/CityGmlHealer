@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
 using CityGmlHealer.Healing;
@@ -34,10 +34,10 @@ public sealed class SurfaceIngestTests
 
         var block = new SurfaceBlock
         {
-            Index = 0,
+            Index = new BlockId(0),
             SourceSurfaceIndex = 0,
             SurfaceType = SurfaceType.Roof,
-            Start = 0,
+            Start = new TriangleId(0),
             Plane = plane,
         };
         mesh.Blocks.Add(block);
@@ -45,22 +45,21 @@ public sealed class SurfaceIngestTests
         // Absichtlich vertauschte XML-Rollen: der kleine Ring steht als Exterior, der große als
         // Hole. Ihre gerichteten Winding-Übergänge beschreiben trotzdem eindeutig den Außenbereich
         // abzüglich des inneren Quadrats.
-        var smallClockwise = new VertexRing([4, 5, 6, 7], [4, 5, 6, 7]);
-        var largeCounterClockwise = new VertexRing([0, 1, 2, 3], [0, 1, 2, 3]);
+        var smallClockwise = new VertexRing([new(4), new(5), new(6), new(7)], [4, 5, 6, 7]);
+        var largeCounterClockwise = new VertexRing([new(0), new(1), new(2), new(3)], [0, 1, 2, 3]);
         var data = new SurfaceRingData(plane,
             [new SurfacePolygonData(smallClockwise, [largeCounterClockwise])], SurfaceType.Roof);
 
         Assert.IsTrue(SurfaceIngest.TryIngestOne(in Precision, mesh, block, data));
 
         double area = 0;
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int start = triangle * 3;
-            var a = mesh.GetSurfacePoint(block, mesh.TriVerts[start]);
-            var b = mesh.GetSurfacePoint(block, mesh.TriVerts[start + 1]);
-            var c = mesh.GetSurfacePoint(block, mesh.TriVerts[start + 2]);
+            var a = mesh.GetSurfacePoint(block, new VertexId(mesh.TriVerts[triangle.Edge(0)]));
+            var b = mesh.GetSurfacePoint(block, new VertexId(mesh.TriVerts[triangle.Edge(1)]));
+            var c = mesh.GetSurfacePoint(block, new VertexId(mesh.TriVerts[triangle.Edge(2)]));
             area += Math.Sqrt(Vector256.Dot((b - a).CrossProduct(c - a),
                 (b - a).CrossProduct(c - a))) * 0.5;
         }

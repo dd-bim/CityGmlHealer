@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 using CityGmlGeometry.Planes;
@@ -40,14 +40,15 @@ namespace CityGmlHealer.Healing;
 /// dadurch komplett unverändert und unangetastet -- diese Klasse ergänzt, ersetzt aber nicht.
 ///
 /// <b>Transaktional je Paar, kein Alles-oder-nichts über mehrere Paare:</b> scheitert die Vereinigung
-/// eines einzelnen Paares, wird NUR dieses Paar unverändert übersprungen (vollständiger Rollback,
-/// siehe <see cref="RollbackTemporary"/>) -- seine offenen Kanten bleiben offen und fallen wie ohne
+/// eines einzelnen Paares, wird NUR dieses Paar unverändert übersprungen (vollständiger Rollback
+/// über <see cref="Mesh.MeshBlockTransaction"/> plus <see cref="RestoreOriginalBlocks"/>) -- seine
+/// offenen Kanten bleiben offen und fallen wie ohne
 /// diese Klasse an <see cref="HoleClosing"/>/<c>open-boundaries-remain</c>, statt die gesamte
 /// Building-Heilung zu verwerfen.
 /// </summary>
 internal static class CoplanarUnion
 {
-    internal readonly record struct UnionFailure(string Reason, int Block = -1);
+    internal readonly record struct UnionFailure(HealingFailureReason Reason, BlockId Block = default);
 
     private const double CoplanarNormalDotThreshold = 1.0 - 1e-6;
 
@@ -75,7 +76,7 @@ internal static class CoplanarUnion
     /// äußeren Schleife unten).
     /// </summary>
     internal static void TryUnionOpenBoundaryGroups(
-        in Precision precision, SolidMesh mesh, List<int> openHalfEdges, HealingLog? log,
+        in Precision precision, SolidMesh mesh, List<HalfEdgeId> openHalfEdges, HealingLog? log,
         out bool changed, out bool meshTouched)
     {
         changed = false;
@@ -84,7 +85,7 @@ internal static class CoplanarUnion
             return;
 
         var candidateBlocks = new SortedSet<int>();
-        foreach (int edge in openHalfEdges)
+        foreach (var edge in openHalfEdges)
         {
             int blockIndex = mesh.TriSurface[SolidMesh.TriangleOf(edge)];
             if (blockIndex >= 0
@@ -223,7 +224,7 @@ internal static class CoplanarUnion
             return false;
         }
 
-        foreach (int triangle in inner.TriangleIndices.ToArray())
+        foreach (var triangle in inner.TriangleIndices.ToArray())
             mesh.DeleteTriangle(triangle);
         inner.OriginalPointOfVertex.Clear();
         inner.PlaneFitGroups.Clear();
@@ -245,11 +246,11 @@ internal static class CoplanarUnion
         if (!TryProjectExteriorRings(mesh, outer, outer.Plane, out var outerRings))
             return false;
 
-        foreach (int start in inner.ExteriorBoundaryRingStarts)
+        foreach (var start in inner.ExteriorBoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, inner, start, out var ringEdges))
                 return false;
-            foreach (int edge in ringEdges)
+            foreach (var edge in ringEdges)
             {
                 var point3D = mesh.GetSurfacePoint(inner, mesh.OriginVertex(edge));
                 var local = outer.Plane.ProjectToLocal(point3D);
@@ -275,7 +276,7 @@ internal static class CoplanarUnion
         SolidMesh mesh, SurfaceBlock block, in Plane referencePlane, out List<Vector128<double>[]> rings)
     {
         rings = new List<Vector128<double>[]>(block.ExteriorBoundaryRingStarts.Count);
-        foreach (int start in block.ExteriorBoundaryRingStarts)
+        foreach (var start in block.ExteriorBoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges))
                 return false;
@@ -415,12 +416,12 @@ internal static class CoplanarUnion
 
         if (!TryFitGroups(in precision, mesh, groups, kind, survivor.Plane, out var refitted))
         {
-            failure = new("coplanar-union-plane-fit-failed", survivor.Index);
+            failure = new(HealingFailureReason.CoplanarUnionPlaneFitFailed, survivor.Index);
             return false;
         }
         if (!TryBuildUnionSurfaceData(mesh, blocks, refitted, out var data))
         {
-            failure = new("coplanar-union-ring-collect-failed", survivor.Index);
+            failure = new(HealingFailureReason.CoplanarUnionRingCollectFailed, survivor.Index);
             return false;
         }
 
@@ -430,7 +431,7 @@ internal static class CoplanarUnion
         // in CommitTemporary gelöscht, also NACH einem erfolgreichen Ingest+Verify), kann die
         // constrained CDT-Einfügung der neuen Union-Fläche einen Steiner-Punkt auf eine Kante GENAU
         // dieser noch bestehenden alten Dreiecke setzen (spaltet sie in mehr Dreiecke auf). Scheitert
-        // der Union-Versuch danach, entfernte das bisherige `RollbackTemporary` nur die eigenen
+        // der Union-Versuch danach, entfernte das damalige Rollback nur die eigenen
         // Dreiecke von `temporary` -- die Aufspaltung von blockA/blockB blieb dauerhaft und still
         // bestehen (an einem realen DDn-Gebäude gemessen: 308 Dreiecke vor dem Versuch, 328 nach dem
         // fehlgeschlagenen, "zurückgerollten" Versuch). Das erklärte scheinbar unabhängige
@@ -440,7 +441,7 @@ internal static class CoplanarUnion
         {
             if (!TryBuildSingleBlockData(mesh, blocks[i], out var ownData))
             {
-                failure = new("coplanar-union-ring-collect-failed", blocks[i].Index);
+                failure = new(HealingFailureReason.CoplanarUnionRingCollectFailed, blocks[i].Index);
                 return false;
             }
             originalData[i] = ownData;
@@ -451,7 +452,7 @@ internal static class CoplanarUnion
         // Steiner-Split auf fremde, noch bestehende Dreiecke mehr möglich.
         foreach (var block in blocks)
         {
-            foreach (int triangle in block.TriangleIndices.ToArray())
+            foreach (var triangle in block.TriangleIndices.ToArray())
                 mesh.DeleteTriangle(triangle);
             block.BoundaryRingStarts.Clear();
             block.ExteriorBoundaryRingStarts.Clear();
@@ -459,16 +460,15 @@ internal static class CoplanarUnion
             block.OriginalPointOfVertex.Clear();
             block.Count = 0;
         }
-        int generatedVertexCount = mesh.GeneratedVertexCount;
-
+        using var transaction = mesh.BeginBlockTransaction();
         var temporary = new SurfaceBlock
         {
-            Index = mesh.Blocks.Count,
+            Index = new BlockId(mesh.Blocks.Count),
             SourceSurfaceIndex = survivor.SourceSurfaceIndex,
             OriginBuildingPartIndex = blocks.All(b => b.OriginBuildingPartIndex == survivor.OriginBuildingPartIndex)
                 ? survivor.OriginBuildingPartIndex : -1,
             SurfaceType = survivor.SurfaceType,
-            Start = mesh.TriangleCount,
+            Start = new TriangleId(mesh.TriangleCount),
             Plane = refitted,
             ComponentId = survivor.ComponentId,
         };
@@ -477,25 +477,28 @@ internal static class CoplanarUnion
 
         if (!SurfaceIngest.TryIngestOne(in precision, mesh, temporary, data))
         {
-            RollbackTemporary(mesh, temporary, generatedVertexCount);
+            // Erst zurueckrollen, DANN wiederherstellen -- sonst schnitte das Zurueckrollen die vom
+            // Wiederherstellen frisch erzeugten Steiner-Vertices wieder ab.
+            transaction.Rollback();
             RestoreOriginalBlocks(in precision, mesh, blocks, originalData!);
-            failure = new("coplanar-union-ingest-failed", survivor.Index);
+            failure = new(HealingFailureReason.CoplanarUnionIngestFailed, survivor.Index);
             return false;
         }
-        temporary.Count = mesh.TriangleCount - temporary.Start;
+        temporary.Count = mesh.TriangleCount - temporary.Start.Value;
 
         // Sicherheitsnetz (Nutzer-Invariante 9), analog SurfaceMerge.TryVerifyMergeKeepsMeshStitched:
         // ein erfolgreicher CDT-Aufbau allein beweist nicht, dass die neue Union-Fläche weiterhin
         // exakt zu unveränderten DRITTEN Nachbarflächen passt.
         if (!TryVerifyUnionKeepsMeshStitched(mesh))
         {
-            RollbackTemporary(mesh, temporary, generatedVertexCount);
+            transaction.Rollback();
             RestoreOriginalBlocks(in precision, mesh, blocks, originalData!);
-            failure = new("coplanar-union-restitch-failed", survivor.Index);
+            failure = new(HealingFailureReason.CoplanarUnionRestitchFailed, survivor.Index);
             return false;
         }
 
         CommitTemporary(mesh, survivor, absorbed, temporary, refitted, groups);
+        transaction.Commit();
         if (log is not null)
             foreach (var block in absorbed)
                 log.SurfaceMerges.Add((survivor.SourceSurfaceIndex, block.SourceSurfaceIndex));
@@ -510,17 +513,17 @@ internal static class CoplanarUnion
     {
         data = null!;
         var polygons = new List<SurfacePolygonData>(block.BoundaryRingStarts.Count);
-        foreach (int start in block.BoundaryRingStarts)
+        foreach (var start in block.BoundaryRingStarts)
         {
             if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges) || ringEdges.Length < 3)
                 return false;
-            var vertices = new int[ringEdges.Length];
+            var vertices = new VertexId[ringEdges.Length];
             var originals = new int[ringEdges.Length];
             for (int i = 0; i < ringEdges.Length; i++)
             {
-                int vertex = mesh.OriginVertex(ringEdges[i]);
+                var vertex = mesh.OriginVertex(ringEdges[i]);
                 vertices[i] = vertex;
-                originals[i] = mesh.GetOriginalPointIndex(block, vertex);
+                originals[i] = mesh.GetOriginalPointIndex(block, vertex).Value;
             }
             polygons.Add(new SurfacePolygonData(new VertexRing(vertices, originals), []));
         }
@@ -540,9 +543,9 @@ internal static class CoplanarUnion
     {
         for (int i = 0; i < blocks.Count; i++)
         {
-            blocks[i].Start = mesh.TriangleCount;
+            blocks[i].Start = new TriangleId(mesh.TriangleCount);
             SurfaceIngest.TryIngestOne(in precision, mesh, blocks[i], originalData[i]);
-            blocks[i].Count = mesh.TriangleCount - blocks[i].Start;
+            blocks[i].Count = mesh.TriangleCount - blocks[i].Start.Value;
         }
     }
 
@@ -561,7 +564,7 @@ internal static class CoplanarUnion
     {
         var ordered = blocks.OrderBy(static b => b.SurfaceType == SurfaceType.None ? 1 : 0)
             .ThenBy(static b => b.SourceSurfaceIndex >= 0 ? b.SourceSurfaceIndex : int.MaxValue)
-            .ThenBy(static b => b.Index)
+            .ThenBy(static b => b.Index.Value)
             .ToList();
         return (ordered[0], ordered.Skip(1).ToList());
     }
@@ -586,9 +589,9 @@ internal static class CoplanarUnion
         {
             offsets[groupIndex] = index;
             var group = groups[groupIndex];
-            foreach (int original in group.OriginalPointIndices)
+            foreach (var original in group.OriginalPointIndices)
                 points[index++] = mesh.OriginalPoints[original];
-            foreach (int vertex in group.Vertices)
+            foreach (var vertex in group.Vertices)
                 points[index++] = mesh.GetSearchPoint(vertex);
         }
         offsets[^1] = index;
@@ -624,27 +627,27 @@ internal static class CoplanarUnion
         bool AddBlockRings(SurfaceBlock block)
         {
             bool reverse = block.Plane.NormalDot(targetPlane) < 0;
-            foreach (int start in block.BoundaryRingStarts)
+            foreach (var start in block.BoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(mesh, block, start, out var ringEdges)
                     || ringEdges.Length < 3)
                     return false;
 
-                var vertices = new int[ringEdges.Length];
+                var vertices = new VertexId[ringEdges.Length];
                 var originals = new int[ringEdges.Length];
                 for (int i = 0; i < ringEdges.Length; i++)
                 {
                     int sourceIndex = reverse ? ringEdges.Length - 1 - i : i;
-                    int edge = ringEdges[sourceIndex];
-                    int vertex = reverse ? mesh.DestVertex(edge) : mesh.OriginVertex(edge);
+                    var edge = ringEdges[sourceIndex];
+                    var vertex = reverse ? mesh.DestVertex(edge) : mesh.OriginVertex(edge);
                     vertices[i] = vertex;
-                    int original = -1;
+                    var original = PointIndex.None;
                     foreach (var candidate in blocks)
                     {
                         original = mesh.GetOriginalPointIndex(candidate, vertex);
-                        if (original >= 0) break;
+                        if (original.HasValue) break;
                     }
-                    originals[i] = original;
+                    originals[i] = original.Value;
                 }
                 polygons.Add(new SurfacePolygonData(new VertexRing(vertices, originals), []));
             }
@@ -657,9 +660,9 @@ internal static class CoplanarUnion
         in Plane plane, List<PlaneFitGroup> groups)
     {
         bool fullyStitched = survivor.FullyStitched && absorbed.All(static b => b.FullyStitched);
-        foreach (int triangle in survivor.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
+        foreach (var triangle in survivor.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
         foreach (var block in absorbed)
-            foreach (int triangle in block.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
+            foreach (var triangle in block.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
 
         survivor.BoundaryRingStarts.Clear();
         survivor.ExteriorBoundaryRingStarts.Clear();
@@ -667,7 +670,7 @@ internal static class CoplanarUnion
         survivor.OriginalPointOfVertex.Clear();
         survivor.PlaneFitGroups.Clear();
 
-        foreach (int triangle in temporary.TriangleIndices.ToArray())
+        foreach (var triangle in temporary.TriangleIndices.ToArray())
             mesh.ReassignTriangleSurface(triangle, survivor.Index);
         survivor.BoundaryRingStarts.AddRange(temporary.BoundaryRingStarts);
         survivor.ExteriorBoundaryRingStarts.AddRange(temporary.ExteriorBoundaryRingStarts);
@@ -693,12 +696,5 @@ internal static class CoplanarUnion
         }
 
         mesh.Blocks.RemoveAt(temporary.Index);
-    }
-
-    private static void RollbackTemporary(SolidMesh mesh, SurfaceBlock temporary, int generatedVertexCount)
-    {
-        foreach (int triangle in temporary.TriangleIndices.ToArray()) mesh.DeleteTriangle(triangle);
-        mesh.Blocks.RemoveAt(temporary.Index);
-        mesh.TruncateGeneratedVertices(generatedVertexCount);
     }
 }

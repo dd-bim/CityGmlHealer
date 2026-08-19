@@ -1,4 +1,4 @@
-using CityGmlGeometry;
+﻿using CityGmlGeometry;
 using CityGmlGeometry.Planes;
 
 using CityGmlHealer.Grid;
@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 using static CityGmlGeometry.VectorExtensions;
+using System.Threading;
 
 namespace CityGmlHealer.Mesh;
 
@@ -27,19 +28,19 @@ namespace CityGmlHealer.Mesh;
 public sealed partial class SolidMesh
 {
     private readonly BitSet _cavitySet = new();
-    private readonly Queue<int> _cavityQueue = new(16);
-    private readonly List<int> _cavityList = new(16);
-    private readonly List<int> _boundaryEdgeList = new(16);
-    private readonly Dictionary<int, int> _boundaryByOrigin = new(16);
-    private readonly Dictionary<int, int> _vertexIncident = new(16);
-    private readonly Dictionary<int, Vector128<long>> _gridPointOf = new(16);
-    private int _lastTriangle = -1;
-    private int _sessionSurface = NoSurface;
+    private readonly Queue<TriangleId> _cavityQueue = new(16);
+    private readonly List<TriangleId> _cavityList = new(16);
+    private readonly List<HalfEdgeId> _boundaryEdgeList = new(16);
+    private readonly Dictionary<VertexId, HalfEdgeId> _boundaryByOrigin = new(16);
+    private readonly Dictionary<VertexId, HalfEdgeId> _vertexIncident = new(16);
+    private readonly Dictionary<VertexId, Vector128<long>> _gridPointOf = new(16);
+    private TriangleId _lastTriangle = TriangleId.None;
+    private BlockId _sessionSurface = BlockId.None;
     private Plane _sessionPlane;
     private FixedGrid _sessionGrid;
 
     /// <summary>Setzt den Einfüge-Scratch-Zustand für eine neue Fläche zurück (Wiederverwendung statt Neuallokation, siehe Typ-Doku). <paramref name="plane"/>/<paramref name="grid"/> werden nur für Steiner-Punkte (<see cref="SolidMesh.Constrain"/>) gebraucht, um einen neuen Rasterpunkt zurück nach 3D zu projizieren.</summary>
-    internal void BeginInsertionSession(int surface, in Plane plane, in FixedGrid grid)
+    internal void BeginInsertionSession(BlockId surface, in Plane plane, in FixedGrid grid)
     {
         _vertexIncident.Clear();
         _gridPointOf.Clear();
@@ -51,27 +52,27 @@ public sealed partial class SolidMesh
         // sind (Nutzer-Fund: KeyNotFoundException in FlipSide ueber EnforceDelaunay).
         _delaunayQueue.Clear();
         _delaunayQueued.Clear();
-        _lastTriangle = -1;
+        _lastTriangle = TriangleId.None;
         _sessionSurface = surface;
         _sessionPlane = plane;
         _sessionGrid = grid;
     }
 
     /// <summary>Hinterlegt die für die aktuelle Einfüge-Sitzung gültige Rasterkoordinate eines globalen Vertex (flächen-eigene Projektion, siehe <see cref="Grid.FixedGrid"/>).</summary>
-    internal void RegisterGridPoint(int globalVertex, Vector128<long> gridPoint) => _gridPointOf[globalVertex] = gridPoint;
+    internal void RegisterGridPoint(VertexId globalVertex, Vector128<long> gridPoint) => _gridPointOf[globalVertex] = gridPoint;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Vector128<long> GetSessionGridPoint(int globalVertex) => _gridPointOf[globalVertex];
+    internal Vector128<long> GetSessionGridPoint(VertexId globalVertex) => _gridPointOf[globalVertex];
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void SetTwin(int halfEdge, int twin)
+    private void SetTwin(HalfEdgeId halfEdge, HalfEdgeId twin)
     {
         SetOpp(halfEdge, twin);
         SetOpp(twin, halfEdge);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int RightOf(int halfEdge) => NextInTriangle(Twin(halfEdge));
+    private HalfEdgeId RightOf(HalfEdgeId halfEdge) => NextInTriangle(Twin(halfEdge));
 
     /// <summary>
     /// Legt das Startdreieck (v0,v1,v2 CCW) sowie die drei umgebenden Ghost-Dreiecke an, die
@@ -88,27 +89,27 @@ public sealed partial class SolidMesh
     /// nicht zwingend Gegenrichtung). Analog fuer g1/g2. Die drei Ghost-Fächer-Verbindungen
     /// (Ecke0<->Ecke1 zwischen benachbarten Ghosts) ergeben sich aus dem gemeinsamen Ghost-Vertex.
     /// </summary>
-    internal int BuildInitialTriangle(int v0, int v1, int v2)
+    internal HalfEdgeId BuildInitialTriangle(VertexId v0, VertexId v1, VertexId v2)
     {
-        int t0 = AllocateTriangle(v0, v1, v2, -1, -1, -1, _sessionSurface);
-        int g0 = AllocateGhostTriangle(v2, v1, -1, -1, -1, _sessionSurface);
-        int g1 = AllocateGhostTriangle(v0, v2, -1, -1, -1, _sessionSurface);
-        int g2 = AllocateGhostTriangle(v1, v0, -1, -1, -1, _sessionSurface);
+        var t0 = AllocateTriangle(v0, v1, v2, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
+        var g0 = AllocateGhostTriangle(v2, v1, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
+        var g1 = AllocateGhostTriangle(v0, v2, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
+        var g2 = AllocateGhostTriangle(v1, v0, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
 
-        SetTwin(t0 + 0, g0 + 2);
-        SetTwin(t0 + 1, g1 + 2);
-        SetTwin(t0 + 2, g2 + 2);
+        SetTwin(t0, g0.WithCorner(2));
+        SetTwin(t0.WithCorner(1), g1.WithCorner(2));
+        SetTwin(t0.WithCorner(2), g2.WithCorner(2));
 
         // Ghost-Fan um den unendlichen Vertex.
-        SetTwin(g0 + 0, g2 + 1);
-        SetTwin(g0 + 1, g1 + 0);
-        SetTwin(g1 + 1, g2 + 0);
+        SetTwin(g0, g2.WithCorner(1));
+        SetTwin(g0.WithCorner(1), g1);
+        SetTwin(g1.WithCorner(1), g2);
 
         // Inzidente Halbkante je Vertex: Ecke k liegt am Ursprung von Halbkante (k+2)%3 (Origin =
         // Ecke (i+1)%3, aufgelöst nach i).
-        _vertexIncident[v0] = t0 + 2;
-        _vertexIncident[v1] = t0 + 0;
-        _vertexIncident[v2] = t0 + 1;
+        _vertexIncident[v0] = t0.WithCorner(2);
+        _vertexIncident[v1] = t0;
+        _vertexIncident[v2] = t0.WithCorner(1);
 
         _lastTriangle = TriangleOf(t0);
         return t0;
@@ -127,28 +128,28 @@ public sealed partial class SolidMesh
     /// im Inneren einer vorhandenen Kante, wird diese vor jeder Bowyer-Watson-Mutation lokal über den
     /// gemeinsamen <see cref="SplitEdgeAtVertex"/>-Pfad geteilt. Das gilt sowohl für eine innere
     /// Real/Real-Kante als auch für eine Real/Ghost-Hüllkante.</returns>
-    internal bool InsertPoint(int v)
+    internal bool InsertPoint(VertexId v)
     {
         var p = _gridPointOf[v];
-        int startTri = Locate(p, out int zeroEdge);
+        var startTri = Locate(p, out var zeroEdge);
 
         // Locate ist bis hier rein lesend. Ein Punkt auf einer vorhandenen Kante darf nicht erst in
         // die Bowyer-Watson-Kavität gelangen: deren Fächer enthielte entlang dieser Kante mindestens
         // ein Dreieck mit Fläche 0. Beide Endpunkte sind real, weil Locate zeroEdge ausschließlich
         // aus einem realen Dreieck liefert. Die expliziten Prüfungen halten den Abbruch vollständig
         // transaktional, obwohl identische Rasterpunkte bereits in SurfaceIngest ausgeschlossen sind.
-        if (zeroEdge >= 0)
+        if (zeroEdge != HalfEdgeId.None)
         {
-            int a = OriginVertex(zeroEdge);
-            int b = DestVertex(zeroEdge);
-            if (a == GhostVertex || b == GhostVertex || p == _gridPointOf[a] || p == _gridPointOf[b]
+            var a = OriginVertex(zeroEdge);
+            var b = DestVertex(zeroEdge);
+            if (a == VertexId.Ghost || b == VertexId.Ghost || p == _gridPointOf[a] || p == _gridPointOf[b]
                 || !IsPointOnSegment(_gridPointOf[a], _gridPointOf[b], p))
                 return false;
 
             var (firstHalfEdge, _) = SplitEdgeAtVertex(zeroEdge, v);
             _lastTriangle = TriangleOf(firstHalfEdge);
 #if DEBUG
-            HealerDiagnostics.InsertionEdgeSplits++;
+            Interlocked.Increment(ref HealerDiagnostics.InsertionEdgeSplits);
 #endif
             return true;
         }
@@ -163,12 +164,11 @@ public sealed partial class SolidMesh
 
         while (_cavityQueue.Count > 0)
         {
-            int t = _cavityQueue.Dequeue();
-            int baseE = t * 3;
+            var t = _cavityQueue.Dequeue();
             for (int c = 0; c < 3; c++)
             {
-                int e = baseE + c;
-                int nt = TriangleOf(Twin(e));
+                var e = t.Edge(c);
+                var nt = TriangleOf(Twin(e));
                 if (_cavitySet.Contains(nt)) continue;
                 if (InCircle(nt, p))
                 {
@@ -181,13 +181,12 @@ public sealed partial class SolidMesh
 
         _boundaryEdgeList.Clear();
         _boundaryByOrigin.Clear();
-        foreach (int t in _cavityList)
+        foreach (var t in _cavityList)
         {
-            int baseE = t * 3;
             for (int c = 0; c < 3; c++)
             {
-                int e = baseE + c;
-                int nt = TriangleOf(Twin(e));
+                var e = t.Edge(c);
+                var nt = TriangleOf(Twin(e));
                 if (_cavitySet.Contains(nt)) continue;
                 _boundaryEdgeList.Add(e);
                 _boundaryByOrigin[OriginVertex(e)] = e;
@@ -195,12 +194,12 @@ public sealed partial class SolidMesh
         }
 
         int boundaryCount = _boundaryEdgeList.Count;
-        Span<int> ring = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
-        int current = _boundaryEdgeList[0];
+        Span<HalfEdgeId> ring = boundaryCount <= 256 ? stackalloc HalfEdgeId[boundaryCount] : new HalfEdgeId[boundaryCount];
+        var current = _boundaryEdgeList[0];
         for (int i = 0; i < boundaryCount; i++)
         {
             ring[i] = current;
-            int nextOrigin = DestVertex(current);
+            var nextOrigin = DestVertex(current);
             if (!_boundaryByOrigin.TryGetValue(nextOrigin, out current))
                 throw new InvalidOperationException("InsertPoint: cavity boundary does not form a closed ring (corrupted topology).");
         }
@@ -210,9 +209,9 @@ public sealed partial class SolidMesh
         // Randkanten-Endpunkte MÜSSEN vollständig gelesen werden, bevor irgendein Kavitäts-Slot
         // wiederverwendet (überschrieben) wird -- mehrere Randkanten können demselben, gleich
         // wiederzuverwendenden Dreieck angehören.
-        Span<int> ringA = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
-        Span<int> ringB = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
-        Span<int> ringOuterTwin = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
+        Span<VertexId> ringA = boundaryCount <= 256 ? stackalloc VertexId[boundaryCount] : new VertexId[boundaryCount];
+        Span<VertexId> ringB = boundaryCount <= 256 ? stackalloc VertexId[boundaryCount] : new VertexId[boundaryCount];
+        Span<HalfEdgeId> ringOuterTwin = boundaryCount <= 256 ? stackalloc HalfEdgeId[boundaryCount] : new HalfEdgeId[boundaryCount];
         for (int i = 0; i < boundaryCount; i++)
         {
             ringA[i] = OriginVertex(ring[i]);
@@ -223,8 +222,8 @@ public sealed partial class SolidMesh
         // Entartungs-Check VOR jeder Mutation: nichts wurde bislang überschrieben, der Abbruch ist sauber.
         for (int i = 0; i < boundaryCount; i++)
         {
-            int a = ringA[i], b = ringB[i];
-            if (a == GhostVertex || b == GhostVertex) continue;
+            var a = ringA[i]; var b = ringB[i];
+            if (a == VertexId.Ghost || b == VertexId.Ghost) continue;
             if (DeterminantSign(_gridPointOf[a], _gridPointOf[b], p) <= 0)
                 return false;
         }
@@ -236,20 +235,21 @@ public sealed partial class SolidMesh
         // bekommt outerTwin), "trailing" (b->v) und "leading" (v->a) sind je Fall fest:
         //   a=Ghost:  outer=Ecke1, trailing=Ecke2, leading=Ecke0
         //   sonst:    outer=Ecke0, trailing=Ecke1, leading=Ecke2
-        Span<int> newTriBase = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
-        Span<int> trailingHalfEdge = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
-        Span<int> leadingHalfEdge = boundaryCount <= 256 ? stackalloc int[boundaryCount] : new int[boundaryCount];
+        Span<HalfEdgeId> newTriBase = boundaryCount <= 256 ? stackalloc HalfEdgeId[boundaryCount] : new HalfEdgeId[boundaryCount];
+        Span<HalfEdgeId> trailingHalfEdge = boundaryCount <= 256 ? stackalloc HalfEdgeId[boundaryCount] : new HalfEdgeId[boundaryCount];
+        Span<HalfEdgeId> leadingHalfEdge = boundaryCount <= 256 ? stackalloc HalfEdgeId[boundaryCount] : new HalfEdgeId[boundaryCount];
         int reuseIdx = 0;
         for (int i = 0; i < boundaryCount; i++)
         {
-            int a = ringA[i];
-            int b = ringB[i];
-            int outerTwin = ringOuterTwin[i];
+            var a = ringA[i];
+            var b = ringB[i];
+            var outerTwin = ringOuterTwin[i];
 
-            int va, vb, vc, outerCorner, trailingCorner, leadingCorner;
-            if (a == GhostVertex)
+            VertexId va, vb, vc;
+            int outerCorner, trailingCorner, leadingCorner;
+            if (a == VertexId.Ghost)
             {
-                va = b; vb = v; vc = GhostVertex;
+                va = b; vb = v; vc = VertexId.Ghost;
                 outerCorner = 1; trailingCorner = 2; leadingCorner = 0;
             }
             else
@@ -258,24 +258,23 @@ public sealed partial class SolidMesh
                 outerCorner = 0; trailingCorner = 1; leadingCorner = 2;
             }
 
-            int ntBase;
+            HalfEdgeId ntBase;
             if (reuseIdx < _cavityList.Count)
             {
-                int nt = _cavityList[reuseIdx++];
-                int baseE = nt * 3;
-                SetTriVerts(baseE, va, vb, vc);
-                ntBase = baseE;
+                var nt = _cavityList[reuseIdx++];
+                ntBase = nt.Edge(0);
+                SetTriVerts(ntBase, va, vb, vc);
             }
             else
             {
-                ntBase = AllocateTriangle(va, vb, vc, -1, -1, -1, _sessionSurface);
+                ntBase = AllocateTriangle(va, vb, vc, HalfEdgeId.None, HalfEdgeId.None, HalfEdgeId.None, _sessionSurface);
             }
             newTriBase[i] = ntBase;
-            trailingHalfEdge[i] = ntBase + trailingCorner;
-            leadingHalfEdge[i] = ntBase + leadingCorner;
+            trailingHalfEdge[i] = ntBase.WithCorner(trailingCorner);
+            leadingHalfEdge[i] = ntBase.WithCorner(leadingCorner);
 
-            SetTwin(ntBase + outerCorner, outerTwin);
-            if (a != GhostVertex) _vertexIncident[a] = ntBase + outerCorner;
+            SetTwin(ntBase.WithCorner(outerCorner), outerTwin);
+            if (a != VertexId.Ghost) _vertexIncident[a] = ntBase.WithCorner(outerCorner);
         }
 
         for (; reuseIdx < _cavityList.Count; reuseIdx++)
@@ -290,7 +289,7 @@ public sealed partial class SolidMesh
         // als Startpunkt -- korrekt nur, wenn es während des Walks tatsächlich erreicht wurde).
         for (int i = 0; i < boundaryCount; i++)
         {
-            int t = TriangleOf(newTriBase[i]);
+            var t = TriangleOf(newTriBase[i]);
             if (!IsGhostTriangle(t))
             {
                 _lastTriangle = t;
@@ -301,9 +300,13 @@ public sealed partial class SolidMesh
         return true;
     }
 
+    /// <summary><paramref name="baseEdge"/> ist immer Ecke 0 eines Dreiecks (siehe Aufrufer);
+    /// direkter Rohzugriff auf die drei Vertex-Slots ist hier -- anders als über
+    /// <see cref="OriginVertex"/>/<see cref="DestVertex"/> -- bewusst gewollt.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void SetTriVerts(int baseE, int a, int b, int c)
+    private void SetTriVerts(HalfEdgeId baseEdge, VertexId a, VertexId b, VertexId c)
     {
+        int baseE = baseEdge;
         _triVerts[baseE] = a;
         _triVerts[baseE + 1] = b;
         _triVerts[baseE + 2] = c;
@@ -320,42 +323,43 @@ public sealed partial class SolidMesh
     /// Bug-Schutz (korrupte Topologie durch einen Fehler an anderer Stelle) -- wird es überschritten,
     /// ist das ein echter Fehler, der auffallen soll, kein Fall für einen stillen Ausweich-Scan.
     /// </summary>
-    private int Locate(Vector128<long> p, out int zeroEdge)
+    private TriangleId Locate(Vector128<long> p, out HalfEdgeId zeroEdge)
     {
-        int t = _lastTriangle;
-        int entry = -1;
+        var t = _lastTriangle;
+        var entry = HalfEdgeId.None;
         int guard = (TriangleCount * 2) + 16;
         while (guard-- > 0)
         {
             if (IsGhostTriangle(t))
             {
-                zeroEdge = -1;
+                zeroEdge = HalfEdgeId.None;
                 return t;
             }
 
-            int baseE = t * 3;
-            int a = _triVerts[baseE], b = _triVerts[baseE + 1], c = _triVerts[baseE + 2];
-            int zero = -1;
+            var a = new VertexId(_triVerts[t.Edge(0)]);
+            var b = new VertexId(_triVerts[t.Edge(1)]);
+            var c = new VertexId(_triVerts[t.Edge(2)]);
+            var zero = HalfEdgeId.None;
 
             // Kante a->b liegt GEGENÜBER Ecke2 (Ecke2 verbindet Ecke0-Ecke1), b->c gegenüber Ecke0,
             // c->a gegenüber Ecke1 -- siehe SolidMesh-Typ-Doku ("Ecke i" = Kante gegenüber Ecke i).
-            if (entry != baseE + 2)
+            if (entry != t.Edge(2))
             {
                 int sign = DeterminantSign(_gridPointOf[a], _gridPointOf[b], p);
-                if (sign < 0) { entry = Twin(baseE + 2); t = TriangleOf(entry); continue; }
-                if (sign == 0) zero = baseE + 2;
+                if (sign < 0) { entry = Twin(t.Edge(2)); t = TriangleOf(entry); continue; }
+                if (sign == 0) zero = t.Edge(2);
             }
-            if (entry != baseE)
+            if (entry != t.Edge(0))
             {
                 int sign = DeterminantSign(_gridPointOf[b], _gridPointOf[c], p);
-                if (sign < 0) { entry = Twin(baseE); t = TriangleOf(entry); continue; }
-                if (sign == 0) zero = baseE;
+                if (sign < 0) { entry = Twin(t.Edge(0)); t = TriangleOf(entry); continue; }
+                if (sign == 0) zero = t.Edge(0);
             }
-            if (entry != baseE + 1)
+            if (entry != t.Edge(1))
             {
                 int sign = DeterminantSign(_gridPointOf[c], _gridPointOf[a], p);
-                if (sign < 0) { entry = Twin(baseE + 1); t = TriangleOf(entry); continue; }
-                if (sign == 0) zero = baseE + 1;
+                if (sign < 0) { entry = Twin(t.Edge(1)); t = TriangleOf(entry); continue; }
+                if (sign == 0) zero = t.Edge(1);
             }
 
             zeroEdge = zero;
@@ -372,12 +376,13 @@ public sealed partial class SolidMesh
     /// siehe <see cref="GhostCorner"/>) degeneriert der Umkreis zur abgeschlossenen Halbebene jenseits
     /// der realen Hüllkante (<see cref="HullEdgeSeesPoint"/>), in der Richtung Ecke1->Ecke0.
     /// </summary>
-    private bool InCircle(int t, Vector128<long> p)
+    private bool InCircle(TriangleId t, Vector128<long> p)
     {
-        int baseE = t * 3;
-        int a = _triVerts[baseE], b = _triVerts[baseE + 1], c = _triVerts[baseE + 2];
+        var a = new VertexId(_triVerts[t.Edge(0)]);
+        var b = new VertexId(_triVerts[t.Edge(1)]);
+        var c = new VertexId(_triVerts[t.Edge(2)]);
 
-        return c == GhostVertex
+        return c == VertexId.Ghost
             ? HullEdgeSeesPoint(_gridPointOf[b], _gridPointOf[a], p)
             : p.MustFlipDelaunay(_gridPointOf[a], _gridPointOf[b], _gridPointOf[c]);
     }

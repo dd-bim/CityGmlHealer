@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 
 using CityGmlGeometry;
@@ -28,7 +28,7 @@ internal static class SolidValidation
     /// samt fallspezifischer Parameter (Kantenposition, Abstand, Overlap-Muster) -- er wird vom Aufrufer
     /// ZUSÄTZLICH zum generischen <c>GE_BP_HEALING_FAILED</c>-Wrapper an das Ergebnis gehängt.</summary>
     internal readonly record struct SolidValidationFailure(
-        string Reason, int PartIndex = -1, int SurfaceIndex = -1, int OtherPartIndex = -1,
+        HealingFailureReason Reason, int PartIndex = -1, int SurfaceIndex = -1, int OtherPartIndex = -1,
         QualityIssue? AdeIssue = null);
 
     private readonly record struct VertexKey(long X, long Y, long Z) : IComparable<VertexKey>
@@ -49,19 +49,19 @@ internal static class SolidValidation
         for (int partIndex = 0; partIndex < parts.Length; partIndex++)
         {
             if (!TryValidateWatertightAndOrientation(
-                in precision, parts[partIndex], out string wtReason, out var wtIssue))
+                in precision, parts[partIndex], out var wtReason, out var wtIssue))
             {
                 failure = new(wtReason, partIndex, AdeIssue: wtIssue);
                 return false;
             }
             if (!TryValidatePlanarity(
-                in precision, parts[partIndex], out string planarReason, out int surfaceIndex, out var planarIssue))
+                in precision, parts[partIndex], out var planarReason, out int surfaceIndex, out var planarIssue))
             {
                 failure = new(planarReason, partIndex, surfaceIndex, AdeIssue: planarIssue);
                 return false;
             }
         }
-        if (!TryValidateNoOverlap(in precision, parts, out string overlapReason, out int a, out int b, out var overlapIssue))
+        if (!TryValidateNoOverlap(in precision, parts, out var overlapReason, out int a, out int b, out var overlapIssue))
         {
             failure = new(overlapReason, a, OtherPartIndex: b, AdeIssue: overlapIssue);
             return false;
@@ -87,9 +87,9 @@ internal static class SolidValidation
     /// widersprüchliche Orientierung (2).
     /// </summary>
     private static bool TryValidateWatertightAndOrientation(
-        in Precision precision, BuildingPart part, out string reason, out QualityIssue? adeIssue)
+        in Precision precision, BuildingPart part, out HealingFailureReason reason, out QualityIssue? adeIssue)
     {
-        reason = string.Empty;
+        reason = HealingFailureReason.None;
         adeIssue = null;
         double scale = double.Exp10(precision.Decimals);
         var edges = new Dictionary<(VertexKey, VertexKey), (int Forward, int Backward)>();
@@ -128,7 +128,7 @@ internal static class SolidValidation
                 new("faceCount", Invariant(counts.Forward + counts.Backward)),
             ];
             bool notClosed = counts.Forward + counts.Backward != 2;
-            reason = notClosed ? "solid-not-watertight" : "solid-orientation-conflict";
+            reason = notClosed ? HealingFailureReason.SolidNotWatertight : HealingFailureReason.SolidOrientationConflict;
             adeIssue = new QualityIssue(
                 notClosed
                     ? (counts.Forward + counts.Backward > 2
@@ -175,13 +175,13 @@ internal static class SolidValidation
     /// erreichbare maximale Abweichung minimiert.
     /// </summary>
     private static bool TryValidatePlanarity(
-        in Precision precision, BuildingPart part, out string reason, out int surfaceIndex,
+        in Precision precision, BuildingPart part, out HealingFailureReason reason, out int surfaceIndex,
         out QualityIssue? adeIssue)
     {
-        reason = string.Empty;
+        reason = HealingFailureReason.None;
         surfaceIndex = -1;
         adeIssue = null;
-        double maxOffset = Math.Sqrt(3) / 2 * precision.DecimalsThreshold;
+        double maxOffset = HealingTolerances.ExportPlanarity(in precision);
         var points = part.Points.Span;
 
         for (int i = 0; i < part.Surfaces.Length; i++)
@@ -231,7 +231,7 @@ internal static class SolidValidation
                 double distance = Math.Abs(Vector256.Dot(normal, points[p]) - d);
                 if (distance > maxOffset)
                 {
-                    reason = "solid-surface-not-planar";
+                    reason = HealingFailureReason.SolidSurfaceNotPlanar;
                     surfaceIndex = i;
                     adeIssue = new QualityIssue(QualityCodes.PolygonNonPlanarDistance,
                         QualitySeverity.Error, QualityStage.Healing,
@@ -399,10 +399,10 @@ internal static class SolidValidation
     /// ECHT innerhalb eines fremden Solids gilt als Verstoß.
     /// </summary>
     private static bool TryValidateNoOverlap(
-        in Precision precision, BuildingPart[] parts, out string reason, out int partIndexA, out int partIndexB,
+        in Precision precision, BuildingPart[] parts, out HealingFailureReason reason, out int partIndexA, out int partIndexB,
         out QualityIssue? adeIssue)
     {
-        reason = string.Empty;
+        reason = HealingFailureReason.None;
         partIndexA = -1;
         partIndexB = -1;
         adeIssue = null;
@@ -433,7 +433,7 @@ internal static class SolidValidation
                 {
                     if (IsStrictlyInside(testPoint, triangleSets[b]))
                     {
-                        reason = "solid-components-overlap";
+                        reason = HealingFailureReason.SolidComponentsOverlap;
                         partIndexA = a;
                         partIndexB = b;
                         adeIssue = ClassifyOverlap(

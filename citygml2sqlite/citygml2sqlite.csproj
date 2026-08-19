@@ -6,6 +6,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Platforms>x64</Platforms>
+    <!--
+      Server-GC: der Healer allokiert je Gebaeude stark (eigenes SolidMesh samt Listen/Arrays). Mit
+      der Workstation-GC haelt jede Sammlung ALLE Heil-Threads an, wodurch die summierte CPU-Zeit der
+      Heilphasen unter Parallelisierung um ein Vielfaches stieg (gemessen: InitialGeometry 680 ms auf
+      2932 ms, SurfaceExport 249 ms auf 1436 ms). Server-GC gibt jedem Kern einen eigenen Heap und
+      beseitigt genau diese Contention. Nur hier gesetzt (Batch-Prozess mit kurzer Lebensdauer und
+      hohem Durchsatzbedarf); Bibliotheken erben die Einstellung des Hostprozesses.
+    -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,4 +1,4 @@
-using CityGmlElements;
+﻿using CityGmlElements;
 using CityGmlElements.Elements;
 using CityGmlGeometry;
 using CityGmlHealer.Healing;
@@ -61,7 +61,7 @@ public sealed class CollinearCleanupTests
     {
         for (int vertex = 0; vertex < mesh.VertexCount; vertex++)
         {
-            var difference = mesh.GetSearchPoint(vertex) - point;
+            var difference = mesh.GetSearchPoint(new VertexId(vertex)) - point;
             if (Vector256.Dot(difference, difference) < 1e-20)
                 return vertex;
         }

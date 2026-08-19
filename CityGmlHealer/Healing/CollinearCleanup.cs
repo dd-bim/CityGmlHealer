@@ -1,9 +1,11 @@
-using CityGmlGeometry;
+﻿using CityGmlGeometry;
 
 using CityGmlHealer.Mesh;
 
-using System.Runtime.Intrinsics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Threading;
 
 namespace CityGmlHealer.Healing;
 
@@ -25,19 +27,19 @@ namespace CityGmlHealer.Healing;
 /// </summary>
 public static class CollinearCleanup
 {
-    private readonly record struct IncidentEdge(int Neighbor, int FirstBlock, int SecondBlock);
+    private readonly record struct IncidentEdge(VertexId Neighbor, BlockId FirstBlock, BlockId SecondBlock);
     private readonly record struct Candidate(
-        int Vertex, int FirstNeighbor, int SecondNeighbor, int FirstBlock, int SecondBlock);
+        VertexId Vertex, VertexId FirstNeighbor, VertexId SecondNeighbor, BlockId FirstBlock, BlockId SecondBlock);
     private readonly record struct RingInfo(VertexRing Ring, Vector128<double>[] Points, double AbsoluteArea);
     private readonly record struct Replacement(SurfaceBlock Original, SurfaceBlock Temporary);
 
     private struct EdgeOwnership
     {
         public int Count;
-        public int FirstBlock;
-        public int SecondBlock;
+        public BlockId FirstBlock;
+        public BlockId SecondBlock;
 
-        public void Add(int block)
+        public void Add(BlockId block)
         {
             if (Count == 0) FirstBlock = block;
             else if (Count == 1) SecondBlock = block;
@@ -61,17 +63,17 @@ public static class CollinearCleanup
 
     private sealed class Workspace(int vertexCapacity)
     {
-        public readonly Dictionary<(int a, int b), EdgeOwnership> EdgeOwners = [];
-        public readonly Dictionary<int, VertexIncidence> Incidence = [];
-        public readonly Dictionary<int, int> FixedByOrigin = [];
-        public readonly List<int> RingEdges = [];
+        public readonly Dictionary<(VertexId a, VertexId b), EdgeOwnership> EdgeOwners = [];
+        public readonly Dictionary<VertexId, VertexIncidence> Incidence = [];
+        public readonly Dictionary<VertexId, HalfEdgeId> FixedByOrigin = [];
+        public readonly List<HalfEdgeId> RingEdges = [];
         public readonly List<Candidate> Candidates = [];
         public readonly List<Candidate> Batch = [];
         public readonly List<Candidate> SingleCandidate = new(1);
-        public readonly Dictionary<int, List<int>> RemovalsByBlock = [];
-        public readonly List<int> AffectedBlocks = [];
+        public readonly Dictionary<BlockId, List<VertexId>> RemovalsByBlock = [];
+        public readonly List<BlockId> AffectedBlocks = [];
         public readonly List<Replacement> Replacements = [];
-        public readonly List<int> TriangleScratch = [];
+        public readonly List<TriangleId> TriangleScratch = [];
         public readonly BitSet Blocked = new(vertexCapacity);
         public readonly BitSet FoundVertices = new(vertexCapacity);
         public readonly BitSet RingVertices = new(vertexCapacity);
@@ -96,7 +98,7 @@ public static class CollinearCleanup
     /// </summary>
     internal static bool TrySimplifySolidEdges(
         in Precision precision, SolidMesh mesh, HealingLog? log,
-        out List<int> openHalfEdgesOut, out Stitching.StitchingFailure failure)
+        out List<HalfEdgeId> openHalfEdgesOut, out Stitching.StitchingFailure failure)
     {
         var workspace = new Workspace(mesh.VertexCount);
         while (true)
@@ -126,7 +128,7 @@ public static class CollinearCleanup
                 if (!TryRemoveBatch(in precision, mesh, workspace.SingleCandidate, workspace))
                 {
 #if DEBUG
-                    HealerDiagnostics.CollinearVerticesSkipped++;
+                    Interlocked.Increment(ref HealerDiagnostics.CollinearVerticesSkipped);
 #endif
                     continue;
                 }
@@ -160,15 +162,15 @@ public static class CollinearCleanup
             if (!Stitching.TryBuildFixedRingIndex(mesh, block, workspace.FixedByOrigin))
                 continue;
 
-            foreach (int start in block.BoundaryRingStarts)
+            foreach (var start in block.BoundaryRingStarts)
             {
                 if (!Stitching.TryCollectFixedRing(
                     mesh, block, start, workspace.FixedByOrigin, workspace.RingEdges))
                     continue;
-                foreach (int edge in workspace.RingEdges)
+                foreach (var edge in workspace.RingEdges)
                 {
-                    int a = mesh.OriginVertex(edge), b = mesh.DestVertex(edge);
-                    var key = a < b ? (a, b) : (b, a);
+                    var a = mesh.OriginVertex(edge); var b = mesh.DestVertex(edge);
+                    var key = a.Value < b.Value ? (a, b) : (b, a);
                     ref EdgeOwnership owners = ref CollectionsMarshal.GetValueRefOrAddDefault(
                         edgeOwners, key, out _);
                     owners.Add(block.Index);
@@ -185,8 +187,8 @@ public static class CollinearCleanup
             if (owners.Count != 2 || owners.FirstBlock == owners.SecondBlock)
                 continue;
 
-            int firstBlock = Math.Min(owners.FirstBlock, owners.SecondBlock);
-            int secondBlock = Math.Max(owners.FirstBlock, owners.SecondBlock);
+            var firstBlock = owners.FirstBlock.Value < owners.SecondBlock.Value ? owners.FirstBlock : owners.SecondBlock;
+            var secondBlock = owners.FirstBlock.Value < owners.SecondBlock.Value ? owners.SecondBlock : owners.FirstBlock;
             if (mesh.Blocks[firstBlock].ComponentId != mesh.Blocks[secondBlock].ComponentId)
                 continue;
 
@@ -194,7 +196,7 @@ public static class CollinearCleanup
             AddIncidence(key.b, new IncidentEdge(key.a, firstBlock, secondBlock));
         }
 
-        void AddIncidence(int vertex, IncidentEdge edge)
+        void AddIncidence(VertexId vertex, IncidentEdge edge)
         {
             ref VertexIncidence edges = ref CollectionsMarshal.GetValueRefOrAddDefault(
                 incidence, vertex, out _);
@@ -210,8 +212,8 @@ public static class CollinearCleanup
                 || edges.First.SecondBlock != edges.Second.SecondBlock)
                 continue;
 
-            int first = edges.First.Neighbor;
-            int second = edges.Second.Neighbor;
+            var first = edges.First.Neighbor;
+            var second = edges.Second.Neighbor;
             if (first == second)
                 continue;
 
@@ -222,7 +224,7 @@ public static class CollinearCleanup
                 candidates.Add(new Candidate(vertex, first, second,
                     edges.First.FirstBlock, edges.First.SecondBlock));
         }
-        candidates.Sort(static (a, b) => a.Vertex.CompareTo(b.Vertex));
+        candidates.Sort(static (a, b) => a.Vertex.Value.CompareTo(b.Vertex.Value));
         return candidates;
     }
 
@@ -247,7 +249,7 @@ public static class CollinearCleanup
     }
 
     private static bool IsRemovableOnSurface(
-        in Precision precision, SolidMesh mesh, SurfaceBlock block, int a, int vertex, int b)
+        in Precision precision, SolidMesh mesh, SurfaceBlock block, VertexId a, VertexId vertex, VertexId b)
     {
         var pa = mesh.GetSurfacePoint(block, a);
         var pv = mesh.GetSurfacePoint(block, vertex);
@@ -267,21 +269,21 @@ public static class CollinearCleanup
     private static bool TryRemoveBatch(
         in Precision precision, SolidMesh mesh, List<Candidate> candidates, Workspace workspace)
     {
-        int generatedVertexCount = mesh.GeneratedVertexCount;
+        using var transaction = mesh.BeginBlockTransaction();
         var removalsByBlock = workspace.RemovalsByBlock;
         var affectedBlocks = workspace.AffectedBlocks;
-        foreach (int block in affectedBlocks) removalsByBlock[block].Clear();
+        foreach (var block in affectedBlocks) removalsByBlock[block].Clear();
         affectedBlocks.Clear();
         foreach (var candidate in candidates)
         {
             Add(candidate.FirstBlock, candidate.Vertex);
             Add(candidate.SecondBlock, candidate.Vertex);
         }
-        affectedBlocks.Sort();
+        affectedBlocks.Sort(static (a, b) => a.Value.CompareTo(b.Value));
         var replacements = workspace.Replacements;
         replacements.Clear();
 
-        void Add(int block, int vertex)
+        void Add(BlockId block, VertexId vertex)
         {
             if (!removalsByBlock.TryGetValue(block, out var removals))
                 removalsByBlock[block] = removals = [];
@@ -289,23 +291,20 @@ public static class CollinearCleanup
             removals.Add(vertex);
         }
 
-        foreach (int blockIndex in affectedBlocks)
+        foreach (var blockIndex in affectedBlocks)
         {
             var removedVertices = removalsByBlock[blockIndex];
             var original = mesh.Blocks[blockIndex];
             if (!TryBuildSurfaceWithoutVertices(
                 mesh, original, removedVertices, workspace, out var data))
-            {
-                Rollback(mesh, replacements, generatedVertexCount, workspace.TriangleScratch);
                 return false;
-            }
 
             var temporary = new SurfaceBlock
             {
-                Index = mesh.Blocks.Count,
+                Index = new BlockId(mesh.Blocks.Count),
                 SourceSurfaceIndex = original.SourceSurfaceIndex,
                 SurfaceType = original.SurfaceType,
-                Start = mesh.TriangleCount,
+                Start = new TriangleId(mesh.TriangleCount),
                 Plane = original.Plane,
                 ComponentId = original.ComponentId,
                 FullyStitched = original.FullyStitched,
@@ -315,10 +314,7 @@ public static class CollinearCleanup
             replacements.Add(new Replacement(original, temporary));
 
             if (!SurfaceIngest.TryIngestOne(in precision, mesh, temporary, data))
-            {
-                Rollback(mesh, replacements, generatedVertexCount, workspace.TriangleScratch);
                 return false;
-            }
             temporary.Count = temporary.TriangleIndices.Count;
         }
 
@@ -329,11 +325,12 @@ public static class CollinearCleanup
                 workspace.TriangleScratch);
         for (int i = replacements.Count - 1; i >= 0; i--)
             mesh.Blocks.RemoveAt(replacements[i].Temporary.Index);
+        transaction.Commit();
         return true;
     }
 
     private static bool TryBuildSurfaceWithoutVertices(
-        SolidMesh mesh, SurfaceBlock block, List<int> removedVertices,
+        SolidMesh mesh, SurfaceBlock block, List<VertexId> removedVertices,
         Workspace workspace, out SurfaceRingData data)
     {
         data = null!;
@@ -344,14 +341,14 @@ public static class CollinearCleanup
         if (!Stitching.TryBuildFixedRingIndex(mesh, block, workspace.FixedByOrigin))
             return false;
 
-        foreach (int start in block.ExteriorBoundaryRingStarts)
+        foreach (var start in block.ExteriorBoundaryRingStarts)
         {
             if (!TryReadRing(mesh, block, start, removedVertices, foundVertices,
                 workspace, out var ring))
                 return false;
             exteriors.Add(ring);
         }
-        foreach (int start in block.InteriorBoundaryRingStarts)
+        foreach (var start in block.InteriorBoundaryRingStarts)
         {
             if (!TryReadRing(mesh, block, start, removedVertices, foundVertices,
                 workspace, out var ring))
@@ -391,8 +388,8 @@ public static class CollinearCleanup
     private static bool TryReadRing(
         SolidMesh mesh,
         SurfaceBlock block,
-        int start,
-        List<int> removedVertices,
+        HalfEdgeId start,
+        List<VertexId> removedVertices,
         BitSet foundVertices,
         Workspace workspace,
         out RingInfo result)
@@ -404,20 +401,20 @@ public static class CollinearCleanup
             return false;
 
         int remaining = 0;
-        foreach (int edge in edges)
+        foreach (var edge in edges)
             if (!removedVertices.Contains(mesh.OriginVertex(edge))) remaining++;
         if (remaining < 3)
             return false;
 
-        var vertices = new int[remaining];
+        var vertices = new VertexId[remaining];
         var originals = new int[remaining];
         var points = new Vector128<double>[remaining];
         var ringVertices = workspace.RingVertices;
         ringVertices.Clear();
         int index = 0;
-        foreach (int edge in edges)
+        foreach (var edge in edges)
         {
-            int vertex = mesh.OriginVertex(edge);
+            var vertex = mesh.OriginVertex(edge);
             if (removedVertices.Contains(vertex))
             {
                 if (!foundVertices.Add(vertex))
@@ -426,11 +423,11 @@ public static class CollinearCleanup
             }
             if (!ringVertices.Add(vertex))
                 return false;
-            int original = mesh.GetOriginalPointIndex(block, vertex);
+            var original = mesh.GetOriginalPointIndex(block, vertex);
             vertices[index] = vertex;
-            originals[index] = original;
-            points[index] = block.Plane.ProjectToLocal(original >= 0
-                ? mesh.OriginalPoints[original]
+            originals[index] = original.Value;
+            points[index] = block.Plane.ProjectToLocal(original.HasValue
+                ? mesh.OriginalPoints[original.Value]
                 : mesh.GetSearchPoint(vertex));
             index++;
         }
@@ -469,7 +466,7 @@ public static class CollinearCleanup
     }
 
     private static void CommitReplacement(
-        SolidMesh mesh, SurfaceBlock original, SurfaceBlock temporary, List<int> triangleScratch)
+        SolidMesh mesh, SurfaceBlock original, SurfaceBlock temporary, List<TriangleId> triangleScratch)
     {
         original.BoundaryRingStarts.Clear();
         original.ExteriorBoundaryRingStarts.Clear();
@@ -478,7 +475,7 @@ public static class CollinearCleanup
 
         triangleScratch.Clear();
         triangleScratch.AddRange(temporary.TriangleIndices);
-        foreach (int triangle in triangleScratch)
+        foreach (var triangle in triangleScratch)
             mesh.ReassignTriangleSurface(triangle, original.Index);
         original.BoundaryRingStarts.AddRange(temporary.BoundaryRingStarts);
         original.ExteriorBoundaryRingStarts.AddRange(temporary.ExteriorBoundaryRingStarts);
@@ -490,24 +487,12 @@ public static class CollinearCleanup
         original.FullyStitched = temporary.FullyStitched;
     }
 
-    private static void Rollback(SolidMesh mesh, List<Replacement> replacements,
-        int generatedVertexCount, List<int> triangleScratch)
-    {
-        for (int i = replacements.Count - 1; i >= 0; i--)
-        {
-            var temporary = replacements[i].Temporary;
-            DeleteTriangles(mesh, temporary.TriangleIndices, triangleScratch);
-            mesh.Blocks.RemoveAt(temporary.Index);
-        }
-        mesh.TruncateGeneratedVertices(generatedVertexCount);
-    }
-
     private static void DeleteTriangles(
-        SolidMesh mesh, List<int> triangles, List<int> triangleScratch)
+        SolidMesh mesh, List<TriangleId> triangles, List<TriangleId> triangleScratch)
     {
         triangleScratch.Clear();
         triangleScratch.AddRange(triangles);
-        foreach (int triangle in triangleScratch)
+        foreach (var triangle in triangleScratch)
             mesh.DeleteTriangle(triangle);
     }
 }

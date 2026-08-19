@@ -29,7 +29,7 @@ internal class Program
         {
             if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold,
                 out var planeThreshold, out var buildingFunctions, out var metricsPath,
-                out bool verifyDatabase, out bool writeObj))
+                out bool verifyDatabase, out bool writeObj, out int maxParallelism))
             {
                 PrintUsage();
                 Environment.ExitCode = 2;
@@ -130,7 +130,8 @@ internal class Program
                             bool fileSucceeded = ProcessFile(in precision, connection, gmlFile,
                                 gmlFolderPath, buildingFunctions, metrics, writeObj,
                                 out int fileSucceededParts, out int fileFailedParts,
-                                out int fileSucceededBuildings, out int fileFailedBuildings);
+                                out int fileSucceededBuildings, out int fileFailedBuildings,
+                                maxParallelism);
                             if (fileSucceeded)
                             {
                                 sucess += fileSucceededParts;
@@ -235,7 +236,8 @@ internal class Program
         Microsoft.Data.Sqlite.SqliteConnection connection, string gmlFile, string outputFolder,
         string[] buildingFunctions, RunMetrics? metrics, bool writeObj,
         out int succeededParts, out int failedParts,
-        out int succeededBuildings, out int failedBuildings)
+        out int succeededBuildings, out int failedBuildings,
+        int maxParallelism = 1)
     {
         succeededParts = 0;
         failedParts = 0;
@@ -279,19 +281,42 @@ internal class Program
                 string objSuffix = SanitizeFilePart(Path.GetFileNameWithoutExtension(gmlFile));
                 int sourceObjIndex = 0;
 
-                while (true)
-                {
-                    Building building;
-                    bool hasBuilding;
-                    using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
-                        hasBuilding = reader.TryReadNext(out building);
-                    if (!hasBuilding) break;
+                // Lesen -> Heilen -> Schreiben als Stapel-Pipeline: nur das Heilen läuft parallel,
+                // Lesen (streamender XML-Reader) und Schreiben (EINE SQLite-Transaktion) bleiben
+                // sequenziell. Die Ergebnisse werden in der URSPRÜNGLICHEN Reihenfolge geschrieben,
+                // deshalb sind Datenbank-Ids, Konsolenausgabe und OBJ-Nummerierung bitgleich zum
+                // sequenziellen Lauf -- die Parallelisierung ist von außen nicht beobachtbar.
+                var batch = new List<Building>(HealBatchSize);
+                var batchResults = new HealingResult[HealBatchSize];
+                bool readerExhausted = false;
 
-                    metrics?.RecordBuilding(building);
-                    ProcessBuilding(in precision, writeContext, fileSqlId, building,
-                        outputFolder, objSuffix, ref sourceObjIndex, metrics, writeObj,
-                        ref localSucceeded, ref localFailed,
-                        ref localSucceededBuildings, ref localFailedBuildings);
+                while (!readerExhausted)
+                {
+                    batch.Clear();
+                    while (batch.Count < HealBatchSize)
+                    {
+                        Building building;
+                        bool hasBuilding;
+                        using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
+                            hasBuilding = reader.TryReadNext(out building);
+                        if (!hasBuilding)
+                        {
+                            readerExhausted = true;
+                            break;
+                        }
+                        batch.Add(building);
+                        metrics?.RecordBuilding(building);
+                    }
+                    if (batch.Count == 0) break;
+
+                    using (metrics?.Measure(BatchPhase.Healing) ?? default)
+                        HealBatch(in precision, batch, batchResults, metrics, maxParallelism);
+
+                    for (int index = 0; index < batch.Count; index++)
+                        WriteBuildingResult(in precision, writeContext, fileSqlId, batch[index],
+                            batchResults[index], outputFolder, objSuffix, ref sourceObjIndex,
+                            metrics, writeObj, ref localSucceeded, ref localFailed,
+                            ref localSucceededBuildings, ref localFailedBuildings);
                 }
 
                 readSucceeded = reader.Succeeded;
@@ -341,8 +366,65 @@ internal class Program
     /// Ausgabesemantik: ein Building durfte in SQLite nur valide sein, wenn ALLE seine Teile valide
     /// Solids ergaben). Der Quell-OBJ-Export bleibt unabhängig davon weiterhin pro EINGABE-Teil.
     /// </summary>
-    private static void ProcessBuilding(in Precision precision,
+    /// <summary>
+    /// Stapelgröße der Heil-Pipeline. Groß genug, dass alle Kerne bei stark schwankender
+    /// Gebäudekomplexität gleichmäßig ausgelastet bleiben, klein genug, dass nie mehr als diese
+    /// Anzahl Gebäude samt Ergebnis gleichzeitig im Speicher liegt.
+    /// </summary>
+    private const int HealBatchSize = 64;
+
+    /// <summary>
+    /// Heilt einen Stapel Gebäude. Der einzige echt parallele Teil des Programms -- zulässig, weil
+    /// <see cref="CityGmlHealer.Healer.Heal"/> ausschließlich auf seinem eigenen, je Aufruf neu
+    /// erzeugten <c>SolidMesh</c> arbeitet und im Healer keinerlei statischer veränderlicher Zustand
+    /// existiert (die DEBUG-Zähler in <c>HealerDiagnostics</c> zählen seit der Parallelisierung
+    /// atomar). Jeder Worker misst in ein EIGENES <see cref="CityGmlHealer.HealingMetrics"/> und
+    /// meldet es am Ende serialisiert zurück, da dessen Addition nicht atomar ist.
+    ///
+    /// <paramref name="results"/> wird streng über den Eingabeindex befüllt -- die Reihenfolge der
+    /// Ergebnisse ist damit unabhängig davon, welcher Worker wann fertig wird.
+    /// </summary>
+    private static void HealBatch(
+        in Precision precision, List<Building> batch, HealingResult[] results,
+        RunMetrics? metrics, int maxParallelism)
+    {
+        var localPrecision = precision;   // in-Parameter darf nicht in eine Lambda einfliessen
+        var sharedHealingMetrics = metrics?.Healing;
+
+        if (maxParallelism <= 1 || batch.Count <= 1)
+        {
+            for (int index = 0; index < batch.Count; index++)
+                results[index] = CityGmlHealer.Healer.Heal(
+                    in localPrecision, batch[index], sharedHealingMetrics);
+            return;
+        }
+
+        object mergeLock = new();
+        Parallel.For(
+            0, batch.Count,
+            new ParallelOptions { MaxDegreeOfParallelism = maxParallelism },
+            () => sharedHealingMetrics is null ? null : new CityGmlHealer.HealingMetrics(),
+            (index, _, workerMetrics) =>
+            {
+                results[index] = CityGmlHealer.Healer.Heal(
+                    in localPrecision, batch[index], workerMetrics);
+                return workerMetrics;
+            },
+            workerMetrics =>
+            {
+                if (workerMetrics is null || sharedHealingMetrics is null) return;
+                lock (mergeLock) sharedHealingMetrics.AddFrom(workerMetrics);
+            });
+    }
+
+    /// <summary>
+    /// Schreibt das Ergebnis EINES Gebäudes (OBJ-Analysedateien, Datenbank, Zähler). Läuft immer
+    /// sequenziell in Eingabereihenfolge -- SQLite-Transaktion, <paramref name="sourceObjIndex"/> und
+    /// die Konsolenausgabe sind gemeinsamer Zustand.
+    /// </summary>
+    private static void WriteBuildingResult(in Precision precision,
         WriteSqlite.SqliteWriteContext writeContext, int fileSqlId, Building building,
+        HealingResult healingResult,
         string outputFolder, string objSuffix, ref int sourceObjIndex, RunMetrics? metrics,
         bool writeObj, ref int succeededParts, ref int failedParts,
         ref int succeededBuildings, ref int failedBuildings)
@@ -365,10 +447,6 @@ internal class Program
             Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}{(writeObj ? "" : " (--obj nicht gesetzt, uebersprungen)")}");
 #endif
         }
-
-        HealingResult healingResult;
-        using (metrics?.Measure(BatchPhase.Healing) ?? default)
-            healingResult = CityGmlHealer.Healer.Heal(in precision, building, metrics?.Healing);
 
         if (!healingResult.Succeeded)
         {
@@ -565,7 +643,8 @@ internal class Program
         out string[] buildingFunctions,
         out string? metricsPath,
         out bool verifyDatabase,
-        out bool writeObj)
+        out bool writeObj,
+        out int maxParallelism)
     {
         gmlFolderPath = string.Empty;
         decimals = 3;
@@ -575,6 +654,10 @@ internal class Program
         metricsPath = null;
         verifyDatabase = false;
         writeObj = false;
+        // Nur das Heilen läuft parallel; Lesen und SQLite-Schreiben bleiben sequenziell. Der Default
+        // nutzt alle Kerne, "--max-parallelism=1" erzwingt exakt den früheren sequenziellen Ablauf
+        // (nützlich für Determinismus-Vergleiche und beim Debuggen einer einzelnen Heilung).
+        maxParallelism = Environment.ProcessorCount;
 
         if (args.Length < 1)
             return false;
@@ -620,6 +703,11 @@ internal class Program
             {
                 writeObj = true;
             }
+            else if (arg.StartsWith("--max-parallelism=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!int.TryParse(arg.AsSpan(18), out maxParallelism) || maxParallelism < 1)
+                    maxParallelism = Environment.ProcessorCount;
+            }
         }
 
         if (metricsPath is not null)
@@ -645,6 +733,7 @@ internal class Program
         Console.WriteLine("  --metrics[=<json-path>]     Write timing, allocation and workload metrics.");
         Console.WriteLine("  --verify                    Validate SQLite integrity and export invariants.");
         Console.WriteLine("  --obj                       Write source/healed Wavefront OBJ analysis files next to the GML input (off by default; slow for large batches).");
+        Console.WriteLine("  --max-parallelism=<n>       Buildings healed in parallel (default: CPU count; 1 = fully sequential).");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");

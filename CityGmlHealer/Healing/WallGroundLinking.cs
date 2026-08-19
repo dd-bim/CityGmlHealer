@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 
 using CityGmlGeometry;
 
@@ -41,11 +41,11 @@ internal static class WallGroundLinking
     {
         foreach (var block in mesh.Blocks)
         {
-            block.ExtrusionGroundVertexA = -1;
-            block.ExtrusionGroundVertexB = -1;
+            block.ExtrusionGroundVertexA = VertexId.Ghost;
+            block.ExtrusionGroundVertexB = VertexId.Ghost;
         }
 
-        var groundEdges = new HashSet<(int a, int b)>();
+        var groundEdges = new HashSet<(VertexId a, VertexId b)>();
         foreach (var block in mesh.Blocks)
         {
             if (block.SurfaceType != SurfaceType.Ground || block.TriangleIndices.Count == 0)
@@ -67,11 +67,11 @@ internal static class WallGroundLinking
             return 0;
 
         // Pro Wall: alle Ground-Nähte und die laengste.
-        var wallGroundEdges = new List<(int a, int b)>[wallIndices.Count];
+        var wallGroundEdges = new List<(VertexId a, VertexId b)>[wallIndices.Count];
         for (int wi = 0; wi < wallIndices.Count; wi++)
         {
-            var edges = new List<(int a, int b)>();
-            var wallEdges = new HashSet<(int a, int b)>();
+            var edges = new List<(VertexId a, VertexId b)>();
+            var wallEdges = new HashSet<(VertexId a, VertexId b)>();
             CollectFixedEdges(mesh, mesh.Blocks[wallIndices[wi]], wallEdges);
             foreach (var edge in wallEdges)
             {
@@ -117,12 +117,12 @@ internal static class WallGroundLinking
         }
 
         // Pro Cluster: laengste Ground-Kante unter allen Mitgliedern.
-        var clusterBest = new Dictionary<int, (int a, int b, double lenSq)>();
+        var clusterBest = new Dictionary<int, (VertexId a, VertexId b, double lenSq)>();
         for (int wi = 0; wi < wallIndices.Count; wi++)
         {
             int root = Find(wi);
             double bestLen = -1.0;
-            int bestA = -1, bestB = -1;
+            VertexId bestA = VertexId.Ghost, bestB = VertexId.Ghost;
             if (clusterBest.TryGetValue(root, out var existing))
             {
                 bestLen = existing.lenSq;
@@ -141,20 +141,20 @@ internal static class WallGroundLinking
                 }
             }
 
-            if (bestA >= 0)
+            if (!bestA.IsGhost)
                 clusterBest[root] = (bestA, bestB, bestLen);
         }
 
         // Zuweisen: Gruppen-Kante nur wenn die Wall-Geometrie auf deren Extrusionsebene liegt
         // (sonst 1m-Fehler wie g4s vtx=32: Splitter bekam Nachbar-Fassaden-Kante). Sonst eigene
         // laengste Ground-Naht; ohne Kompatibilitaet kein Link (Fit-Ebene im CR).
-        double planeThr = Math.Max(precision.PlaneThreshold, 2.0 * precision.DecimalsThreshold);
+        double planeThr = HealingTolerances.StructuralLink(in precision);
         int linked = 0;
         for (int wi = 0; wi < wallIndices.Count; wi++)
         {
             int root = Find(wi);
             var block = mesh.Blocks[wallIndices[wi]];
-            int assignA = -1, assignB = -1;
+            VertexId assignA = VertexId.Ghost, assignB = VertexId.Ghost;
 
             if (clusterBest.TryGetValue(root, out var best)
                 && WallLiesOnExtrusionEdge(mesh, block, best.a, best.b, planeThr))
@@ -179,7 +179,7 @@ internal static class WallGroundLinking
                 }
             }
 
-            if (assignA < 0)
+            if (assignA.IsGhost)
                 continue;
             block.ExtrusionGroundVertexA = assignA;
             block.ExtrusionGroundVertexB = assignB;
@@ -194,19 +194,18 @@ internal static class WallGroundLinking
     /// geometrisch fremden Fassadenkante.
     /// </summary>
     private static bool WallLiesOnExtrusionEdge(
-        SolidMesh mesh, SurfaceBlock block, int edgeA, int edgeB, double maxDistance)
+        SolidMesh mesh, SurfaceBlock block, VertexId edgeA, VertexId edgeB, double maxDistance)
     {
         if (!TryGetExtrusionPlane(mesh, edgeA, edgeB, out var normal, out double d))
             return false;
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseV = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
-                if (v == SolidMesh.GhostVertex)
+                var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
+                if (v == VertexId.Ghost)
                     continue;
                 var p = mesh.GetSearchPoint(v);
                 double residual = Math.Abs(Vector256.Dot(normal, p) - d);
@@ -230,7 +229,7 @@ internal static class WallGroundLinking
         if (dot < 0.995)
             return false;
         double dist = Math.Abs(b.Plane.DistanceToPoint(a.Plane.Origin));
-        double thr = Math.Max(precision.PlaneThreshold, 2.0 * precision.DecimalsThreshold);
+        double thr = HealingTolerances.StructuralLink(in precision);
         return dist <= thr;
     }
 
@@ -244,11 +243,11 @@ internal static class WallGroundLinking
     {
         foreach (var block in mesh.Blocks)
         {
-            block.EavesRoofVertexA = -1;
-            block.EavesRoofVertexB = -1;
+            block.EavesRoofVertexA = VertexId.Ghost;
+            block.EavesRoofVertexB = VertexId.Ghost;
         }
 
-        var roofEdges = new HashSet<(int a, int b)>();
+        var roofEdges = new HashSet<(VertexId a, VertexId b)>();
         foreach (var block in mesh.Blocks)
         {
             if (block.SurfaceType != SurfaceType.Roof || block.TriangleIndices.Count == 0)
@@ -258,7 +257,7 @@ internal static class WallGroundLinking
         if (roofEdges.Count == 0)
             return 0;
 
-        double maxDz = Math.Max(precision.PlaneThreshold, 2.0 * precision.DecimalsThreshold);
+        double maxDz = HealingTolerances.StructuralLink(in precision);
 
         var wallIndices = new List<int>();
         for (int i = 0; i < mesh.Blocks.Count; i++)
@@ -270,11 +269,11 @@ internal static class WallGroundLinking
         if (wallIndices.Count == 0)
             return 0;
 
-        var wallEavesEdges = new List<(int a, int b)>[wallIndices.Count];
+        var wallEavesEdges = new List<(VertexId a, VertexId b)>[wallIndices.Count];
         for (int wi = 0; wi < wallIndices.Count; wi++)
         {
-            var edges = new List<(int a, int b)>();
-            var wallEdges = new HashSet<(int a, int b)>();
+            var edges = new List<(VertexId a, VertexId b)>();
+            var wallEdges = new HashSet<(VertexId a, VertexId b)>();
             CollectFixedEdges(mesh, mesh.Blocks[wallIndices[wi]], wallEdges);
             foreach (var (a, b) in wallEdges)
             {
@@ -321,12 +320,12 @@ internal static class WallGroundLinking
             }
         }
 
-        var clusterBest = new Dictionary<int, (int a, int b, double lenSq)>();
+        var clusterBest = new Dictionary<int, (VertexId a, VertexId b, double lenSq)>();
         for (int wi = 0; wi < wallIndices.Count; wi++)
         {
             int root = Find(wi);
             double bestLen = -1.0;
-            int bestA = -1, bestB = -1;
+            VertexId bestA = VertexId.Ghost, bestB = VertexId.Ghost;
             if (clusterBest.TryGetValue(root, out var existing))
             {
                 bestLen = existing.lenSq;
@@ -345,18 +344,18 @@ internal static class WallGroundLinking
                 }
             }
 
-            if (bestA >= 0)
+            if (!bestA.IsGhost)
                 clusterBest[root] = (bestA, bestB, bestLen);
         }
 
         // Traufe: Gruppen-Kante nur wenn die Wall-Vertices nahe der Trauf-Z liegen (sonst eigene).
-        double eavesThr = Math.Max(precision.PlaneThreshold, 2.0 * precision.DecimalsThreshold);
+        double eavesThr = HealingTolerances.StructuralLink(in precision);
         int linked = 0;
         for (int wi = 0; wi < wallIndices.Count; wi++)
         {
             int root = Find(wi);
             var block = mesh.Blocks[wallIndices[wi]];
-            int assignA = -1, assignB = -1;
+            VertexId assignA = VertexId.Ghost, assignB = VertexId.Ghost;
 
             if (clusterBest.TryGetValue(root, out var best)
                 && WallCompatibleWithEavesEdge(mesh, block, best.a, best.b, eavesThr))
@@ -380,7 +379,7 @@ internal static class WallGroundLinking
                 }
             }
 
-            if (assignA < 0)
+            if (assignA.IsGhost)
                 continue;
             block.EavesRoofVertexA = assignA;
             block.EavesRoofVertexB = assignB;
@@ -394,18 +393,17 @@ internal static class WallGroundLinking
     /// darf die Wall-Hoehen nicht verlassen (weicher als volle Extrusions-Planaritaet).
     /// </summary>
     private static bool WallCompatibleWithEavesEdge(
-        SolidMesh mesh, SurfaceBlock block, int edgeA, int edgeB, double maxDz)
+        SolidMesh mesh, SurfaceBlock block, VertexId edgeA, VertexId edgeB, double maxDz)
     {
         // Mindestens ein Endpunkt auf der Wall, und Δz der Kante schon horizontal geprueft.
         bool touches = false;
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseV = triangle * 3;
             for (int c = 0; c < 3; c++)
             {
-                int v = mesh.TriVerts[baseV + c];
+                var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
                 if (v == edgeA || v == edgeB)
                     touches = true;
             }
@@ -428,7 +426,7 @@ internal static class WallGroundLinking
     /// (n,d) und CompactNearlyDuplicate im CR sie zu einer Gleichung zusammenfassen kann.
     /// </summary>
     public static bool TryGetExtrusionPlane(
-        SolidMesh mesh, int vertexA, int vertexB,
+        SolidMesh mesh, VertexId vertexA, VertexId vertexB,
         out Vector256<double> normal, out double d)
     {
         normal = default;
@@ -457,7 +455,7 @@ internal static class WallGroundLinking
     /// Horizontale Ebene auf mittlerer Traufhoehe (nur fuer Vertices auf der Traufkante).
     /// </summary>
     public static bool TryGetEavesHorizontalPlane(
-        SolidMesh mesh, int vertexA, int vertexB,
+        SolidMesh mesh, VertexId vertexA, VertexId vertexB,
         out Vector256<double> normal, out double d)
     {
         normal = default;
@@ -471,39 +469,38 @@ internal static class WallGroundLinking
         return true;
     }
 
-    public static bool VertexIsOnLinkedEdge(int vertex, int edgeA, int edgeB)
+    public static bool VertexIsOnLinkedEdge(VertexId vertex, VertexId edgeA, VertexId edgeB)
         => vertex == edgeA || vertex == edgeB;
 
     private static bool IsApproximatelyHorizontal(
-        SolidMesh mesh, int vertexA, int vertexB, double maxDz)
+        SolidMesh mesh, VertexId vertexA, VertexId vertexB, double maxDz)
     {
         var pa = mesh.GetSearchPoint(vertexA);
         var pb = mesh.GetSearchPoint(vertexB);
         return Math.Abs(pa[2] - pb[2]) <= maxDz;
     }
 
-    private static void CollectFixedEdges(SolidMesh mesh, SurfaceBlock block, HashSet<(int a, int b)> edges)
+    private static void CollectFixedEdges(SolidMesh mesh, SurfaceBlock block, HashSet<(VertexId a, VertexId b)> edges)
     {
-        foreach (int triangle in block.TriangleIndices)
+        foreach (var triangle in block.TriangleIndices)
         {
             if (mesh.IsGhostTriangle(triangle))
                 continue;
-            int baseEdge = triangle * 3;
             for (int corner = 0; corner < 3; corner++)
             {
-                int edge = baseEdge + corner;
+                var edge = triangle.Edge(corner);
                 if (!mesh.IsFixed(edge))
                     continue;
-                int a = mesh.OriginVertex(edge);
-                int b = mesh.DestVertex(edge);
-                if (a == b || a == SolidMesh.GhostVertex || b == SolidMesh.GhostVertex)
+                var a = mesh.OriginVertex(edge);
+                var b = mesh.DestVertex(edge);
+                if (a == b || a == VertexId.Ghost || b == VertexId.Ghost)
                     continue;
-                edges.Add(a < b ? (a, b) : (b, a));
+                edges.Add(a.Value < b.Value ? (a, b) : (b, a));
             }
         }
     }
 
-    private static double HorizontalLengthSquared(SolidMesh mesh, int vertexA, int vertexB)
+    private static double HorizontalLengthSquared(SolidMesh mesh, VertexId vertexA, VertexId vertexB)
     {
         var pa = mesh.GetSearchPoint(vertexA);
         var pb = mesh.GetSearchPoint(vertexB);
