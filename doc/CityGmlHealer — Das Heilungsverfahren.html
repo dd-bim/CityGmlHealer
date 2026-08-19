@@ -1047,6 +1047,26 @@
 
       <div class="prose">
         <p>
+          Typ und Ebenenart der neuen Fläche werden dabei nicht geraten, sondern aus den
+          <code>SurfaceType</code>s der genau diesen Zyklus umrandenden offenen Kanten abgeleitet:
+          überwiegt <code>Wall</code> (mit oder ohne <code>Ground</code>-Anteil, aber ohne
+          <code>Roof</code>) gilt der Zyklus als fehlende Fassade und bekommt einen vertikalen Fit;
+          ausschließlich <code>Ground</code> ergibt einen horizontalen Fit; ausschließlich
+          <code>Roof</code> einen freien Fit. Ist die Randmischung uneindeutig (z. B. Wall UND Roof an
+          derselben Lücke — eine Trauf-/Giebelsituation), entscheidet die Mehrheit: überwiegt Wall, bleibt
+          der vertikale Fit maßgeblich, sonst der freie. Gelingt der abgeleitete Fit nicht, aber es bleibt
+          zumindest irgendein planarer Fit möglich, weicht eine Wand- oder Boden-Lücke bewusst NICHT auf
+          Ear-Clipping aus — das würde eine zusammenhängende H/V-Fläche in viele einzelne
+          Dreiecksebenen zerlegen und <code>CoordinateRepair</code> überlasten (Wall/Ground dürfen dort
+          nie als TIN enden). Nur bei einer Dach- oder unklaren Lücke greift der
+          Ear-Clipping-Fallback, dessen Referenzrichtung eine Newell-Normale liefert — sie bleibt auch für
+          eine gar nicht mehr exakt plane Randschleife sinnvoll definiert, anders als ein Ebenen-Fit, der
+          bei zu großer Abweichung schlicht scheitern würde.
+        </p>
+      </div>
+
+      <div class="prose">
+        <p>
           <code>CoplanarUnion</code> ergänzt das reine Zwei-Flächen-Merge (Kapitel&nbsp;06) um genau EIN
           weiteres Szenario: zwei koplanare Flächen derselben Solid-Komponente mit mindestens einer
           offenen Halbkante, die sich <strong>geometrisch echt überlappen</strong> (nicht nur zufällig
@@ -1078,6 +1098,20 @@
           Buildings) steht dem netto +6 gegenüber der Baseline ohne <code>CoplanarUnion</code> gegenüber —
           eine bewusst konservative, kleine Verbesserung statt eines riskanten großen Umbaus.
         </div>
+        <p>
+          Bevor eine echte Vereinigung überhaupt versucht wird, prüft ein vorgelagerter Schritt die
+          günstigere Alternative: liegt eine der beiden Flächen bereits <strong>vollständig</strong>
+          innerhalb der anderen (reines Duplikat statt echter Ergänzung), wird sie stattdessen wie ein
+          Duplikat entfernt — eine echte Winding-Vereinigung würde sonst die jeweils eigenen, unterschiedlichen
+          Nachbarn beider Flächen auf einen gemeinsamen Knoten zwingen und könnte einen Paritätswiderspruch
+          erzeugen, der vorher gar nicht existierte. Diese Entfernung selbst ist wieder abgesichert: die
+          Randringe werden nur PROBEWEISE geleert und solid-weit neu gestitcht; erst wenn die Gesamtzahl
+          offener Halbkanten dadurch nachweislich sinkt (ein Duplikat-Rand hat selbst mindestens eine
+          offene Kante, ihr Wegfall darf also nie zu gleich vielen oder mehr offenen Kanten führen), wird
+          die Löschung tatsächlich vollzogen — sonst bleiben beide Flächen unverändert. Ein ungeprüftes,
+          endgültiges Löschen erzeugte in einer früheren Fassung 549 neue Lochschluss-Fehlschläge, weil
+          eine zu Unrecht als „enthalten“ erkannte Fläche eine echte Lücke hinterließ.
+        </p>
       </div>
     </section>
 
@@ -1095,18 +1129,51 @@
           immer weg, der Nachbar behält seinen eigenen Typ.
         </p>
         <p>
+          Die Kandidatenpaare werden dabei nicht in beliebiger Reihenfolge abgearbeitet, sondern nach
+          fachlicher Priorität sortiert: eine synthetische <code>None</code>-Lochfläche zieht bevorzugt in
+          eine benachbarte Wand oder einen Boden, erst danach in ein Dach — ein zufällig zuerst
+          gefundener Dach-Nachbar soll eine eigentlich zur Fassade gehörende Lückenfläche nicht vorzeitig
+          absorbieren. Unter gleichartigen Original-Flächen geht Wand-Wand-Merge vor Dach-Dach-Merge, damit
+          Fassaden zuerst konsolidieren. Nach jedem erfolgreichen Merge wird die Kandidatenliste komplett
+          neu aufgebaut, da eine Neu-Triangulation beliebige Halbkantenindizes ungültig machen kann.
+        </p>
+        <p>
+          Ein zweiter, eigenständiger Durchlauf (<code>ConsolidateCoplanarWalls</code>) konsolidiert danach
+          gezielt Wand-Wand-Paare derselben Solid-Komponente, die zwar koplanar sind und mindestens zwei
+          Randpunkte teilen, aber (noch) keine gemeinsame, bereits gepaarte Nahtkante besitzen —
+          eine Situation, die der reguläre, kantenbasierte Kandidatenlauf oben strukturell nicht findet.
+          Er reduziert doppelte, nur geringfügig zueinander versetzte Extrusionsebenen, bevor
+          <code>CoordinateRepair</code> versuchen müsste, sie unter einen Hut zu bringen — dafür gilt ein
+          bewusst enger gefasster Toleranzrahmen als beim allgemeinen Ebenen-Fit: ein Wand-Wand-Merge mit
+          Zentimeter-Versatz würde später ein nicht mehr planares Exportpolygon erzeugen, selbst wenn er
+          selbst formal noch innerhalb der regulären Ebenentoleranz läge.
+        </p>
+        <p>
           Ein Merge ist vollständig transaktional: aus den <code>PlaneFitGroup</code>s beider Flächen wird
           gemeinsam neu gefittet (derselbe iterative Ausreißer-Test wie in Kapitel&nbsp;02, mit einer
           gruppenweisen Ausnahme — eine kleine, topologisch erforderliche Gruppe darf nicht vollständig
-          im Outlier-Budget einer großen Nachbarfläche verschwinden). Erst danach entstehen die neuen
-          Randpolygone der Union über dieselbe Nonzero-Winding-CDT wie in Kapitel&nbsp;03, komplett in
-          einem temporären Block. Nur wenn dessen Aufbau UND eine anschließende Probe-Stitching-Prüfung
-          erfolgreich sind — sie stellt sicher, dass die neue Fläche weiterhin exakt zu unveränderten
-          Nachbarn passt, da Snap-Rounding in seltenen Fällen einen neuen, fast deckungsgleichen Vertex
-          statt eines vorhandenen Solid-Eckpunkts einfügen kann —, ersetzt der temporäre Block beide
-          alten Flächen gemeinsam. Reine Naht-Vertices entfallen automatisch; bei zwei ursprünglichen
-          Surfaces gleichen Typs überlebt deterministisch die mit dem kleineren globalen Quellindex samt
-          ihrer <code>GmlId</code> und Attribute.
+          im Outlier-Budget einer großen Nachbarfläche verschwinden). Ein Ausreißer-Budget allein wäre
+          jedoch riskant: ein Firstdach etwa besteht aus zwei Dachflächen, deren gemeinsame Firstnaht
+          gegenüber einer verworfenen, tatsächlich schrägeren Trauflinie leicht wie der „Ausreißer“
+          aussehen kann — ein Fit, der die First-Punkte verwirft und stattdessen eine flachere Trauf-Ebene
+          durch beide Flächen legt, wäre geometrisch plausibel, aber fachlich falsch. Deshalb muss
+          zusätzlich zum Outlier-toleranten Fit die gemeinsame, bereits gepaarte Nahtkante selbst
+          <strong>vollständig innerhalb der Ebenentoleranz auf der neuen Joint-Ebene liegen</strong> — ein
+          reiner Dieder-/Normalenvergleich würde hier nicht reichen, da schmale (Sliver-)Flächen
+          unzuverlässige Normalen haben. Ein Merge, der die eigene Naht als Ausreißer verwirft, scheitert
+          an dieser Prüfung, bevor er committet wird. Bei einem Wand-Wand-Paar ohne bereits gepaarte
+          gemeinsame Kante (siehe zweiter Konsolidierungs-Durchlauf oben) tritt an ihre Stelle dieselbe
+          Prüfung für mindestens zwei geteilte Randvertices.
+        </p>
+        <p>
+          Erst nach bestandener Nahtprüfung entstehen die neuen Randpolygone der Union über dieselbe
+          Nonzero-Winding-CDT wie in Kapitel&nbsp;03, komplett in einem temporären Block. Nur wenn dessen
+          Aufbau UND eine anschließende Probe-Stitching-Prüfung erfolgreich sind — sie stellt sicher, dass
+          die neue Fläche weiterhin exakt zu unveränderten Nachbarn passt, da Snap-Rounding in seltenen
+          Fällen einen neuen, fast deckungsgleichen Vertex statt eines vorhandenen Solid-Eckpunkts einfügen
+          kann —, ersetzt der temporäre Block beide alten Flächen gemeinsam. Reine Naht-Vertices entfallen
+          automatisch; bei zwei ursprünglichen Surfaces gleichen Typs überlebt deterministisch die mit dem
+          kleineren globalen Quellindex samt ihrer <code>GmlId</code> und Attribute.
         </p>
       </div>
 
@@ -1167,23 +1234,89 @@
         <p>
           Nach dem Zusammenfügen weiß jeder virtuelle Vertex genau, welche Flächen an ihm zusammentreffen
           — aber seine Koordinate stammt noch aus der unabhängigen Rekonstruktion einzelner Flächen.
-          <code>CoordinateRepair</code> bestimmt deshalb für jeden verwendeten Vertex genau EINE, bereits
-          auf <code>Precision.Decimals</code> gerundete Endkoordinate: höchstens drei aktive Ebenengrenzen
-          werden direkt geschnitten, der Kandidat muss anschließend innerhalb der Rundungstoleranz ALLER
-          weiterhin verbindlichen anliegenden Ebenen liegen. Zwei Durchgänge je Runde sichern
-          Reihenfolge-Unabhängigkeit: Vertices, die ohne jede Bewegung bereits alle Ebenen erfüllen,
-          beanspruchen ihre Rasterzelle zuerst, damit sie nie einem tatsächlich zu verschiebenden Vertex
-          weichen müssen.
+          Bevor <code>CoordinateRepair</code> beginnt, laufen zwei vorbereitende Schritte, die die dabei
+          verwendeten Ebenen erst auf den tatsächlich aktuellen Netzzustand ausrichten:
         </p>
+        <ul>
+          <li>
+            <strong>Block-Ebenen-Nachjustierung</strong> (<code>BlockPlaneRefit</code>): jede Fläche wird
+            aus ihren AKTUELLEN Netzpunkten (nach Merge und Kantenvereinfachung, nicht mehr den
+            ursprünglichen Ringpunkten) neu gefittet. Ist eine Wand dabei so deutlich nicht-planar, dass
+            kein gemeinsamer Vertikal-Fit mehr plausibel ist, greift eine bewusst seltene Ausnahme: ihre
+            Dreiecke werden nach koplanaren Untergruppen geclustert und als mehrere eigenständige, je für
+            sich plane Patch-Flächen derselben semantischen Wand fortgeführt
+            (<code>RE_S_WALL_PLANE_SPLIT</code>) — Regel bleibt der gemeinsame Fit, das ist der
+            dokumentierte Ausweg für tatsächlich geknickte Rohdaten. Umgekehrt werden mehrere annähernd
+            parallele Wandebenen derselben Solid-Komponente, die aufgrund unabhängiger Fits leicht
+            auseinanderdriften, auf eine gemeinsame, von allen betroffenen Flächen erfüllbare Ebene
+            vereinheitlicht — nur wenn eine einzige Kandidatenebene wirklich ALLE Gruppenmitglieder
+            innerhalb der Toleranz abdeckt, nie durch paarweises Nachgeben.
+          </li>
+          <li>
+            <strong>Wand–Boden-/Traufen-Verknüpfung</strong> (<code>WallGroundLinking</code>): koplanare
+            Wände derselben Solid-Komponente (eine Fassade, oft aus mehreren Teilflächen zusammengesetzt)
+            werden gruppiert und bekommen gemeinsam die LÄNGSTE ihrer jeweils eigenen, mit einem
+            Boden geteilten Randkanten als Extrusionskante zugewiesen — nur wenn die gesamte Gruppe
+            tatsächlich auf der dadurch aufgespannten senkrechten Ebene liegt, sonst behält jede Fläche
+            ihre eigene längste Naht. Diese Extrusionsebene bekommt in der folgenden Koordinatenauflösung
+            das höchste Gewicht: eine ganze Fassade soll an einer einzigen, aus ihrem Sockel abgeleiteten
+            Vertikalebene ausgerichtet werden, statt an so vielen leicht verschiedenen Einzel-Fits wie es
+            Teilflächen gibt. Analog liefert eine näherungsweise horizontale, mit einem Dach geteilte
+            Kante einen weichen Z-Anker für die Traufe (schräge Giebelkanten werden dabei bewusst
+            ausgelassen, weil sie keine echte Traufhöhe repräsentieren).
+          </li>
+        </ul>
+        <p>
+          Mit diesen aktualisierten Ebenen bestimmt <code>CoordinateRepair</code> für jeden verwendeten
+          Vertex genau EINE, bereits auf <code>Precision.Decimals</code> gerundete Endkoordinate. Jede
+          anliegende Fläche liefert dafür eine Ebenengleichung mit eigener Toleranz-„Dicke“ (ein Slab, kein
+          unendlich dünner Schnitt) und einem fachlichen Gewicht — Wand und Boden, besonders eine an eine
+          Extrusionskante gebundene Wand, wiegen deutlich schwerer als ein Dach oder eine synthetische
+          Lochfläche, weil Erstere große, strukturell tragende Flächen bilden sollen und Letztere eher
+          nachgeben dürfen. Ein Kandidatenpunkt entsteht dabei nicht nur aus dem Schnitt von bis zu drei
+          aktiven Slab-Grenzen (inklusive ihrer jeweiligen Mittelebene, für den stabilsten Rasterpunkt bei
+          exakt konsistenten Eingaben) — als zusätzlicher Kandidat dient bei Bedarf auch eine gewichtete,
+          dem PlaneKind entsprechend projizierte Soft-Least-Squares-Lösung über ALLE anliegenden Ebenen
+          gemeinsam, um die eine punktnahe Rastermenge herum abgesucht wird. Zwei Durchgänge je Runde
+          sichern Reihenfolge-Unabhängigkeit: Vertices, die ohne jede Bewegung bereits alle Ebenen
+          erfüllen, beanspruchen ihre Rasterzelle zuerst, damit sie nie einem tatsächlich zu
+          verschiebenden Vertex weichen müssen; kein Rasterpunkt wird zweimal an unterschiedliche
+          virtuelle IDs vergeben.
+        </p>
+      </div>
+
+      <figure class="plate">
+        <div class="plate-body">
+          <svg viewBox="0 0 640 260" role="img" aria-label="Mehrebenen-Schnitt einer Gebaeudeecke: drei Ebenen-Slabs mit Toleranzdicke treffen sich in einem gemeinsamen Rasterpunkt">
+            <g font-family="ui-monospace, monospace" font-size="10">
+              <rect x="60" y="40" width="18" height="180" fill="var(--wall-soft)" stroke="var(--wall)" stroke-width="1.4"></rect>
+              <text x="69" y="30" text-anchor="middle" fill="var(--wall)">Wall A (Slab)</text>
+              <rect x="60" y="180" width="480" height="18" fill="var(--ground-soft)" stroke="var(--ground)" stroke-width="1.4"></rect>
+              <text x="300" y="215" text-anchor="middle" fill="var(--ground)">Ground (Slab)</text>
+              <polygon points="78,180 200,60 218,72 96,192" fill="var(--roof-soft)" stroke="var(--roof)" stroke-width="1.4"></polygon>
+              <text x="205" y="45" text-anchor="middle" fill="var(--roof)">Roof (Slab)</text>
+              <circle cx="87" cy="186" r="4.5" fill="var(--ink)"></circle>
+              <text x="140" y="240" text-anchor="middle" fill="var(--ink-muted)">gemeinsamer Rasterpunkt — bis zu drei Slab-Grenzen (± Toleranz) direkt geschnitten,</text>
+              <text x="140" y="253" text-anchor="middle" fill="var(--ink-muted)">sonst gewichtete Soft-LS-Lösung als zusätzlicher Kandidat</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>Jede anliegende Fläche ist keine unendlich dünne Ebene, sondern ein Slab mit
+          Toleranzdicke; der endgültige Rasterpunkt muss innerhalb ALLER weiterhin verbindlichen Slabs
+          liegen. Wand und Boden tragen dabei das höchste Gewicht.</figcaption>
+      </figure>
+
+      <div class="prose">
         <p>
           Existiert kein gemeinsamer Rasterpunkt für alle anliegenden Ebenen, werden Ebenenzwänge
-          deterministisch gelockert: billige Dreiecke zuerst, danach synthetische Flächen, dann Roof —
+          deterministisch gelockert — in aufsteigender Reihenfolge ihrer fachlichen Wichtigkeit: ein
+          bereits dreieckiger Polygon-Rand zuerst (er verliert dabei nichts, da er ohnehin nur eine Ebene
+          durch drei Punkte ist), danach eine synthetische Lochfläche, danach ein echtes Dach — je
+          Wichtigkeitsstufe die mit der kleinsten Fläche zuerst, um den geometrischen Schaden zu minimieren.
           <strong>Wall und Ground werden nie gelockert und nie als TIN exportiert</strong> (strukturelle
-          Policy H/V/G). Zusätzlich laufen vor dem finalen Raster-Snap eine Block-Ebenen-Nachjustierung
-          (<code>BlockPlaneRefit</code>), Wand–Boden-/Traufen-Verknüpfung (<code>WallGroundLinking</code>)
-          und bei sehr großen Wand-Residualen optional ein kontrollierter <code>WallPlaneSplit</code>
-          (mehrere Patch-Polygone derselben semantischen Wall, dokumentiert als
-          <code>RE_S_WALL_PLANE_SPLIT</code>).
+          Policy H/V/G) — bleibt für eine an ihnen anliegende Ecke auch nach vollständiger Lockerung aller
+          zulässigen Nachbarn kein gemeinsamer Rasterpunkt übrig, scheitert die Heilung mit
+          <code>coordinate-repair-failed</code>, statt eine strukturelle Fläche zu beschädigen.
         </p>
         <p>
           Eine gelockerte, nicht-dreieckige Roof-/None-Fläche wird beim Export als EINE
@@ -1231,24 +1364,67 @@
           Paar (kein Alles-oder-nichts für das ganze Building).
         </p>
         <ul>
-          <li><strong>Träger</strong> = Solid mit größtem AABB-Volumen (Tie-Break: Footprint-Fläche).</li>
+          <li><strong>Träger</strong> = Solid mit größtem AABB-Volumen (Tie-Break: Footprint-Fläche) —
+            unter allen paarweisen Kombinationen wird nur ein Solid gegen ein strikt kleineres als
+            möglicher Anbau geprüft, nie umgekehrt.</li>
           <li><strong>Gate:</strong> gleiche Sockelhöhe (±&nbsp;<code>PointThreshold</code>), Footprint des
-            Anbaus im Träger (AABB + exakter 2D-Containment), Dachstiche am Footprint messbar.</li>
-          <li><strong>Fall B</strong> (volumetrisch vollständig im Träger: AABB ⊆ Träger und
-            <code>MaxZ &lt; cutZMin</code>): Anbau-Solid komplett entfernen —
+            Anbaus vollständig im Footprint des Trägers (billiger AABB-Vorfilter, dann exakter
+            2D-Polygon-Containment-Test), UND mindestens ein senkrechter Messstrahl von einem
+            Footprint-Eckpunkt oder dem Footprint-Schwerpunkt des Anbaus trifft tatsächlich das
+            Trägerdach — die getroffenen Höhen ergeben eine Ober-/Untergrenze der „Dachstich“-Höhe.</li>
+          <li><strong>Fall B</strong> (volumetrisch vollständig im Träger): die AABB des Anbaus liegt
+            vollständig innerhalb der Träger-AABB UND sein höchster Punkt bleibt unterhalb der
+            niedrigsten gemessenen Dachstichhöhe — der gesamte Körper liegt unter der Dachhaut, nicht nur
+            zufällig „meist darunter“. Das Anbau-Solid wird dann komplett entfernt —
             <code>RE_B_EMBEDDED_APPENDAGE_REMOVED</code>.</li>
-          <li><strong>Fall A</strong> (durchstößt Dach, Schnittlinie hinreichend konstant): Wände oberhalb
-            der Schnittkante neu aufbauen, Anbau-Ground löschen, Loch ins Trägerdach stanzen,
-            <code>ComponentId</code> vereinigen — <code>RE_B_EMBEDDED_APPENDAGE_MERGED</code>.</li>
+          <li><strong>Fall A</strong> (durchstößt das Dach): nur wenn die gemessenen Dachstichhöhen
+            hinreichend konstant sind (eine annähernd ebene Schnittlinie, kein wild schwankendes Dach
+            unter dem Footprint). Jede Wand des Anbaus wird oberhalb der mittleren Schnitthöhe als neues,
+            achsenparalleles Rechteckpatch von der Schnittkante bis zur ursprünglichen Wandoberkante neu
+            aufgebaut (liegt eine Wand komplett unterhalb der Schnitthöhe, entfällt sie ganz); der
+            Anbau-Boden entfällt vollständig. In das Trägerdach wird an derselbe Stelle ein Loch mit dem
+            Footprint als Innenring gestanzt (Windung entgegengesetzt zum Außenring). Anbau- und
+            Träger-Komponente werden danach zu EINER <code>ComponentId</code> vereinigt —
+            <code>RE_B_EMBEDDED_APPENDAGE_MERGED</code>.</li>
         </ul>
         <p>
           Jeder Versuch ist transaktional: <code>CaptureTopologySnapshot</code> → mutieren →
           Pre-Commit (Stitch, optional HoleClosing, erneutes Stitch, alle Exterior-/Interior- bzw.
           Wall-Split-Ringe walkbar wie im Export) → Commit oder <code>RestoreTopologySnapshot</code>.
           Der Restore kürzt die Blockliste wieder auf Snapshot-Länge, damit von HoleClosing neu
-          angehängte Waisen-Blöcke nicht den Export mit <code>fixed-ring-invalid</code> sprengen.
+          angehängte Waisen-Blöcke nicht den Export mit <code>fixed-ring-invalid</code> sprengen. Scheitert
+          ein einzelnes Paar an einem der Gates oder an der Pre-Commit-Prüfung, wird nur dieses Paar
+          übersprungen — das Building bleibt am bestehenden, ungeheilten <code>solid-components-overlap</code>
+          hängen, statt die gesamte Building-Heilung zu verwerfen (fail-soft, kein Alles-oder-nichts über
+          alle Paare eines Buildings).
         </p>
       </div>
+
+      <figure class="plate">
+        <div class="plate-body">
+          <svg viewBox="0 0 640 220" role="img" aria-label="Embedded-Appendage Fall A und Fall B im Querschnitt">
+            <g font-family="ui-monospace, monospace" font-size="10">
+              <polygon points="40,190 230,190 230,60 40,60" fill="var(--wall-soft)" stroke="var(--wall)" stroke-width="1.6"></polygon>
+              <line x1="40" y1="60" x2="230" y2="60" stroke="var(--roof)" stroke-width="2.2"></line>
+              <polygon points="120,190 170,190 170,30 120,30" fill="var(--roof-soft)" stroke="var(--roof)" stroke-width="1.8"></polygon>
+              <line x1="120" y1="60" x2="170" y2="60" stroke="var(--ink)" stroke-width="1.6" stroke-dasharray="4 3"></line>
+              <text x="135" y="205" text-anchor="middle" fill="var(--ink-muted)">Fall A: durchstößt Dach</text>
+              <text x="135" y="20" text-anchor="middle" fill="var(--ink-muted)">Wand oberhalb der Schnitthöhe neu, Dach gelocht</text>
+            </g>
+            <g font-family="ui-monospace, monospace" font-size="10" transform="translate(320,0)">
+              <polygon points="40,190 230,190 230,60 40,60" fill="var(--wall-soft)" stroke="var(--wall)" stroke-width="1.6"></polygon>
+              <line x1="40" y1="60" x2="230" y2="60" stroke="var(--roof)" stroke-width="2.2"></line>
+              <polygon points="120,190 170,190 170,90 120,90" fill="var(--roof-soft)" stroke="var(--roof)" stroke-width="1.8" opacity="0.7"></polygon>
+              <text x="135" y="205" text-anchor="middle" fill="var(--ink-muted)">Fall B: vollständig eingebettet</text>
+              <text x="135" y="20" text-anchor="middle" fill="var(--ink-muted)">Anbau-Solid komplett entfernt</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>Beide Muster teilen dieselbe Sockelhöhe wie der Träger (typisch: der Anbau ist
+          fälschlich bis auf Erdgeschossniveau statt ab Dachhöhe modelliert). Fall A schneidet den Anbau
+          am Dach ab und vernäht ihn mit dem Träger; Fall B löscht ihn vollständig, weil er ohnehin nie
+          über die Dachhaut hinausragt.</figcaption>
+      </figure>
     </section>
 
     <!-- ================= 10 SOLIDVALIDATION ================= -->
@@ -1283,10 +1459,27 @@
           <li><strong>Keine Volumenüberlappung zwischen Solid-Komponenten.</strong> Zerfällt ein
             eingelesenes <code>BuildingPart</code> in mehrere Solids, dürfen sich diese nicht räumlich
             überlappen (gemeinsame Randflächen sind erlaubt). Ein Bounding-Box-Vorfilter überspringt
-            disjunkte Paare (spart rund 13&nbsp;% Gesamtlaufzeit); für berührende Paare läuft ein
-            exakter <code>Int128</code>-Ray-Casting-Paritätstest gegen alle Dreiecke des jeweils anderen
-            Solids.</li>
+            disjunkte Paare (spart rund 13&nbsp;% Gesamtlaufzeit); für berührende Paare wird je Solid ein
+            Testpunkt gewählt (Flächenschwerpunkte, Polygon-Außenringe per Ohrabschneiden trianguliert)
+            und per exaktem <code>Int128</code>-Ray-Casting-Paritätstest gegen alle Dreiecke des jeweils
+            anderen Solids geprüft — acht fest verdrahtete Kandidatenstrahlrichtungen dienen dabei NICHT
+            als Mehrheitsvotum, sondern als Fallback-Kette: die erste Richtung, für die KEIN Dreieck exakt
+            entartet (Strahl trifft eine Kante oder Ecke exakt), liefert das Ergebnis. Da alle Koordinaten
+            zu diesem Zeitpunkt bereits exakt auf dem Rundungsraster liegen, ist jede Orientierungs-
+            Determinante entweder exakt Null (eine echte, eindeutig erkennbare Entartung) oder eindeutig
+            positiv/negativ — anders als bei einer Gleitkomma-Variante gibt es dort kein „fast Null“ mehr
+            zu erraten.</li>
         </ol>
+        <div class="callout">
+          <b>Warum eine verfeinerte statt der reinen Kleinste-Quadrate-Ebene:</b> die
+          Planaritätstoleranz ist ein Maximalabstand (L∞), die Kleinste-Quadrate-Ebene minimiert aber die
+          Summe der Quadrate (L²) — an einem realen Fall mit elf Randpunkten war die Fläche geometrisch
+          tatsächlich eben, die Kleinste-Quadrate-Ebene aber knapp nicht die beste verfügbare Referenz
+          dafür. Die Pattern-Search-Verfeinerung sucht deshalb gezielt die Normalenrichtung, die den
+          tatsächlichen Maximalabstand minimiert (der Ebenen-Offset selbst ergibt sich für eine gegebene
+          Normale trivial als Mittelpunkt zwischen kleinster und größter Punktprojektion) — zwei
+          Freiheitsgrade auf der Einheitssphäre statt der vollen drei, da nur die Richtung gesucht wird.
+        </div>
       </div>
 
       <figure class="plate">
