@@ -108,10 +108,13 @@ public static class CoordinateRepair
                 var blocks = incidentBlocks.GetBlocks(vertex);
                 if (blocks.IsEmpty)
                     continue;
-                if (!IsStableWithoutMovement(in precision, mesh, vertex, blocks, mesh.GetSearchPoint(vertex)))
-                    continue;
-                if (!TryResolveVertex(in precision, mesh, vertex, blocks, claimedGridPoints,
-                    out var resolved, out var key))
+                var stability = ClassifyStableVertex(in precision, mesh, vertex, blocks,
+                    claimedGridPoints, out var resolved, out var key);
+                if (stability == StableResolution.NotStable)
+                    continue; // echte Mehrebenen-Korrektur noetig -- Phase 2 behandelt ihn regulaer
+                if (stability == StableResolution.NeedsFullResolve
+                    && !TryResolveVertex(in precision, mesh, vertex, blocks, claimedGridPoints,
+                        out resolved, out key))
                     continue; // seltener Zufallsfall (z. B. Kollision mit einer anderen stabilen Zelle) -- Phase 2 behandelt ihn regulaer
                 mesh.SetResolvedPoint(vertex, resolved);
                 claimedGridPoints[key] = vertex;
@@ -412,28 +415,138 @@ public static class CoordinateRepair
         return new IncidentBlockMap(offsets, blockIndices);
     }
 
+    private enum StableResolution
+    {
+        /// <summary>Der gerundete Punkt verletzt eine Ebene -- echte Mehrebenen-Korrektur nötig.</summary>
+        NotStable,
+
+        /// <summary>Das Ergebnis steht bereits fest: der nächste Rasterpunkt.</summary>
+        Resolved,
+
+        /// <summary>Stabil, aber ein Sonderfall -- nur die vollständige Suche darf entscheiden.</summary>
+        NeedsFullResolve,
+    }
+
     /// <summary>
-    /// Prüft, ob die UNVERÄNDERTE (nur auf das Dezimalraster gerundete) Position eines Vertex
-    /// bereits alle anliegenden, noch verbindlichen Ebenen erfüllt -- exakt dieselbe
-    /// Toleranzformel wie <see cref="ValidateAll"/>. Solche Vertices brauchen keine
-    /// Mehrebenen-Korrektur und sollen ihre Rasterzelle vor jedem tatsächlich verschobenen
-    /// Vertex beanspruchen (siehe <see cref="TryRecalculateMultiPlanePoints"/> Phase 1).
+    /// Phase-1-Einstufung: erfüllt die UNVERÄNDERTE, nur auf das Dezimalraster gerundete Position
+    /// eines Vertex bereits alle anliegenden, noch verbindlichen Ebenen (exakt dieselbe
+    /// Toleranzformel wie <see cref="ValidateAll"/>)? Solche Vertices brauchen keine
+    /// Mehrebenen-Korrektur und sollen ihre Rasterzelle vor jedem tatsächlich verschobenen Vertex
+    /// beanspruchen (siehe <see cref="TryRecalculateMultiPlanePoints"/> Phase 1).
+    ///
+    /// Ist der Vertex stabil, ist damit zugleich sein ERGEBNIS bekannt: der gerundete Punkt ist der
+    /// nächstgelegene Rasterpunkt überhaupt, und <see cref="TryResolveFromEquations"/> bewertet
+    /// Kandidaten allein nach dem Abstand zum Search-Punkt. Die vollständige Aufzählung von bis zu
+    /// 175 Ebenenschnitten kann dort also nichts Näheres finden -- sie kostete gemessen mehr als die
+    /// Hälfte der gesamten Phase, obwohl neunzig Prozent aller Vertices stabil sind.
+    ///
+    /// Der Schnellweg wird nur genommen, wo er BEWEISBAR dasselbe liefert. Jeder Sonderfall geht über
+    /// <see cref="StableResolution.NeedsFullResolve"/> weiterhin den vollständigen Weg:
+    /// <list type="bullet">
+    /// <item>Trauf-Prior: dann beginnt die Suche nicht am Search-Punkt, und der nächste Rasterpunkt
+    ///   des Search-Punkts wird unter Umständen gar nicht betrachtet.</item>
+    /// <item>Koordinate exakt auf halber Rasterweite: dann ist der nächste Rasterpunkt nicht
+    ///   eindeutig und der lexikographische Tie-Break der vollständigen Suche entscheidet.</item>
+    /// <item>Bewegungsschranke gerissen oder Rasterzelle bereits fremd beansprucht.</item>
+    /// <item>Gar keine verbindliche Ebene mehr: dort greift der eigene, ohnehin billige
+    ///   Sonderweg in <see cref="TryResolveVertexCore"/>.</item>
+    /// </list>
     /// </summary>
-    private static bool IsStableWithoutMovement(
+    private static StableResolution ClassifyStableVertex(
         in Precision precision,
         SolidMesh mesh,
         VertexId vertex,
         ReadOnlySpan<BlockId> blockIndices,
-        Vector256<double> current)
+        Dictionary<GridPointKey, VertexId> claimedGridPoints,
+        out Vector256<double> resolved,
+        out GridPointKey key)
     {
-        double scale = double.Exp10(precision.Decimals);
-        if (!TryRoundToGrid(current, scale, out var rounded, out _))
-            return false;
+        resolved = default;
+        key = default;
+
         double quantum = precision.DecimalsThreshold;
-        Span<PlaneEquation> buf = stackalloc PlaneEquation[Math.Max(8, blockIndices.Length)];
-        if (!BuildCompactedEquations(precision, mesh, vertex, blockIndices, quantum, buf, out var equations))
-            return true; // keine Zwänge → stabil
-        return SatisfiesAll(rounded, equations, quantum);
+        Span<PlaneEquation> buffer = stackalloc PlaneEquation[Math.Max(8, blockIndices.Length)];
+        if (!BuildCompactedEquations(precision, mesh, vertex, blockIndices, quantum, buffer,
+                out var equations))
+            return StableResolution.NeedsFullResolve;
+
+        var search = mesh.GetSearchPoint(vertex);
+        double scale = double.Exp10(precision.Decimals);
+        if (!TryRoundToGrid(search, scale, out var rounded, out var roundedKey))
+            return StableResolution.NotStable;
+        if (!SatisfiesAll(rounded, equations, quantum))
+            return StableResolution.NotStable;
+
+        if (!IsNearestGridPointUnique(search, scale))
+            return StableResolution.NeedsFullResolve;
+        // Ein Trauf-Prior verschiebt den SUCHSTART in Z; der volle Weg betrachtet dann unter Umstaenden
+        // gar nicht mehr den naechsten Rasterpunkt des Search-Punkts. Faellt der Prior aber in
+        // DIESELBE Rasterzelle, ist sein erster Kandidat genau dieser Punkt -- und damit wieder
+        // beweisbar der beste. Nur ein Prior in einer anderen Zelle braucht den vollen Weg.
+        if (TryGetEavesPrior(mesh, vertex, blockIndices, out var eavesPrior)
+            && (!TryRoundToGrid(eavesPrior, scale, out _, out var eavesKey) || eavesKey != roundedKey))
+            return StableResolution.NeedsFullResolve;
+
+        // Dieselbe Bewegungsschranke wie TryResolveFromEquations bei movementScale = 1.
+        var delta = rounded - search;
+        double maxMovementSquared = Math.Max(1, Math.Min(3, equations.Length))
+            * precision.PointThresholdSquared;
+        if (Vector256.Dot(delta, delta) > maxMovementSquared)
+            return StableResolution.NeedsFullResolve;
+        if (claimedGridPoints.TryGetValue(roundedKey, out var owner) && owner != vertex)
+            return StableResolution.NeedsFullResolve;
+
+        resolved = rounded;
+        key = roundedKey;
+        return StableResolution.Resolved;
+    }
+
+    /// <summary>
+    /// Liegt keine Koordinate exakt auf halber Rasterweite, ist der nächstgelegene Rasterpunkt
+    /// eindeutig -- kein anderer Rasterpunkt hat denselben Abstand, und der lexikographische
+    /// Tie-Break in <see cref="ConsiderRounded"/> kann nicht zum Zug kommen.
+    /// </summary>
+    private static bool IsNearestGridPointUnique(Vector256<double> point, double scale)
+    {
+        for (int axis = 0; axis < 3; axis++)
+        {
+            double scaled = point[axis] * scale;
+            if (Math.Abs(scaled - Math.Round(scaled, MidpointRounding.ToEven)) == 0.5)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Weicher Trauf-Z-Prior: liegt der Vertex auf der horizontalen Wall/Roof-Kante einer Traufe,
+    /// zieht der Prior den Suchstart in Z, ohne harte <see cref="SatisfiesAll"/>-Gleichung (sonst
+    /// Kollision mit DOM-Roof-Ebenen). Eine einzige Definition für den vollständigen Weg und für die
+    /// Phase-1-Einstufung, damit beide nicht auseinanderlaufen können.
+    /// </summary>
+    private static bool TryGetEavesPrior(
+        SolidMesh mesh,
+        VertexId vertex,
+        ReadOnlySpan<BlockId> blockIndices,
+        out Vector256<double> prior)
+    {
+        foreach (var blockIndex in blockIndices)
+        {
+            var block = mesh.Blocks[blockIndex];
+            if (block.SurfaceType != SurfaceType.Wall || !block.HasEavesRoofEdge)
+                continue;
+            if (!WallGroundLinking.VertexIsOnLinkedEdge(vertex,
+                    block.EavesRoofVertexA, block.EavesRoofVertexB))
+                continue;
+            if (!WallGroundLinking.TryGetEavesHorizontalPlane(mesh,
+                    block.EavesRoofVertexA, block.EavesRoofVertexB,
+                    out _, out double eavesZ))
+                continue;
+            var current = mesh.GetSearchPoint(vertex);
+            prior = Vector256.Create(current[0], current[1], eavesZ, 0.0);
+            return true;
+        }
+        prior = default;
+        return false;
     }
 
     private static bool TryResolveVertex(
@@ -490,25 +603,8 @@ public static class CoordinateRepair
                 return false;
             }
 
-            // Weicher Trauf-Z-Prior: horizontal Wall/Roof-Kante zieht den Soft-Start in Z,
-            // ohne harte SatisfiesAll-Gleichung (sonst Kollision mit DOM-Roof-Ebenen).
-            Vector256<double>? eavesPrior = null;
-            foreach (var blockIndex in blockIndices)
-            {
-                var block = mesh.Blocks[blockIndex];
-                if (block.SurfaceType != SurfaceType.Wall || !block.HasEavesRoofEdge)
-                    continue;
-                if (!WallGroundLinking.VertexIsOnLinkedEdge(vertex,
-                        block.EavesRoofVertexA, block.EavesRoofVertexB))
-                    continue;
-                if (!WallGroundLinking.TryGetEavesHorizontalPlane(mesh,
-                        block.EavesRoofVertexA, block.EavesRoofVertexB,
-                        out _, out double eavesZ))
-                    continue;
-                var cur = mesh.GetSearchPoint(vertex);
-                eavesPrior = Vector256.Create(cur[0], cur[1], eavesZ, 0.0);
-                break;
-            }
+            Vector256<double>? eavesPrior =
+                TryGetEavesPrior(mesh, vertex, blockIndices, out var prior) ? prior : null;
 
             // Rein strukturelle Ecken (nur Ground/Wall, kein Roof): grosszuegigerer Snap-Radius,
             // weil der Search-Punkt oft Zentimeter neben dem echten Mehrebenen-Schnitt liegt.
@@ -808,33 +904,47 @@ public static class CoordinateRepair
                     ref bestKey);
             }
 
+            // Die Kreuzprodukte und die Determinante haengen ausschliesslich an den NORMALEN, nicht
+            // an den je 3 bzw. 9 bzw. 27 verschobenen Ebenenabstaenden. Einmal je Paar/Tripel
+            // vorbereiten statt in jeder Vorzeichenkombination neu berechnen -- Reihenfolge und
+            // Operationen bleiben unveraendert, die Ergebnisse damit bitgleich.
             for (int b = a + 1; b < equations.Length; b++)
             {
                 var second = equations[b];
-                for (int sideA = -1; sideA <= 1; sideA++)
-                for (int sideB = -1; sideB <= 1; sideB++)
+                if (TryPrepareTwoPlanes(first.Normal, second.Normal, out var pair))
                 {
-                    double da = first.D + (sideA * first.Tolerance);
-                    double db = second.D + (sideB * second.Tolerance);
-                    if (TryIntersectTwo(first.Normal, da, second.Normal, db, current, out var point))
-                        Consider(point, scale, movementOrigin, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
-                            keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
+                    for (int sideA = -1; sideA <= 1; sideA++)
+                    {
+                        double da = first.D + (sideA * first.Tolerance);
+                        for (int sideB = -1; sideB <= 1; sideB++)
+                        {
+                            double db = second.D + (sideB * second.Tolerance);
+                            Consider(IntersectTwoPlanes(in pair, da, db, current),
+                                scale, movementOrigin, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
+                                keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
+                        }
+                    }
                 }
 
                 for (int c = b + 1; c < equations.Length; c++)
                 {
                     var third = equations[c];
+                    if (!TryPrepareThreePlanes(first.Normal, second.Normal, third.Normal, out var triple))
+                        continue;
                     for (int sideA = -1; sideA <= 1; sideA++)
-                    for (int sideB = -1; sideB <= 1; sideB++)
-                    for (int sideC = -1; sideC <= 1; sideC++)
                     {
                         double da = first.D + (sideA * first.Tolerance);
-                        double db = second.D + (sideB * second.Tolerance);
-                        double dc = third.D + (sideC * third.Tolerance);
-                        if (TryIntersectThree(first.Normal, da, second.Normal, db,
-                            third.Normal, dc, out var point))
-                            Consider(point, scale, movementOrigin, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
-                                keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
+                        for (int sideB = -1; sideB <= 1; sideB++)
+                        {
+                            double db = second.D + (sideB * second.Tolerance);
+                            for (int sideC = -1; sideC <= 1; sideC++)
+                            {
+                                double dc = third.D + (sideC * third.Tolerance);
+                                Consider(IntersectThreePlanes(in triple, da, db, dc),
+                                    scale, movementOrigin, maxMovementSquared, equations, quantum, claimedGridPoints, vertex,
+                                    keys, keySlots, ref keyCount, ref found, ref bestDistanceSquared, ref bestPoint, ref bestKey);
+                            }
+                        }
                     }
                 }
             }
@@ -1100,46 +1210,68 @@ public static class CoordinateRepair
         return true;
     }
 
-    private static bool TryIntersectTwo(
-        Vector256<double> n1, double d1,
-        Vector256<double> n2, double d2,
-        Vector256<double> near,
-        out Vector256<double> point)
+    /// <summary>
+    /// Der von den Ebenenabständen unabhängige Teil des Schnitts ZWEIER Ebenen: Schnittrichtung,
+    /// die beiden Ankerbasen und der Kehrwert der quadrierten Richtungslänge.
+    /// </summary>
+    private readonly record struct TwoPlaneBasis(
+        Vector256<double> Direction,
+        Vector256<double> AnchorFromFirst,
+        Vector256<double> AnchorFromSecond,
+        double Inverse);
+
+    /// <summary>Der von den Ebenenabständen unabhängige Teil des Schnitts DREIER Ebenen.</summary>
+    private readonly record struct ThreePlaneBasis(
+        Vector256<double> C23,
+        Vector256<double> C31,
+        Vector256<double> C12,
+        double Inverse);
+
+    private static bool TryPrepareTwoPlanes(
+        Vector256<double> n1, Vector256<double> n2, out TwoPlaneBasis basis)
     {
         var direction = n1.CrossProduct(n2);
         double lengthSquared = Vector256.Dot(direction, direction);
         if (lengthSquared < 1e-12)
         {
-            point = default;
+            basis = default;
             return false;
         }
-        double inverse = 1.0 / lengthSquared;
-        var anchor = Vector256.FusedMultiplyAdd(n2.CrossProduct(direction), Vector256.Create(d1 * inverse),
-            direction.CrossProduct(n1) * (d2 * inverse));
-        double t = Vector256.Dot(direction, near - anchor) * inverse;
-        point = Vector256.FusedMultiplyAdd(direction, Vector256.Create(t), anchor);
+        basis = new TwoPlaneBasis(direction, n2.CrossProduct(direction), direction.CrossProduct(n1),
+            1.0 / lengthSquared);
         return true;
     }
 
-    private static bool TryIntersectThree(
-        Vector256<double> n1, double d1,
-        Vector256<double> n2, double d2,
-        Vector256<double> n3, double d3,
-        out Vector256<double> point)
+    private static Vector256<double> IntersectTwoPlanes(
+        in TwoPlaneBasis basis, double d1, double d2, Vector256<double> near)
+    {
+        var anchor = Vector256.FusedMultiplyAdd(
+            basis.AnchorFromFirst, Vector256.Create(d1 * basis.Inverse),
+            basis.AnchorFromSecond * (d2 * basis.Inverse));
+        double t = Vector256.Dot(basis.Direction, near - anchor) * basis.Inverse;
+        return Vector256.FusedMultiplyAdd(basis.Direction, Vector256.Create(t), anchor);
+    }
+
+    private static bool TryPrepareThreePlanes(
+        Vector256<double> n1, Vector256<double> n2, Vector256<double> n3, out ThreePlaneBasis basis)
     {
         var c23 = n2.CrossProduct(n3);
         double determinant = Vector256.Dot(n1, c23);
         if (Math.Abs(determinant) < 1e-12)
         {
-            point = default;
+            basis = default;
             return false;
         }
-        double inverse = 1.0 / determinant;
-        point = Vector256.FusedMultiplyAdd(c23, Vector256.Create(d1 * inverse),
-            Vector256.FusedMultiplyAdd(n3.CrossProduct(n1), Vector256.Create(d2 * inverse),
-                n1.CrossProduct(n2) * (d3 * inverse)));
+        basis = new ThreePlaneBasis(c23, n3.CrossProduct(n1), n1.CrossProduct(n2),
+            1.0 / determinant);
         return true;
     }
+
+    private static Vector256<double> IntersectThreePlanes(
+        in ThreePlaneBasis basis, double d1, double d2, double d3)
+        => Vector256.FusedMultiplyAdd(basis.C23, Vector256.Create(d1 * basis.Inverse),
+            Vector256.FusedMultiplyAdd(basis.C31, Vector256.Create(d2 * basis.Inverse),
+                basis.C12 * (d3 * basis.Inverse)));
 
     private static bool LexicographicallyBefore(
         GridPointKey candidate, GridPointKey currentBest)
