@@ -6,20 +6,19 @@ namespace CityGmlHealer;
 /// Alle aus <see cref="Precision"/> ABGELEITETEN Toleranzen der Heilungspipeline an einer Stelle.
 ///
 /// <b>Warum:</b> <see cref="Precision"/> selbst bündelt nur die drei Eingangsgrößen (Decimals,
-/// PointThreshold, PlaneThreshold). Die daraus abgeleiteten, fachlich begründeten Schwellen lagen
-/// dagegen als lokale <c>private const</c>/Inline-Ausdrücke über ein Dutzend Dateien verstreut --
-/// mit zwei konkreten Folgen: (1) die Frage „welche Schwelle hängt WIE an PlaneThreshold?" war nur
-/// durch Durchsuchen des gesamten Healing-Kerns zu beantworten, was jeden Tuning-Lauf für einen
-/// neuen Datensatz erschwert; (2) dieselbe Formel driftete auseinander -- die
-/// EXPORT-PLANARITÄTSTOLERANZ (<see cref="ExportPlanarity(double)"/>), also die sicherheitskritische
-/// Zahl hinter Solid-Validierungs-Invariante 3, wurde an VIER unabhängigen Stellen neu ausgerechnet
-/// und dabei in zwei Schreibweisen (<c>Math.Sqrt(3)</c> vs. <c>Math.Sqrt(3.0)</c>).
+/// PointThreshold, PlaneThreshold). Jede daraus abgeleitete, fachlich begründete Schwelle steht
+/// ausschließlich hier statt als lokaler <c>private const</c>/Inline-Ausdruck in der jeweiligen
+/// Phase -- verstreut hätte das zwei Folgen: (1) die Frage „welche Schwelle hängt WIE an
+/// PlaneThreshold?" wäre nur durch Durchsuchen des gesamten Healing-Kerns zu beantworten, was
+/// jeden Tuning-Lauf für einen neuen Datensatz erschwert; (2) mehrfach ausgeschriebene Formeln
+/// driften auseinander -- besonders heikel bei der EXPORT-PLANARITÄTSTOLERANZ
+/// (<see cref="ExportPlanarity(double)"/>), der sicherheitskritischen Zahl hinter
+/// Solid-Validierungs-Invariante 3.
 ///
 /// <b>Bewusst reine Funktionen statt eines vorberechneten Profil-Objekts:</b> mehrere Aufrufstellen
 /// liegen in heißen Schleifen (z. B. <c>CoordinateRepair.BuildCompactedEquations</c> läuft je Vertex).
-/// Ein Objekt, das ALLE Schwellen vorberechnet, würde dort mehr Arbeit leisten als der bisherige
-/// Inline-Ausdruck; so bleibt jede Aufrufstelle exakt so teuer wie zuvor. Diese Klasse ist eine
-/// reine VERSCHIEBUNG der bestehenden Formeln -- kein Wert wurde inhaltlich geändert.
+/// Ein Objekt, das ALLE Schwellen vorberechnet, würde dort mehr Arbeit leisten als der einzelne
+/// Ausdruck an der Aufrufstelle; so kostet jede Aufrufstelle genau ihre eigene Formel.
 /// </summary>
 internal static class HealingTolerances
 {

@@ -1,7 +1,9 @@
 # Performance-Baseline
 
-Stand: 15. Juli 2026. Diese Baseline misst den unveränderten Produktionspfad ab
-`citygml2sqlite/Program.cs`, einschließlich GML-Import, Source-OBJ-Ausgabe, Healing und SQLite-Export.
+Chronologische Messchronik des Produktionspfads ab `citygml2sqlite/Program.cs`, einschließlich
+GML-Import, Source-OBJ-Ausgabe, Healing und SQLite-Export. **Einträge werden nicht rückwirkend
+korrigiert — der jeweils letzte Abschnitt beschreibt den aktuellen Stand**, die älteren bleiben als
+Optimierungs-Chronik erhalten. Der erste Abschnitt stammt vom 15. Juli 2026.
 Die optionale Messung wird mit `--metrics[=<json-path>]` aktiviert. `--verify` prüft anschließend
 read-only die SQLite-Integrität und die Validitätsinvarianten; diese Prüfung liegt bewusst außerhalb
 der aufgezeichneten Performancezeit.
@@ -333,3 +335,34 @@ Healing-Phasen (Beispiel desselben Laufs, absteigend): CoordinateRepair, Surface
 SurfaceIngest, InitialGeometry, SurfaceExport, Stitching, EmbeddedAppendageMerge (~0,4–0,5 s).
 
 **TestKlein** (gleiche Toleranzen/Funktionen): 7/14 Buildings, 7 Solids; siehe `tools/Test-CityGmlHealer.ps1`.
+
+## Stand 20. August 2026 — überlappende Pipeline und CoordinateRepair-Schnellweg
+
+Gemessen auf dem Dresdner LOD2-Datensatz (`D:\Projekte\Starkregenzwilling\citygml`, 13 GML-Dateien,
+593 MB, 9117 Buildings), Release x64, `decimals=3 point=0.05 plane=0.02 functions=1000,1100,9998`.
+Ergebnis in allen Messungen unverändert: 7707 geheilt / 1410 fehlgeschlagen (15,47 %).
+
+| Fassung | Wall-Zeit |
+|---|---:|
+| rein sequenziell (`--max-parallelism=1`) | 16,6 s |
+| Stapel-Parallelisierung (Commit `3053185`) | 11,6 s |
+| überlappende Pipeline (Commit `20e6db3`) | 9,4 s |
+
+Lesen, Heilen und Schreiben laufen seither gleichzeitig. Vorgabe sind `Kernzahl − 2` Heil-Threads,
+weil Lesen und Schreiben je einen eigenen Thread belegen und den kritischen Pfad bilden.
+
+`CoordinateRepair` (Commit `1438bc0`): stabile Vertices überspringen die vollständige
+Kandidatensuche. Phasenzeit 3755 ms → 1879 ms, Heilen insgesamt −16,1 % (sequenziell gemessen).
+
+**Messmethodik auf dieser Maschine:** die CPU-Zeit für identische Arbeit steigt von 18,6 s (1 Thread)
+auf 54 s (16 Threads) — eine leistungsbegrenzte mobile CPU, bei der mit jedem Thread jede Stufe
+langsamer wird. Wall-Zeit-A/B zweier Fassungen ist deshalb unbrauchbar, sobald der Unterschied unter
+etwa 10 % liegt; in einem A/B-Lauf gewinnt systematisch, wer zuerst läuft. Belastbar sind nur
+`--max-parallelism=1` und die Phasenzeiten aus `--metrics`, die als Verhältnis innerhalb desselben
+Laufs gegen thermische Drift immun sind.
+
+**Korrektheitsprüfung jeder dieser Änderungen:** Zeilenzahlen aller sieben Tabellen, `IsValid` je
+Gebäude und je Part, Fehlerhistogramm und Ursachenliste je Gebäude gegen den vorherigen Stand
+verglichen — durchgehend identisch. Für `CoordinateRepair` zusätzlich alle 155.025 exportierten
+PosLists Wert für Wert: bitgleich. Ein Byte-Vergleich der Datenbanken ist untauglich, da die
+Lauf-Metadaten einen Zeitstempel enthalten.

@@ -227,37 +227,6 @@ internal static class BlockPlaneRefit
         return max;
     }
 
-    private static Vector256<double>[] CollectBlocksPoints(SolidMesh mesh, List<int> blockIndices)
-    {
-        var seen = new BitSet(mesh.VertexCount);
-        var list = new List<Vector256<double>>(32);
-        foreach (int bi in blockIndices)
-        {
-            var block = mesh.Blocks[bi];
-            foreach (var triangle in block.TriangleIndices)
-            {
-                if (mesh.IsGhostTriangle(triangle))
-                    continue;
-                for (int c = 0; c < 3; c++)
-                {
-                    var v = new VertexId(mesh.TriVerts[triangle.Edge(c)]);
-                    if (v == VertexId.Ghost || !seen.Add(v))
-                        continue;
-                    list.Add(mesh.GetSearchPoint(v));
-                }
-            }
-        }
-        return [.. list];
-    }
-
-    private static BitSet AllIndices(int count)
-    {
-        var indices = new BitSet();
-        for (int i = 0; i < count; i++)
-            indices.Add(i);
-        return indices;
-    }
-
     private static bool PlanesNearlyEqual(in Plane a, in Plane b)
     {
         double dot = a.NormalDot(b);

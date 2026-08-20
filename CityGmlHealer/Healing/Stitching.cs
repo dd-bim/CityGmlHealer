@@ -336,7 +336,7 @@ public static class Stitching
     /// BuildingParts ist eine Fläche so gut wie immer korrekt gegen ihre eigenen Nachbarn
     /// modelliert; die Mehrdeutigkeit entsteht erst durch das Building-weite Zusammenführen
     /// mehrerer Teile. Das ist KEINE Aussage "gleicher BuildingPart = gleiches Solid" (ein einzelner
-    /// fehlerhafter BuildingPart kann weiterhin aus mehreren Solids bestehen, siehe CLAUDE.md) --
+    /// fehlerhafter BuildingPart kann weiterhin aus mehreren Solids bestehen) --
     /// die Herkunft dient hier ausschließlich als lokales Tie-Break-Kriterium für eine sonst
     /// mehrdeutige Kantenzuordnung, nicht als Regel für die Solid-Zugehörigkeit selbst (die bleibt
     /// Ergebnis der anschließenden BFS-Paritätspropagation).

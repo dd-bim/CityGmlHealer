@@ -31,8 +31,9 @@ Weitere Leitplanken, die die Architektur prägen:
 - **Fehler sind Daten, keine Ausnahmen.** Jede Heilungsphase liefert einen strukturierten Grund
   (Phase, Ursache, betroffenes Geometrieziel, Parameter) statt einer Exception. Diese Gründe landen
   durchsuchbar in der SQLite-Ausgabe.
-- **Ein fehlerhaftes Gebäudeteil reißt nicht die ganze Datei mit.** Heilung läuft pro
-  `BuildingPart`; eine einzelne kaputte Geometrie oder Datei bricht nie den gesamten Batch-Lauf ab.
+- **Ein fehlerhaftes Gebäude reißt nicht die ganze Datei mit.** Heilungseinheit ist das gesamte
+  `Building` — es gelingt oder scheitert als Ganzes, passend zur Ausgabesemantik. Eine einzelne
+  kaputte Geometrie oder Datei bricht nie den gesamten Lauf ab.
 - **Kein Solid wird erzwungen.** Getrennte Gebäudeteile bleiben getrennte Solids, auch wenn das die
   Anzahl der Ausgabe-Solids erhöht. Optik oder Zählkomfort sind kein Grund, unabhängige Komponenten
   künstlich zu verbinden.
@@ -43,7 +44,7 @@ Weitere Leitplanken, die die Architektur prägen:
 
 ## Architektur
 
-Vier Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
+Fünf Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
 
 | Projekt | Aufgabe |
 |---|---|
@@ -51,10 +52,11 @@ Vier Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
 | `CityGmlElements` | CityGML-Domänenmodell (`CityGmlFile → Building → BuildingPart → Surface → SurfaceGeometry → PosList`), XML-Import, Qualitätsmodell, SQLite-Export. |
 | `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz **je Building**, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, CoplanarUnion, Merge, Vereinfachung, Koordinatenreparatur, EmbeddedAppendageMerge und Export. |
 | `citygml2sqlite` | Das ausführbare CLI-Programm (siehe unten). |
+| `Analyzer` | Manuelles Diagnosewerkzeug, nicht Teil des Produktionslaufs: heilt gezielt einzelne Buildings und gibt Zwischenschritte aus (siehe unten). |
 
-Details zur internen Pipeline, den geometrischen Invarianten und dem SQLite-Schema stehen in
-`CLAUDE.md`. Lesbare Pipeline-Übersicht: `doc/CityGmlHealer — Das Heilungsverfahren.html`.
-Aktueller Mess- und Meilensteinstand: `doc/DevelopmentLog.md`, `doc/PerformanceBaseline.md`.
+Ausführliche Beschreibung des Heilungsverfahrens mit allen Phasen, Entscheidungen und Invarianten:
+`doc/CityGmlHealer — Das Heilungsverfahren.html`. Chronologische Historie von Fixes und Messläufen:
+`doc/DevelopmentLog.md`, `doc/PerformanceBaseline.md` (jeweils der neueste Eintrag ist maßgeblich).
 
 ## citygml2sqlite verwenden
 
@@ -79,6 +81,11 @@ oder direkt die gebaute `citygml2sqlite.exe`:
 citygml2sqlite.exe "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
 ```
 
+Lesen, Heilen und Schreiben laufen als überlappende Pipeline: der streamende XML-Reader, mehrere
+Heil-Threads und der SQLite-Schreiber arbeiten gleichzeitig. Die Ausgabe bleibt davon unberührt —
+der Schreiber verarbeitet die Gebäude strikt in Eingabereihenfolge, Datenbank-Ids und Konsolenausgabe
+sind deshalb identisch zu einem rein sequenziellen Lauf.
+
 Das Ergebnis landet als `BuildingParts.db` im angegebenen Eingabeordner. Eine vorhandene
 Ergebnisdatenbank aus einem früheren Lauf wird dabei immer verworfen; die Datenbank entsteht erst
 nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer temporären Datei.
@@ -95,6 +102,7 @@ nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer tempo
 | `--metrics[=<json-path>]` | nein | Schreibt Timing-, Allokations- und Workload-Metriken sowie eine Fehlerursachen-Aufschlüsselung als JSON. Ohne Pfad landet die Datei als `CityGmlHealer.metrics.json` im Eingabeordner. |
 | `--verify` | nein | Prüft nach dem Lauf die Integrität der erzeugten SQLite-Datenbank (Fremdschlüssel, Validitätsketten) und gibt das Ergebnis auf der Konsole aus. |
 | `--obj` | nein | Schreibt zusätzlich Wavefront-OBJ-Dateien (Quell- und geheilte Geometrie) neben die GML-Eingabe. **Standardmäßig aus**, da bei großen Batches spürbar langsamer — nur für die visuelle Kontrolle einzelner Läufe gedacht. |
+| `--max-parallelism=<n>` | nein | Anzahl der Heil-Threads (Default: Kernzahl − 2). Lesen und Schreiben laufen zusätzlich auf je einem eigenen Thread. `1` erzwingt den durchgehend sequenziellen Weg ohne jede Nebenläufigkeit — der Vergleichsmaßstab für Determinismusprüfungen. |
 
 ### Beispiel mit allen Optionen
 
@@ -136,6 +144,23 @@ val3dity:
   Angaben sind die gespeicherten Qualitätsergebnisse einer archivierten Datenbank später nicht mehr
   sinnvoll interpretierbar.
 
+## Einzelfälle analysieren
+
+Für die Fehlersuche an einem konkreten Gebäude gibt es das Projekt `Analyzer`. Es heilt die per
+`gml:id` benannten Buildings aus EINER GML-Datei mit denselben Standardtoleranzen wie
+`citygml2sqlite` und gibt die Zwischenschritte auf der Konsole aus:
+
+```powershell
+$env:GML_PATH = 'C:\gml-data\TestFehler.gml'
+dotnet run --project Analyzer -c Debug -p:Platform=x64 -- BUILDING_ID1 BUILDING_ID2
+```
+
+Gesteuert wird es ausschließlich über Umgebungsvariablen: `GML_PATH` (Eingabedatei),
+`DECIMALS`/`POINT_THRESHOLD`/`PLANE_THRESHOLD` (Toleranzen abweichend vom Produktions-Default),
+`SURFACE_INFO`, `DEEP`, `PROBE_EDGE`, `STACK_TRACE`, `RING_DUMP`, `TRIANGLE_DUMP` (zunehmend
+detaillierte Dumps). Details stehen in der Typ-Dokumentation von `Analyzer/Program.cs`. Das Werkzeug
+ist bewusst kein Teil des Produktionslaufs und wird von `citygml2sqlite` nicht benutzt.
+
 ## Tests und Verifikation
 
 ```powershell
@@ -149,5 +174,5 @@ Das Testprojekt `CityGmlHealer.Tests` enthält MSTest-Regressionsprüfungen für
 SQLite-Export. Zusätzlich existiert `tools/Test-CityGmlHealer.ps1` als reproduzierbarer
 Korrektheitsbenchmark gegen einen festen Testdatensatz (`TestKlein`) mit erwarteter Erfolgsquote.
 
-Weiterführende Details zur Pipeline-Reihenfolge, den internen Nicht-Verhandelbar-Invarianten und dem
-vollständigen SQL-Schema stehen in `CLAUDE.md`.
+Weiterführende Details zur Pipeline-Reihenfolge und den internen Invarianten stehen in
+`doc/CityGmlHealer — Das Heilungsverfahren.html`.

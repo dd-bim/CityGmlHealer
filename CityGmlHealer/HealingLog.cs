@@ -2,8 +2,8 @@ namespace CityGmlHealer;
 
 /// <summary>
 /// Sammelt während EINES <see cref="Healer.Heal"/>-Durchlaufs die tatsächlich ausgeführten
-/// Reparaturen für die Quality ADE-Heilungsdokumentation (Stufe B, siehe CLAUDE.md „Fehler- und
-/// Qualitätsmodell") -- läuft in JEDER Konfiguration, anders als die DEBUG-only-Batchzähler in
+/// Reparaturen für die Quality ADE-Heilungsdokumentation (Stufe B, siehe README.md, „Ausgabe")
+/// -- läuft in JEDER Konfiguration, anders als die DEBUG-only-Batchzähler in
 /// <c>HealerDiagnostics</c> (die bleiben daneben bestehen und zählen lauf-weit statt je Building).
 /// Granularitätsregel: Massenoperationen nur als Zähler (werden zu EINER aggregierten
 /// <c>RepairAction</c> je Building), surface-identitätsrelevante Ereignisse als Einzeleinträge

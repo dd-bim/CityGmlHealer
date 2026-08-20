@@ -550,7 +550,7 @@ internal static class CoplanarUnion
     }
 
     /// <summary>Prüft, ob das Solid nach Einfügen der neuen Union-Fläche vollständig gestitcht bleibt.
-    /// Anders als die frühere Fassung müssen die Original-Blöcke hier NICHT mehr temporär ausgeblendet
+    /// Die Original-Blöcke müssen dafür NICHT temporär ausgeblendet
     /// werden -- <see cref="TryUnionGroup"/> hat ihre Ränder bereits VOR dem Ingest vollständig geleert
     /// (siehe dessen Kommentar zum Root-Cause-Fund), sie tragen also ohnehin nichts mehr zum
     /// Kantenabgleich bei.</summary>

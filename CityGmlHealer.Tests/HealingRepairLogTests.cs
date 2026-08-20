@@ -9,7 +9,7 @@ namespace CityGmlHealer.Tests;
 
 /// <summary>
 /// Regressionstests für die Heilungsdokumentation auf dem ERFOLGSPFAD (Quality ADE Stufe B, siehe
-/// CLAUDE.md „Fehler- und Qualitätsmodell"): surface-identitätsrelevante Reparaturen landen als
+/// README.md, „Ausgabe"): surface-identitätsrelevante Reparaturen landen als
 /// einzelne <c>RepairAction</c>s an der betroffenen Ausgabe-Surface, Massenoperationen als
 /// aggregierte Zähler in <see cref="HealingResult.BuildingRepairs"/>. Eine bereits saubere Eingabe
 /// darf umgekehrt KEINE Reparaturen melden -- die Dokumentation soll ausschließlich tatsächlich

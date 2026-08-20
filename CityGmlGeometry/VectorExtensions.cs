@@ -229,10 +229,9 @@ public static class VectorExtensions
     /// <c>long</c>-Kreuzprodukt kann bei einer hinreichend langen Kante überlaufen (Nutzer-Fund,
     /// 18. Juli 2026: <c>System.OverflowException</c> in <c>SolidMesh.TryInsertSteinerPointOnEdge</c>,
     /// ausgelöst über diese Funktion beim Steiner-Punkt-Einfügen an 6 realen <c>DDn</c>-Gebäuden).
-    /// Auffällig: die anschließende Positionsberechnung nutzte bereits vorher <see cref="Int128"/>/
-    /// <see cref="UInt128"/> -- nur die Determinante selbst hatte diese Absicherung noch nicht, obwohl
-    /// sie als Produkt zweier Deltas betragsmäßig am ehesten wächst. Reine Konsistenzangleichung an
-    /// das bereits etablierte Muster, keine Verhaltensänderung für Fälle, die vorher nicht überliefen.
+    /// Die anschließende Positionsberechnung rechnet aus demselben Grund in <see cref="Int128"/>/
+    /// <see cref="UInt128"/>: die Determinante wächst als Produkt zweier Kantendeltas betragsmäßig
+    /// am ehesten, die Position selbst folgt unmittelbar aus ihr.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool TryGetRoundedIntersection(
@@ -332,7 +331,7 @@ public static class VectorExtensions
     /// die anschließenden Produkte lenX*minorX benötigen dagegen tatsächlich die vollen 128 Bit.
     /// Die Umformung <c>pos = lenA*minorA + lenC*minorC</c>, <c>neg = lenB*minorB</c>, <c>pos &gt; neg</c>
     /// ist äquivalent zur klassischen Formel <c>det = lenA*minorA - lenB*minorB + lenC*minorC &gt; 0</c>,
-    /// vermeidet dabei aber die vorherige Auslöschung zwischen positiven und negativen Termen.
+    /// vermeidet dabei aber deren Auslöschung zwischen positiven und negativen Termen.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
     public static bool MustFlipDelaunay(this Vector128<long> p, Vector128<long> a, Vector128<long> b, Vector128<long> c)
@@ -403,73 +402,6 @@ public static class VectorExtensions
     }
 
     /// <summary>
-    /// Normalisiert den 2D-Vektor (x, y) numerisch robust: Division stets durch die betragsgrößere
-    /// Komponente, um Überlauf bzw. Auslöschung bei sehr unterschiedlichen Größenordnungen von x und y
-    /// zu vermeiden. Liefert zusätzlich die ursprüngliche Länge über <paramref name="length"/>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Normalize(double x, double y, out double length)
-    {
-        double absX = Math.Abs(x);
-        double absY = Math.Abs(y);
-
-        if (absX < absY)
-        {
-            if (absX < 1e-28)
-            {
-                if (absY < 1e-28)
-                {
-                    length = 0;
-                    return Vector128<double>.Zero;
-                }
-                length = absY;
-                return Vector128.Create(0d, Math.Sign(y));
-            }
-            x /= absY;
-            double l = Math.Sqrt(1d + (x * x));
-            length = l * absY;
-            double invLen = 1d / l;
-            return Vector128.Create(x * invLen, Math.CopySign(invLen, y));
-        }
-        else
-        {
-            if (absY < 1e-28)
-            {
-                if (absX < 1e-28)
-                {
-                    length = 0;
-                    return Vector128<double>.Zero;
-                }
-                length = absX;
-                return Vector128.Create(Math.Sign(x), 0d);
-            }
-            y /= absX;
-            double l = Math.Sqrt(1d + (y * y));
-            length = l * absX;
-            double invLen = 1d / l;
-            return Vector128.Create(Math.CopySign(invLen, x), y * invLen);
-        }
-    }
-
-    /// <summary>Berechnet die doppelte, vorzeichenbehaftete Fläche des von a und b aufgespannten Parallelogramms (2D-Kreuzprodukt a.x*b.y - a.y*b.x).</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static double Area2(this Vector128<double> a, Vector128<double> b)
-    {
-        Vector128<double> bShuffled = Vector128.Shuffle(b, MaskYX);
-        Vector128<double> products = a * bShuffled;
-        Vector128<double> preparedForSum = products ^ SignFlipY;
-        return Vector128.Sum(preparedForSum);
-    }
-
-    /// <summary>Liefert den um 90° gegen den Uhrzeigersinn gedrehten (senkrechten) Vektor: (x,y) → (-y,x).</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static Vector128<double> Perp(this Vector128<double> v)
-    {
-        Vector128<double> shuffled = Vector128.Shuffle(v, MaskYX);
-        return shuffled ^ SignFlipX;
-    }
-
-    /// <summary>
     /// Berechnet die 3D-Fläche eines Polygons über die Newell-Formel
     /// (<c>0.5 · ‖∑ pᵢ × pᵢ₊₁‖</c>). Unabhängig von der mitgegebenen
     /// <paramref name="normal"/> — die frühere dominante-Achsen-Projektion lieferte
@@ -497,77 +429,5 @@ public static class VectorExtensions
         // w-Komponente der Cross-Produkte ist 0 (w=0 der Eingabepunkte).
         double nx = nAccum[0], ny = nAccum[1], nz = nAccum[2];
         return 0.5 * Math.Sqrt(nx * nx + ny * ny + nz * nz);
-    }
-
-    /// <summary>
-    /// Prüft, ob p echt (unter Berücksichtigung von <see cref="Precision.PointThreshold"/>) zwischen a und b
-    /// auf der Trägergeraden von a-b liegt – d. h. weder mit a/b zusammenfällt noch außerhalb des Segments liegt.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsCollinearBetween(this Vector256<double> p, in Precision precision, Vector256<double> a, Vector256<double> b)
-    {
-        var ab = b - a;
-        var ap = p - a;
-        var bp = p - b;
-
-        double abSq = Vector256.Dot(ab, ab);
-        if (abSq <= precision.PointThresholdSquared
-            || Vector256.Dot(ap, ap) <= precision.PointThresholdSquared
-            || Vector256.Dot(bp, bp) <= precision.PointThresholdSquared)
-        {
-            return false;
-        }
-
-        var cross = ap.CrossProduct(ab);
-        double crossSq = Vector256.Dot(cross, cross);
-        if (crossSq > precision.PointThresholdSquared * abSq)
-        {
-            return false;
-        }
-
-        double dot = Vector256.Dot(ap, ab);
-        return dot > 0d && dot < abSq;
-    }
-
-    /// <summary>
-    /// Erweiterter Kollinearitätstest für die Kanten-Merge-Logik: Prüft, ob p auf
-    /// dem Strahl von a durch b liegt (auch über b hinaus), und liefert zusätzlich das Längenquadrat
-    /// von a nach p sowie über <paramref name="swapped"/>, ob p weiter von a entfernt ist als b
-    /// (dann wird p statt b als neue Referenzlänge für nachfolgende Vergleiche verwendet).
-    /// <paramref name="abSq"/> wird als bereits bekanntes Längenquadrat von a-b übergeben, um es nicht bei
-    /// jedem Aufruf neu berechnen zu müssen.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static bool IsCollinearExtendedSq(
-        this Vector256<double> p,
-        in Precision precision,
-        Vector256<double> a,
-        Vector256<double> b,
-        double abSq,
-        out double apSq,
-        out bool swapped)
-    {
-        var ab = b - a;
-        var ap = p - a;
-        if (Vector256.Dot(ab, ap) < 0)
-        {
-            apSq = double.NaN;
-            swapped = false;
-            return false;
-        }
-
-        apSq = Vector256.Dot(ap, ap);
-        swapped = abSq <= apSq;
-        double baseLengthSq = swapped ? apSq : abSq;
-
-        if (baseLengthSq <= precision.PointThresholdSquared)
-        {
-            return false;
-        }
-
-        var cross = ap.CrossProduct(ab);
-        double crossSq = Vector256.Dot(cross, cross);
-
-        return crossSq <= precision.PointThresholdSquared * baseLengthSq;
     }
 }

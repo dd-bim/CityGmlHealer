@@ -56,7 +56,7 @@ public class BitSet : IEquatable<BitSet>
         // Ersetzt die Division durch 64 mit einem ultraschnellen Bit-Shift (>> 6)
         int chunkCount = (initialCapacityBits + 63) >> 6;
 
-        // Mindestens 4 Chunks beibehalten, um die 256 Bits deiner vorherigen Basis zu garantieren
+        // Mindestens 4 Chunks (256 Bits) Grundkapazitaet -- spart das Nachwachsen bei kleinen Mengen
         chunkCount = Math.Max(chunkCount, 4);
 
         Chunks = new ulong[chunkCount];
@@ -243,52 +243,6 @@ public class BitSet : IEquatable<BitSet>
         return (Chunks[chunkIndex] & (1UL << (bitIndex & 63))) != 0UL;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public bool Overlaps(BitSet other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-
-        // Ein Overlap kann logischerweise nur in der Schnittmenge der Array-Längen stattfinden
-        int minChunks = Math.Min(Chunks.Length, other.Chunks.Length);
-
-        for (int i = 0; i < minChunks; i++)
-        {
-            if ((Chunks[i] & other.Chunks[i]) != 0UL)
-                return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Vereinigung (OR) mit anderem BitSet (In-Place).
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public void UnionWith(BitSet other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-
-        int otherLength = other.Chunks.Length;
-        if (otherLength == 0) return;
-
-        int maxChunks = Math.Max(Chunks.Length, otherLength);
-
-        // Anpassung: Kapazität über 64er Bit-Shift absichern (maxChunks * 64)
-        EnsureCapacity((maxChunks << 6) - 1);
-
-        // Spans holen eliminiert Bounds-Checks in der Schleife
-        Span<ulong> dest = Chunks;
-        ReadOnlySpan<ulong> src = other.Chunks;
-
-        // Nur bis zur Länge des anderen Arrays laufen
-        for (int i = 0; i < src.Length; i++)
-        {
-            dest[i] |= src[i];
-        }
-
-        // Nutzt das hardware-beschleunigte Recount
-        RecalculateCount();
-    }
-
     /// <summary>
     /// Erstellt eine neue Instanz mit der Vereinigung beider BitSets.
     /// </summary>
@@ -332,57 +286,6 @@ public class BitSet : IEquatable<BitSet>
         return result;
     }
 
-    /// <summary>
-    /// Erstellt eine neue Instanz mit der Schnittmenge.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public BitSet Intersect(BitSet other)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-
-        int minChunks = Math.Min(Chunks.Length, other.Chunks.Length);
-
-        // Anpassung: minChunks * 64 via Shift (<< 6)
-        var result = new BitSet(minChunks << 6);
-
-        ReadOnlySpan<ulong> sourceA = Chunks;
-        ReadOnlySpan<ulong> sourceB = other.Chunks;
-        Span<ulong> dest = result.Chunks;
-
-        // .NET 10 kann diese Verundung über die zusammenhängenden ulong-Spans 
-        // bei vorhandener Hardware (AVX2/AVX-512) perfekt vektorisieren.
-        for (int i = 0; i < minChunks; i++)
-        {
-            dest[i] = sourceA[i] & sourceB[i];
-        }
-
-        result.RecalculateCount();
-        return result;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetFirst(out int first)
-    {
-        ReadOnlySpan<ulong> chunks = Chunks;
-
-        for (int i = 0; i < chunks.Length; i++)
-        {
-            ulong chunk = chunks[i];
-            if (chunk != 0UL)
-            {
-                // Nativer x64 TZCNT Hardware-Befehl (1 Taktzyklus)
-                int tzc = BitOperations.TrailingZeroCount(chunk);
-
-                // i << 6 entspricht i * 64
-                first = (i << 6) + tzc;
-                return true;
-            }
-        }
-
-        first = -1;
-        return false;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetAndRemoveFirst(out int first)
     {
@@ -405,64 +308,6 @@ public class BitSet : IEquatable<BitSet>
         }
 
         first = -1;
-        return false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetLast(out int last)
-    {
-        ReadOnlySpan<ulong> chunks = Chunks;
-
-        // Von hinten nach vorne durchsuchen
-        for (int i = chunks.Length - 1; i >= 0; i--)
-        {
-            ulong chunk = chunks[i];
-            if (chunk != 0UL)
-            {
-                // Nativer x64 LZCNT Hardware-Befehl (1 Taktzyklus)
-                int lzc = BitOperations.LeadingZeroCount(chunk);
-
-                // Höchstes gesetztes Bit im aktuellen Chunk berechnen
-                // (63 ist das am weitesten links stehende Bit in einem ulong)
-                int highestBitInChunk = 63 - lzc;
-
-                // i << 6 entspricht i * 64
-                last = (i << 6) + highestBitInChunk;
-                return true;
-            }
-        }
-
-        last = -1;
-        return false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetAndRemoveLast(out int last)
-    {
-        Span<ulong> chunks = Chunks;
-
-        for (int i = chunks.Length - 1; i >= 0; i--)
-        {
-            ulong chunk = chunks[i];
-            if (chunk != 0UL)
-            {
-                int lzc = BitOperations.LeadingZeroCount(chunk);
-                int highestBitInChunk = 63 - lzc;
-                last = (i << 6) + highestBitInChunk;
-
-                // Das höchste gesetzte Bit effizient löschen:
-                // Erzeugt eine Maske für alle Bits UNTERHALB des höchsten Bits.
-                // Hinweis: Wenn highestBitInChunk == 63 ist, würde (1UL << 64) zu einem 
-                // Überlauf führen. Deswegen nutzen wir eine sichere bitweise Maskierung.
-                ulong mask = highestBitInChunk == 63 ? 0x7FFFFFFFFFFFFFFFUL : (1UL << highestBitInChunk) - 1;
-                chunks[i] = chunk & mask;
-
-                _count--;
-                return true;
-            }
-        }
-
-        last = -1;
         return false;
     }
 
@@ -558,108 +403,6 @@ public class BitSet : IEquatable<BitSet>
             // BLSR-Trick auf CPU-Ebene: Löscht das kleinste gesetzte Bit für den nächsten Durchlauf
             _currentChunk &= _currentChunk - 1UL;
             return true;
-        }
-
-        public readonly int Current
-        {
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            get => _current;
-        }
-    }
-
-    public BitSetUnsetEnumerator EnumerateUnset(int limit)
-    {
-        return limit < 0
-            ? throw new ArgumentOutOfRangeException(nameof(limit), "Limit must be non-negative.")
-            : new BitSetUnsetEnumerator(this, limit);
-    }
-
-    public ref struct BitSetUnsetEnumerator
-    {
-        private readonly ulong[] _chunks;
-        private readonly int _limit;
-        private int _current;
-        private int _chunkIndex;
-        private ulong _currentChunk;
-
-        internal BitSetUnsetEnumerator(BitSet set, int limit)
-        {
-            _chunks = set.Chunks;
-            _limit = limit;
-            _current = -1;
-            _chunkIndex = 0;
-
-            if (_chunks.Length > 0)
-            {
-                // Invertiere den echten Chunk, um die 0-Bits zu 1-Bits zu machen
-                _currentChunk = ~_chunks[0];
-                int chunkBits = Math.Min(64, limit);
-                if (chunkBits < 64)
-                {
-                    _currentChunk &= (1UL << chunkBits) - 1UL;
-                }
-            }
-            else
-            {
-                InitVirtualChunk();
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void InitVirtualChunk()
-        {
-            int baseBitIndex = _chunkIndex << 6; // chunkIndex * 64
-            int remainingBits = _limit - baseBitIndex;
-
-            // Sichere Maskierung für ulong (verhindert ulong-Überlauf bei genau 64 verbleibenden Bits)
-            _currentChunk = remainingBits > 0
-                ? (remainingBits >= 64 ? ulong.MaxValue : (1UL << remainingBits) - 1UL)
-                : 0UL;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        public bool MoveNext()
-        {
-            while (true)
-            {
-                if (_currentChunk != 0UL)
-                {
-                    // Nativer x64 TZCNT Hardware-Befehl
-                    int tzc = BitOperations.TrailingZeroCount(_currentChunk);
-                    int bitIndex = (_chunkIndex << 6) + tzc;
-
-                    if (bitIndex >= _limit)
-                        return false;
-
-                    _current = bitIndex;
-                    _currentChunk &= _currentChunk - 1UL; // BLSR
-                    return true;
-                }
-
-                _chunkIndex++;
-                int nextBaseBitIndex = _chunkIndex << 6;
-                if (nextBaseBitIndex >= _limit)
-                    return false;
-
-                if (_chunkIndex < _chunks.Length)
-                {
-                    // Invertiere den nächsten echten Chunk
-                    _currentChunk = ~_chunks[_chunkIndex];
-
-                    int remainingBits = _limit - nextBaseBitIndex;
-                    if (remainingBits < 64)
-                    {
-                        _currentChunk &= (1UL << remainingBits) - 1UL;
-                    }
-                }
-                else
-                {
-                    // Virtuellen reinen 0-Bit-Bereich (jetzt 1-Bit-Bereich) initialisieren
-                    InitVirtualChunk();
-                    if (_currentChunk == 0UL)
-                        return false;
-                }
-            }
         }
 
         public readonly int Current

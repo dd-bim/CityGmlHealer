@@ -90,25 +90,6 @@ public sealed partial class SolidMesh
         return true;
     }
 
-    /// <summary>Findet eine reale fixierte Randkante eines Blocks ohne Sitzungs-/VertexIncident-Zustand.</summary>
-    internal HalfEdgeId FindFixedBoundaryEdge(SurfaceBlock block, VertexId a, VertexId b)
-    {
-        foreach (var triangle in block.TriangleIndices)
-        {
-            if (IsGhostTriangle(triangle)) continue;
-            for (int corner = 0; corner < 3; corner++)
-            {
-                var edge = triangle.Edge(corner);
-                if (!IsFixed(edge)) continue;
-                var origin = OriginVertex(edge);
-                var destination = DestVertex(edge);
-                if ((origin == a && destination == b) || (origin == b && destination == a))
-                    return edge;
-            }
-        }
-        return HalfEdgeId.None;
-    }
-
     /// <summary>
     /// Prüft einen vorhandenen globalen Vertex als echten inneren Teilpunkt einer Real↔Ghost-
     /// Randkante. Die beiden neuen realen Dreiecke müssen im Integer-Gitter strikt positiv bleiben.
@@ -116,45 +97,6 @@ public sealed partial class SolidMesh
     /// </summary>
     internal bool CanSplitBoundaryEdge(in Precision precision, HalfEdgeId edge, VertexId vertex)
         => TryGetBoundarySplitData(in precision, edge, vertex, out _, out _, out _, out _, out _, out _);
-
-    /// <summary>
-    /// Spaltet eine validierte Randkante lokal. Aus einem Real-/Ghost-Paar entstehen zwei reale und
-    /// zwei Ghost-Dreiecke; anschließend wird nur die betroffene Nachbarschaft nach-Delaunayisiert.
-    /// </summary>
-    internal bool TrySplitBoundaryEdge(
-        in Precision precision, HalfEdgeId edge, VertexId vertex, out HalfEdgeId firstHalfEdge, out HalfEdgeId secondHalfEdge)
-    {
-        firstHalfEdge = secondHalfEdge = HalfEdgeId.None;
-        if (!TryGetBoundarySplitData(in precision, edge, vertex,
-            out var block, out var grid, out _, out _, out _, out var gv))
-            return false;
-
-        var a = OriginVertex(edge);
-        var allStarts = CaptureBoundaryStarts(block.BoundaryRingStarts, edge, a, vertex);
-        var exteriorStarts = CaptureBoundaryStarts(block.ExteriorBoundaryRingStarts, edge, a, vertex);
-        var interiorStarts = CaptureBoundaryStarts(block.InteriorBoundaryRingStarts, edge, a, vertex);
-
-        BeginInsertionSession(block.Index, block.Plane, grid);
-        var registered = new BitSet(VertexCount);
-        foreach (var triangle in block.TriangleIndices)
-        {
-            for (int corner = 0; corner < 3; corner++)
-            {
-                var current = new VertexId(_triVerts[triangle.Edge(corner)]);
-                if (current == VertexId.Ghost || !registered.Add(current)) continue;
-                RegisterGridPoint(current, grid.ToGrid(
-                    block.Plane.ProjectToLocal(GetSurfacePoint(block, current))));
-            }
-        }
-        RegisterGridPoint(vertex, gv);
-
-        (firstHalfEdge, secondHalfEdge) = SplitEdgeAtVertex(edge, vertex);
-        RestoreBoundaryStarts(block, block.BoundaryRingStarts, allStarts);
-        RestoreBoundaryStarts(block, block.ExteriorBoundaryRingStarts, exteriorStarts);
-        RestoreBoundaryStarts(block, block.InteriorBoundaryRingStarts, interiorStarts);
-        block.FullyStitched = false;
-        return true;
-    }
 
     private bool TryGetBoundarySplitData(
         in Precision precision,
@@ -222,27 +164,5 @@ public sealed partial class SolidMesh
         ga = grid.ToGrid(pa); gb = grid.ToGrid(pb); gc = grid.ToGrid(pc); gv = grid.ToGrid(pv);
         return VectorExtensions.DeterminantSign(ga, gv, gc) > 0
             && VectorExtensions.DeterminantSign(gv, gb, gc) > 0;
-    }
-
-    private (VertexId a, VertexId b)[] CaptureBoundaryStarts(List<HalfEdgeId> starts, HalfEdgeId splitEdge, VertexId a, VertexId vertex)
-    {
-        var pairs = new (VertexId a, VertexId b)[starts.Count];
-        for (int i = 0; i < starts.Count; i++)
-            pairs[i] = starts[i] == splitEdge
-                ? (a, vertex)
-                : (OriginVertex(starts[i]), DestVertex(starts[i]));
-        return pairs;
-    }
-
-    private void RestoreBoundaryStarts(SurfaceBlock block, List<HalfEdgeId> starts, (VertexId a, VertexId b)[] pairs)
-    {
-        for (int i = 0; i < pairs.Length; i++)
-        {
-            var edge = FindFixedBoundaryEdge(block, pairs[i].a, pairs[i].b);
-            if (edge == HalfEdgeId.None)
-                throw new InvalidOperationException(
-                    $"Boundary start {pairs[i].a}-{pairs[i].b} disappeared during a validated edge split.");
-            starts[i] = edge;
-        }
     }
 }

@@ -12,7 +12,7 @@ namespace Analyzer;
 /// Manuelles Diagnosewerkzeug: heilt gezielte Buildings (per <c>gml:id</c>) aus einer GML-Datei und
 /// gibt detaillierte Zwischenschritte aus. Aufruf: <c>dotnet run --project Analyzer -- ID1 ID2 ...</c>.
 /// Env-Variablen: <c>GML_PATH</c> (Default <c>TestFehler.gml</c>, der kuratierte Analyse-Datensatz,
-/// siehe CLAUDE.md), <c>SURFACE_INFO=idx1,idx2,...</c> (Block-Metadaten dumpen),
+/// <c>SURFACE_INFO=idx1,idx2,...</c> (Block-Metadaten dumpen),
 /// <c>DEEP=1</c> (<see cref="Investigate"/>, inkl. <c>PROBE_EDGE=&lt;halfEdge&gt;</c> für einen
 /// gezielten Twin-Check direkt nach <c>SurfaceIngest</c>), <c>STACK_TRACE=1</c>
 /// (<see cref="RunWithStackTrace"/>), <c>RING_DUMP=block,start</c>
@@ -68,8 +68,7 @@ internal class Program
                 Console.WriteLine($"Building: {building.GmlId}");
 
                 // Reproduziert das ECHTE Produktionsverhalten (Building-weite Heilung, EIN
-                // Healer.Heal-Aufruf fuer ALLE BuildingParts zusammen) -- ein einzelner Aufruf pro
-                // Building, nicht mehr pro Teil.
+                // Healer.Heal-Aufruf fuer ALLE BuildingParts eines Buildings zusammen).
                 {
                     var result = Healer.Heal(in precision, building);
                     Console.WriteLine($"  FullHeal (Building-weit): Succeeded={result.Succeeded} phase={result.FailedPhase}");

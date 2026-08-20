@@ -48,10 +48,9 @@ internal sealed class RunMetrics
     public long InputBuildingParts;
     public long InputSurfaces;
     public long InputPoints;
-    // Primaere Erfolgs-/Fehlermetrik seit der Building-weiten Heilung: ein Building heilt als Ganzes
-    // oder scheitert als Ganzes (siehe Healer.Heal). HealedInputBuildingParts/FailedInputBuildingParts
-    // bleiben als abgeleitete, informative Summen der jeweils betroffenen Eingabe-BuildingParts
-    // erhalten, sind aber nicht mehr die Erfolgsmetrik selbst.
+    // Primaere Erfolgs-/Fehlermetrik: ein Building heilt als Ganzes oder scheitert als Ganzes
+    // (siehe Healer.Heal). HealedInputBuildingParts/FailedInputBuildingParts sind daraus
+    // abgeleitete, rein informative Summen der jeweils betroffenen Eingabe-BuildingParts.
     public long HealedBuildings;
     public long FailedBuildings;
     public long HealedInputBuildingParts;

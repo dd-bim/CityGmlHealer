@@ -551,7 +551,7 @@ public static class SurfaceIngest
         }
 
         // Ein einzelner Rand-Ring (Aussenrand, Loch-Rand oder ein Ring, der denselben Vertex zweimal
-        // beruehrt -- fachlich alle derselbe Fall, siehe CLAUDE.md "Stitching und Orientierung") kann
+        // beruehrt -- fachlich alle derselbe Fall) kann
         // ueber mehrere der oben rein ueber reale Kanten-Adjazenz erkannten Komponenten hinweglaufen,
         // wenn sich zwei Dreiecksgruppen nur an EINEM Vertex beruehren (Sanduhr-Form). Ein Split an
         // dieser Stelle wuerde den Ring zerreissen: sein Startdreieck bliebe beim urspruenglichen

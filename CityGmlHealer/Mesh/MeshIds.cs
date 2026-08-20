@@ -2,10 +2,10 @@
 
 /// <summary>
 /// Typsichere Handles für die fünf verschiedenen Identitäts-Arten, die im gesamten Healing-Kern
-/// bisher als roher <c>int</c> durch die Signaturen liefen (Vertex, Halbkante, Dreieck, Fläche,
-/// Originalpunkt) -- alle fünf sind, obwohl semantisch grundverschieden, für den Compiler bisher
-/// derselbe Typ, sodass ein vertauschter Parameter (z. B. ein Dreiecksindex, wo ein Vertex erwartet
-/// wird) klaglos kompiliert und erst zur Laufzeit auffällt.
+/// durch die Signaturen laufen (Vertex, Halbkante, Dreieck, Fläche, Originalpunkt). Als roher
+/// <c>int</c> wären alle fünf, obwohl semantisch grundverschieden, für den Compiler derselbe Typ,
+/// sodass ein vertauschter Parameter (z. B. ein Dreiecksindex, wo ein Vertex erwartet wird)
+/// klaglos kompilierte und erst zur Laufzeit auffiele.
 ///
 /// Jeder Typ ist ein <c>readonly record struct</c> um genau ein <c>int</c> -- der JIT erzeugt dafür
 /// identischen Code wie für ein rohes <c>int</c> (keine Laufzeitkosten, keine Allokation). Die

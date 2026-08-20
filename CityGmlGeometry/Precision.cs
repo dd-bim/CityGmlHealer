@@ -46,17 +46,6 @@ public readonly struct Precision
         _format = Decimals > 0 ? "0." + new string('#', Decimals) : "0";
     }
 
-    /// <summary>
-    /// Formats a 3D vector according to the configured decimal precision.
-    /// </summary>
-    public string FormatXYZ(Vector256<double> vector)
-    {
-        Span<char> buf = stackalloc char[384];
-        if (!TryFormatXYZ(vector, buf, out int charsWritten))
-            throw new InvalidOperationException("The XYZ coordinate exceeds the formatting buffer.");
-        return new string(buf[..charsWritten]);
-    }
-
     /// <summary>Formatiert XYZ ohne Zwischenstring direkt in den Zielpuffer.</summary>
     public bool TryFormatXYZ(Vector256<double> vector, Span<char> destination, out int charsWritten)
     {

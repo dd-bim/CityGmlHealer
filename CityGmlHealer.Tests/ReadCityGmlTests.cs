@@ -156,7 +156,7 @@ public sealed class ReadCityGmlTests
     [TestMethod]
     public void TriangulatedSurfaceImportsEachTriangleAsIndependentRing()
     {
-        // Best-effort-Import (in getesteten Realdaten bislang nicht vorgekommen, siehe CLAUDE.md):
+        // Best-effort-Import (in getesteten Realdaten bislang nicht vorgekommen):
         // jedes gml:Triangle wird ein eigener Ring ohne Außen-/Loch-Hierarchie, IsTriangulated=true.
         using var temporary = new TemporaryDirectory();
         const string geometry = """

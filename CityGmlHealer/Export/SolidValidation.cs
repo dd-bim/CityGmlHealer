@@ -12,12 +12,12 @@ using Bounds = (long MinX, long MaxX, long MinY, long MaxY, long MinZ, long MaxZ
 namespace CityGmlHealer.Export;
 
 /// <summary>
-/// Nachprüfung der Solid-Validierungs-Invarianten (CLAUDE.md) auf dem tatsächlich EXPORTIERTEN
-/// <see cref="BuildingPart"/>-Ergebnis -- unabhängig vom internen <c>SolidMesh</c>-Zustand, damit auch
-/// Export-eigene Fehler (Ring-Sammlung, Loch-Zuordnung, Dreiecks-Export) erfasst werden. Läuft seit
-/// 17. Juli 2026 in JEDER Konfiguration (der Aufruf in <c>Healer.cs</c> ist nicht mehr <c>#if DEBUG</c>-
-/// gated, siehe CLAUDE.md/DevelopmentLog) -- der dokumentierte Produktionspfad ist Release/ReadyToRun,
-/// ein als erfolgreich gemeldetes BuildingPart muss also auch dort tatsächlich korrekt sein.
+/// Nachprüfung der Solid-Validierungs-Invarianten (README.md, „Designziele") auf dem tatsächlich
+/// EXPORTIERTEN <see cref="BuildingPart"/>-Ergebnis -- unabhängig vom internen <c>SolidMesh</c>-
+/// Zustand, damit auch Export-eigene Fehler (Ring-Sammlung, Loch-Zuordnung, Dreiecks-Export) erfasst
+/// werden. Läuft in JEDER Build-Konfiguration, nicht nur im DEBUG-Build: der dokumentierte
+/// Produktionspfad ist Release/ReadyToRun, ein als erfolgreich gemeldetes BuildingPart muss also
+/// auch dort tatsächlich korrekt sein.
 /// Prüft: (1) water-tight, (2) konsistente Außenorientierung, (3) Planarität der Polygon-Surfaces,
 /// (5) keine Volumenüberlappung zwischen den Solid-Komponenten desselben Eingabe-BuildingParts
 /// (Invariante 4 ist bereits durch <see cref="SurfaceExport"/> selbst erzwungen).
@@ -162,7 +162,7 @@ internal static class SolidValidation
 
     /// <summary>
     /// Invariante 3: jede <see cref="GeometryType.Polygon"/>-Surface muss eben sein (max. Abstand
-    /// <c>sqrt(3)/2 * Precision.DecimalsThreshold</c> von IRGENDEINER Ebene, siehe CLAUDE.md).
+    /// <c>sqrt(3)/2 * Precision.DecimalsThreshold</c> von IRGENDEINER Ebene).
     /// <see cref="GeometryType.TriangulatedSurface"/>-Blöcke sind ausgenommen (jedes Dreieck trivial
     /// eben). Die Toleranz ist ein MAXIMALABSTAND (L∞), aber <see cref="PlaneFit.TryGeneral"/> (wie
     /// die interne Heilung) minimiert die SUMME der Fehlerquadrate (L2) -- das sind unterschiedliche
@@ -455,8 +455,7 @@ internal static class SolidValidation
 
     /// <summary>
     /// Automatische Musterklassifikation eines Overlap-Fundes als standardisiertes
-    /// <see cref="QualityCodes.BuildingPartsOverlap"/>-Issue (val3dity 601). Kriterien exakt die der
-    /// bisher manuellen Analyse (17. Juli 2026, siehe CLAUDE.md „Weitere offene Punkte"):
+    /// <see cref="QualityCodes.BuildingPartsOverlap"/>-Issue (val3dity 601). Kriterien:
     /// <c>embedded-appendage</c> = Grundriss von <paramref name="partA"/> vollständig im Grundriss von
     /// <paramref name="partB"/> UND (nahezu) identische Sockelhöhe -- das Schornstein-/Turmmuster, das
     /// perspektivisch durch eine bewusste Solid-Vereinigung heilbar wäre; <c>contained-overlap</c> =
@@ -676,8 +675,7 @@ internal static class SolidValidation
                 // Faecher triangulieren. Ein lokal leicht falsches Dreieck ist fuer den
                 // Paritaets-Test weit weniger schaedlich als eine LUECKE im Zieldreiecksnetz --
                 // eine fehlende Flaeche verfaelscht die Kreuzungsparitaet JEDES durchlaufenden
-                // Strahls (vorher moeglich; die Hauptursache, der invertierte Y-Flip oben, ist
-                // behoben, dieser Zweig ist nur noch ein Sicherheitsnetz).
+                // Strahls. Dieser Zweig ist ein reines Sicherheitsnetz.
                 for (int i = 1; i + 1 < remaining.Count; i++)
                     triangles.Add((
                         ToKey(points[start + remaining[0]], scale),
@@ -709,7 +707,7 @@ internal static class SolidValidation
     /// Acht fest verdrahtete, unterschiedliche ganzzahlige Strahlrichtungen für
     /// <see cref="IsStrictlyInside"/> -- keine Achsenausrichtung, um exakte Kanten-/Eckentartungen bei
     /// den in LOD2-Daten häufigen achsen-/ebenenparallelen Flächen möglichst zu vermeiden. Da die
-    /// Prüfung jetzt exakt ist, dient die Liste nicht mehr als Mehrheits-/Konsensvotum, sondern als
+    /// Prüfung exakt ist, dient die Liste nicht als Mehrheits-/Konsensvotum, sondern als
     /// Fallback-Kette: die erste Richtung, die für KEIN Dreieck exakt entartet (Strahl trifft Kante
     /// oder Ecke exakt, oder Testpunkt liegt exakt in der Dreiecksebene), liefert das Ergebnis.
     /// </summary>

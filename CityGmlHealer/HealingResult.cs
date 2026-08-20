@@ -53,15 +53,6 @@ public sealed record HealingResult(
             [BuildIssue(new GeometryTarget(GeometryTargetKind.BuildingPart,
                 source.PartGmlId ?? source.BuildingGmlId), phase, reason, details)]);
 
-    internal static HealingResult FailureAt(
-        BuildingPart source,
-        HealingStatus status,
-        HealingPhase phase,
-        FailureReason reason,
-        GeometryTarget target,
-        params QualityParameter[] details)
-        => new(status, phase, [source], [BuildIssue(target, phase, reason, details)]);
-
     /// <summary>
     /// Building-weites Gegenstück zu <see cref="Failure"/>: <see cref="BuildingParts"/> trägt ALLE
     /// ursprünglichen Teile des Buildings (nicht nur eines), da eine Building-weite Heilung entweder

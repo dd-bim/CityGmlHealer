@@ -1,4 +1,4 @@
-using System.Runtime.CompilerServices;
+﻿using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry.Planes;
@@ -364,7 +364,7 @@ public static class PlaneFit
                 return false;
             int outlierCount = 0;
             for (int i = start; i < end; i++)
-                if (BitSetS.Contains(merged.FitOutliers, i)) outlierCount++;
+                if (merged.IsFitOutlier(i)) outlierCount++;
             int groupPointCount = end - start;
             int maxGroupOutliers = groupPointCount == 3
                 ? 0

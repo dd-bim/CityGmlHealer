@@ -1,11 +1,10 @@
 # CityGmlHealer — Development Log
 
-Dieses Dokument sammelt die detaillierte, chronologische Historie von Fixes, Root-Cause-Analysen
-und Messläufen, die frühere Fassungen von `CLAUDE.md` direkt enthielten. `CLAUDE.md` selbst enthält
-nur noch den aktuellen Stand und eine kurze Liste offener Punkte mit Verweis hierher. Einträge sind
-chronologisch (älteste zuerst) und werden **nicht rückwirkend korrigiert**, wenn spätere Einträge sie
-überholen — der jeweils neueste Eintrag zu einem Thema ist maßgeblich, siehe `CLAUDE.md` für den
-aktuellen Stand.
+Dieses Dokument sammelt die detaillierte, chronologische Historie von Fixes, Root-Cause-Analysen und
+Messläufen. Einträge sind chronologisch (älteste zuerst) und werden **nicht rückwirkend korrigiert**,
+wenn spätere Einträge sie überholen — der jeweils neueste Eintrag zu einem Thema ist maßgeblich.
+Das aktuelle Verfahren beschreibt `doc/CityGmlHealer — Das Heilungsverfahren.html`, die aktuellen
+Messwerte `doc/PerformanceBaseline.md`.
 
 ## Ergebnisstand 16. Juli 2026 (vor der Building-weiten Heilung)
 
@@ -33,7 +32,7 @@ aktuellen Stand.
 
 ## Party-Wall-Fix: Nachgelagerte Zahlenbewegungen im Detail (17. Juli 2026)
 
-Nach dem Party-Wall-Fix in `Stitching` (siehe `CLAUDE.md` Abschnitt „Stitching und Orientierung")
+Nach dem Party-Wall-Fix in `Stitching`
 ergab sich im vollen `DDn`-Lauf (DEBUG-Build): `ambiguous-edge-owners` **426→0** (vollständig
 verschwunden), TestKlein weiterhin 13/14 Buildings, 18/19 Parts, 22 Solids (unverändert), 26/26 Tests
 in Debug und Release. `solid-components-overlap` dagegen nur 817→867 (leicht gestiegen statt

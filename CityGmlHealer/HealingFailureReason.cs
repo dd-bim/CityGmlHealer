@@ -1,15 +1,14 @@
 namespace CityGmlHealer;
 
 /// <summary>
-/// Geschlossenes Vokabular aller Abbruchgründe der Heilungspipeline. Ersetzt die zuvor über den
-/// gesamten Healing-Kern verstreuten Kebab-Case-String-Literale (rund 50 Stück), die weder vom
-/// Compiler geprüft noch zentral auffindbar waren: ein Tippfehler in einem <c>reason</c>-String oder
-/// eine neue Ursache, die an einer Auswertungsstelle vergessen wurde, fiel bisher frühestens beim
-/// Auswerten der Datenbank auf.
+/// Geschlossenes Vokabular aller Abbruchgründe der Heilungspipeline -- an EINER Stelle statt als
+/// Kebab-Case-String-Literale über den Healing-Kern verstreut, die weder vom Compiler geprüft noch
+/// zentral auffindbar wären: ein Tippfehler in einem <c>reason</c>-String oder eine Ursache, die an
+/// einer Auswertungsstelle fehlt, fiele sonst frühestens beim Auswerten der Datenbank auf.
 ///
 /// <b>Die Kebab-Case-Schreibweise bleibt die verbindliche AUSSENDARSTELLUNG</b> (SQLite-Parameter
 /// <c>reason</c>, Metrics-JSON, Konsolenausgabe, Baselines in <c>tools/Test-CityGmlHealer.ps1</c>,
-/// Fehlerprofile in <c>doc/DevelopmentLog.md</c>) und ist deshalb byte-identisch zu vorher --
+/// Fehlerprofile in <c>doc/DevelopmentLog.md</c>) --
 /// <see cref="HealingFailureReasonExtensions.ToWireString"/> ist die EINZIGE Stelle, an der
 /// Enum-Wert und Außendarstellung aufeinandertreffen. Intern wird ausschließlich der Enum-Wert
 /// weitergereicht, sodass <c>switch</c>-Auswertungen (siehe <c>Healer.BuildStitchingFailure</c>)

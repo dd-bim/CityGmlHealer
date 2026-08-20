@@ -11,15 +11,13 @@ namespace CityGmlHealer.Tests;
 
 /// <summary>
 /// Gezielte Regressionstests für <c>Export.SolidValidation</c>, Invariante 5 (keine Volumen-
-/// überlappung zwischen Solid-Komponenten). Bisher gab es dafür nur indirekte Abdeckung über volle
-/// TestKlein-/DDn-Integrationsläufe, keine dedizierten Unit-Tests. Seit der Umstellung auf exakte
-/// Int128-Ganzzahlarithmetik (17. Juli 2026, siehe CLAUDE.md/DevelopmentLog) deckt der zweite Test
-/// gezielt den Fall ab, der die Umstellung ausgelöst hat: ein Solid, das ein anderes vollständig
-/// enthält, dabei aber an EINER Fläche exakt dessen Rand berührt. <c>SolidValidation</c> läuft seit
-/// demselben Tag in JEDER Konfiguration (Aufruf in <c>Healer.cs</c> nicht mehr <c>#if DEBUG</c>-gated
-/// -- der dokumentierte Produktionspfad ist Release/ReadyToRun, siehe CLAUDE.md/PerformanceBaseline.md,
-/// ein erfolgreich gemeldetes BuildingPart muss also auch DORT tatsächlich korrekt sein), alle drei
-/// Tests hier gelten daher unabhängig von der Build-Konfiguration.
+/// überlappung zwischen Solid-Komponenten) -- die vollen TestKlein-/DDn-Integrationsläufe decken
+/// diese Invariante nur indirekt ab. Der zweite Test zielt auf den Fall, der die exakte
+/// Int128-Ganzzahlarithmetik nötig macht: ein Solid, das ein anderes vollständig enthält, dabei
+/// aber an EINER Fläche exakt dessen Rand berührt. <c>SolidValidation</c> läuft in JEDER
+/// Konfiguration (der dokumentierte Produktionspfad ist Release/ReadyToRun, ein erfolgreich
+/// gemeldetes BuildingPart muss also auch DORT tatsächlich korrekt sein), alle drei Tests hier
+/// gelten daher unabhängig von der Build-Konfiguration.
 /// </summary>
 [TestClass]
 public sealed class SolidValidationTests
@@ -31,7 +29,7 @@ public sealed class SolidValidationTests
     {
         // "inner" liegt vollstaendig im Inneren von "outer", OHNE irgendeine gemeinsame Ebene -- alle
         // sechs Flaechenschwerpunkte von "inner" sind eindeutig tief im Inneren, keine Entartung.
-        // Reine Grundabsicherung: vorher gab es fuer Invariante 5 ueberhaupt keinen Unit-Test.
+        // Reine Grundabsicherung von Invariante 5 im voellig eindeutigen Fall.
         string outer = Cube(0, 20, 0, 20, 0, 20, "outer");
         string inner = Cube(5, 15, 5, 15, 5, 15, "inner");
 

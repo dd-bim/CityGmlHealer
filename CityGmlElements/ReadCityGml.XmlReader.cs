@@ -330,7 +330,7 @@ public static partial class ReadCityGml
 
     /// <summary>
     /// Best-effort-Import eines <c>gml:TriangulatedSurface</c> (in getesteten Realdaten bislang nicht
-    /// vorgekommen, siehe CLAUDE.md). Jedes <c>gml:Triangle</c> wird eine eigene PosList ohne Loch-
+    /// vorgekommen). Jedes <c>gml:Triangle</c> wird eine eigene PosList ohne Loch-
     /// Hierarchie -- exakt das Gegenstück zum Export gelockerter Surfaces in <c>SurfaceExport</c>.
     /// </summary>
     private static SurfaceGeometry ReadTriangulatedSurface(in Precision precision, XmlReader reader,

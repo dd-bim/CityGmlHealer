@@ -142,24 +142,6 @@ public sealed partial class SolidMesh
             : _generatedPoints[vertex.Value - _vertexMap.VertexCount];
     }
 
-    /// <summary>
-    /// Aktualisiert den Search-Punkt (vor CR). Resolved-Vertices bleiben unangetastet.
-    /// Genutzt von <c>BlockPlaneRefit</c>, um Vertices vor dem Raster-Snap an Blockebenen anzugleichen.
-    /// </summary>
-    internal void SetSearchPoint(VertexId vertex, Vector256<double> point)
-    {
-        if (_resolvedVertices.Contains(vertex))
-            return;
-        if (vertex.Value < _vertexMap.VertexCount)
-            _searchPoints[vertex] = point;
-        else
-        {
-            int gen = vertex.Value - _vertexMap.VertexCount;
-            if ((uint)gen < (uint)_generatedPoints.Count)
-                _generatedPoints[gen] = point;
-        }
-    }
-
     public Vector256<double> GetSurfacePoint(SurfaceBlock block, VertexId vertex)
         => block.OriginalPointOfVertex.TryGetValue(vertex, out var original)
             ? _originalPoints.Span[original]
@@ -208,9 +190,6 @@ public sealed partial class SolidMesh
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static TriangleId TriangleOf(HalfEdgeId halfEdge) => halfEdge.Triangle;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CornerOf(HalfEdgeId halfEdge) => halfEdge.Corner;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static HalfEdgeId NextInTriangle(HalfEdgeId halfEdge)

@@ -1,4 +1,4 @@
-using CityGmlElements.Elements;
+﻿using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 using CityGmlGeometry;
 
@@ -68,7 +68,6 @@ public static class WriteSqlite
         private readonly SqliteCommand _file;
         private readonly SqliteCommand _fileUpdate;
         private readonly SqliteCommand _building;
-        private readonly SqliteCommand _buildingUpdate;
         private readonly SqliteCommand _part;
         private readonly SqliteCommand _surface;
         private readonly SqliteCommand _geometry;
@@ -90,9 +89,6 @@ public static class WriteSqlite
                 "insert into Buildings(BuildingIdGml,FileId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log)",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
                 ("@valid", SqliteType.Integer), ("@log", SqliteType.Text));
-            _buildingUpdate = Prepare(connection, transaction,
-                "update Buildings set IsValid=@valid,Log=@log where Id=@id",
-                ("@valid", SqliteType.Integer), ("@log", SqliteType.Text), ("@id", SqliteType.Integer));
             _part = Prepare(connection, transaction,
                 "insert into BuildingParts(PartIdGml,BuildingId,Attributes,IsValid,Log) values(@gml,@parent,@attributes,@valid,@log)",
                 ("@gml", SqliteType.Text), ("@parent", SqliteType.Integer), ("@attributes", SqliteType.Text),
@@ -164,7 +160,7 @@ public static class WriteSqlite
             BeginJsonObject();
             for (int i = 0; i < parameters.Length; i++)
             {
-                // Das bisherige Dictionary behielt bei doppeltem Namen nur den letzten Wert.
+                // Bei doppelt vergebenem Namen gewinnt der letzte Wert -- frühere Vorkommen werden übersprungen.
                 bool superseded = false;
                 for (int later = i + 1; later < parameters.Length; later++)
                 {
@@ -247,12 +243,6 @@ public static class WriteSqlite
             _posList.ExecuteNonQuery(); InsertQuality("PosList", parent, index, value.Quality);
         }
 
-        public void UpdateBuildingValidity(int id, bool valid, string log)
-        {
-            Set(_buildingUpdate, 0, valid ? 1 : 0); Set(_buildingUpdate, 1, log); Set(_buildingUpdate, 2, id);
-            if (_buildingUpdate.ExecuteNonQuery() != 1) throw new InvalidOperationException($"Building {id} not found.");
-        }
-
         private void InsertQuality(string owner, int id, int subIndex, QualityResult quality)
         {
             foreach (var issue in quality.Issues)
@@ -278,7 +268,7 @@ public static class WriteSqlite
         {
             _jsonWriter.Dispose();
             _repair.Dispose(); _issue.Dispose(); _posList.Dispose(); _geometry.Dispose(); _surface.Dispose();
-            _part.Dispose(); _buildingUpdate.Dispose(); _building.Dispose();
+            _part.Dispose(); _building.Dispose();
             _fileUpdate.Dispose(); _file.Dispose();
         }
     }
@@ -377,7 +367,6 @@ public static class WriteSqlite
     public static void CompleteCityGmlFile(SqliteWriteContext context, int id, CityGmlFile file)
         => context.CompleteFile(id, file);
     public static bool WriteToSqlite(SqliteWriteContext context, int fileId, Building building, out int id) { id = context.InsertBuilding(fileId, building); return true; }
-    public static bool TryUpdateBuildingValidity(SqliteWriteContext context, int id, bool valid, string log) { context.UpdateBuildingValidity(id, valid, log); return true; }
 
     public static bool WriteToSqlite(in Precision precision, SqliteWriteContext context, int buildingId, BuildingPart part)
     {

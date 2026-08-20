@@ -4,7 +4,7 @@ namespace CityGmlElements.Elements;
 
 /// <summary>
 /// Die EINE Geometrie einer <see cref="Surface"/> -- reale CityGML-Daten enthalten nie mehr als ein
-/// Polygon je Surface, und Solid-Validierungs-Invariante 4 (siehe CLAUDE.md) verlangt ohnehin, dass
+/// Polygon je Surface, und Solid-Validierungs-Invariante 4 (siehe README.md, "Designziele") verlangt ohnehin, dass
 /// jede Ausgabe-Surface nur eine einzige zusammenhängende Komponente enthält. Ersetzt das frühere
 /// <c>Polygon[]</c>-Array.
 /// </summary>

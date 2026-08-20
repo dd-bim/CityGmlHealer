@@ -4,11 +4,11 @@ param(
     [int]$ExpectedBuildings = 14,
     [int]$ExpectedInputBuildingParts = 19,
     # Primaere Erfolgs-/Fehlermetrik seit der Building-weiten Heilung (Healer.Heal heilt ein ganzes
-    # Building auf einmal, siehe CLAUDE.md): ein Building heilt oder scheitert als Ganzes.
-    # Meilenstein 21. Juli 2026 (strukturelle H/V-Reparatur + EmbeddedAppendageMerge + Newell-Flaeche):
-    # 7 geheilt / 7 fehlgeschlagen. Gegenueber der frueheren 9/5-Baseline heilt Appendage einen Teil der
-    # Overlaps, dafuer meldet SolidValidation zusaetzliche Planaritaetsfaelle (strikte √3/2·mm-Toleranz
-    # nach CR). Siehe doc/DevelopmentLog.md Meilenstein-Eintrag.
+    # Building auf einmal): ein Building heilt oder scheitert als Ganzes.
+    # Baseline seit dem Meilenstein 21. Juli 2026 (strukturelle H/V-Reparatur + EmbeddedAppendageMerge
+    # + Newell-Flaeche): 7 geheilt / 7 fehlgeschlagen. Die verbleibenden Fehlschlaege sind die unten im
+    # Profil aufgezaehlten Faelle -- ueberwiegend Planaritaet unter der strikten √3/2·mm-Toleranz nach
+    # CoordinateRepair. Siehe doc/DevelopmentLog.md.
     [int]$ExpectedHealedBuildings = 7,
     [int]$ExpectedFailedBuildings = 7,
     # Sekundaer/informativ: wie viele der urspruenglichen BuildingParts zu geheilten bzw.

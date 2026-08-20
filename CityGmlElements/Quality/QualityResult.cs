@@ -155,7 +155,8 @@ public static class QualityCodes
 
     // Heilungsdokumentation auf dem Erfolgspfad (Quality ADE-Integration Stufe B). Die ADE selbst
     // normiert keine Reparatur-Taxonomie -- diese RE_*-Codes sind die projekteigene, ADE-konsistente
-    // Erweiterung. Granularitätsregel (siehe CLAUDE.md): surface-identitätsrelevante Ereignisse als
+    // Erweiterung. Granularitätsregel (siehe README.md, "Ausgabe"): surface-identitätsrelevante
+    // Ereignisse als
     // EINZELNE RepairActions an der betroffenen Surface (durch die Flächenanzahl beschränkt),
     // Massenoperationen nur als AGGREGIERTE Zähler je Building -- sonst explodiert die Datenbank.
     /// <summary>Surface entstand durch Verschmelzen koplanarer Nachbarn; Parameter `absorbed` nennt die aufgegangenen Flächen.</summary>

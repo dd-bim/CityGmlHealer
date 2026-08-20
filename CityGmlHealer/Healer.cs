@@ -318,7 +318,7 @@ public static class Healer
                 return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, HealingFailureReason.SurfaceExportInvalid);
 
-            // Läuft bewusst in JEDER Konfiguration (nicht mehr nur DEBUG, siehe CLAUDE.md/DevelopmentLog):
+            // Läuft bewusst in JEDER Konfiguration, nicht nur im DEBUG-Build:
             // ein als erfolgreich gemeldetes BuildingPart muss auch im Produktionspfad (Release/ReadyToRun,
             // siehe doc/PerformanceBaseline.md) tatsächlich korrekt sein, nicht nur bei einem manuellen
             // DEBUG-Verifikationslauf.
@@ -379,7 +379,7 @@ public static class Healer
     /// <summary>
     /// Übersetzt die Massenoperations-Zähler des <see cref="HealingLog"/>s in Building-weit
     /// aggregierte <see cref="RepairAction"/>s (Quality ADE Stufe B, Granularitätsregel siehe
-    /// CLAUDE.md). Die Dedup-Lückenstatistik (Vertices mit Mitgliedspunkten ECHTEN Abstands &gt; 0 --
+    /// README.md, "Ausgabe"). Die Dedup-Lückenstatistik (Vertices mit Mitgliedspunkten ECHTEN Abstands &gt; 0 --
     /// bitidentische Duplikate wie normale Ring-Eckpunkte sind strukturell und keine Reparatur) wird
     /// NICHT hier neu berechnet, sondern kommt direkt aus <see cref="VertexMap.GapVertexCount"/>/
     /// <see cref="VertexMap.MaxGapDistance"/> -- <see cref="Deduplication.TryCreateMapping"/> kennt
@@ -448,7 +448,7 @@ public static class Healer
 
     /// <summary>
     /// Gemeinsamer Fehleraufbau für beide <see cref="Healing.Stitching.TryStitchAll"/>-Aufrufstellen:
-    /// generisches <c>GE_BP_HEALING_FAILED</c>-Wrapper-Issue (Phase + interner reason, wie bisher) plus
+    /// generisches <c>GE_BP_HEALING_FAILED</c>-Wrapper-Issue (Phase + interner reason) plus
     /// -- wo eine standardisierte Entsprechung existiert -- ein zusätzliches Quality ADE-Issue:
     /// <c>orientation-conflict</c> (echter ungerader Paritätszyklus) wird als val3dity 307
     /// <see cref="QualityCodes.ShellPolygonWrongOrientation"/> mit den betroffenen Flächen-`GmlId`s
@@ -485,9 +485,9 @@ public static class Healer
     /// <summary>
     /// <c>CollinearCleanup</c>s Endvalidierung ruft nach jeder Entfernung ein volles
     /// <see cref="Stitching.TryStitchAll"/> auf; ein Fehlschlag hat zwei fachlich unterschiedliche
-    /// Ursachen, die vorher beide nur als kontextloses <c>collinear-cleanup-failed</c> ohne
-    /// Parameter gemeldet wurden (Root-Cause-Untersuchung an realen <c>DDn</c>-Gebäuden, 18. Juli
-    /// 2026): (a) <see cref="Healing.Stitching.StitchingFailure.Reason"/> ist gesetzt -- die lokale
+    /// Ursachen, die deshalb getrennt und mit Parametern gemeldet werden statt als kontextloses
+    /// <c>collinear-cleanup-failed</c> (Root-Cause-Untersuchung an realen <c>DDn</c>-Gebäuden,
+    /// 18. Juli 2026): (a) <see cref="Healing.Stitching.StitchingFailure.Reason"/> ist gesetzt -- die lokale
     /// Neu-Triangulation der von einer Vertex-Entfernung betroffenen Surfaces hat denselben
     /// echten <c>orientation-conflict</c>/<c>ambiguous-edge-owners</c>-Defekt sichtbar gemacht, den
     /// <see cref="BuildStitchingFailure"/> auch bei einem regulären Stitching-Fehlschlag meldet --
@@ -499,7 +499,7 @@ public static class Healer
     /// prinzipiell nicht als Fläche füllen könnte -- anders als beim eigentlichen Party-Wall-Fall
     /// liegen beide Eigentümer aber bereits in DERSELBEN Solid-Komponente, was auf eine echte
     /// doppelt vorhandene Fläche in den Rohdaten hindeutet statt auf zwei bewusst getrennt zu
-    /// haltende Solids. Absichtlich KEIN automatischer Fix (siehe CLAUDE.md, Party-Wall-Fall):
+    /// haltende Solids. Absichtlich KEIN automatischer Fix (Party-Wall-Fall):
     /// beide Seiten stillschweigend zu verbinden würde die vermutlich doppelte Fläche als
     /// vollständig geheilt melden, obwohl sie weiterhin doppelt im exportierten Solid vorläge --
     /// Solid-Validierungs-Invariante 5 prüft nur Überlappungen ZWISCHEN Komponenten, keine

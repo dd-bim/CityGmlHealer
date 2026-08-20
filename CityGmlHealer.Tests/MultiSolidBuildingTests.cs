@@ -8,8 +8,8 @@ namespace CityGmlHealer.Tests;
 
 /// <summary>
 /// Regressionstests für die am 17.07.2026 eingeführte Building-weite Heilung (Commit
-/// <c>757d209</c>) und den nachfolgenden Fix der Solid-Partitionierung (siehe CLAUDE.md, Stitching-
-/// Typ-Doku). Die Heilungseinheit ist das TOPOLOGISCHE Solid, nicht der ursprüngliche BuildingPart:
+/// <c>757d209</c>) und den nachfolgenden Fix der Solid-Partitionierung (siehe die Typ-Doku von
+/// <see cref="CityGmlHealer.Healing.Stitching"/>). Die Heilungseinheit ist das TOPOLOGISCHE Solid, nicht der ursprüngliche BuildingPart:
 /// zwei benachbarte BuildingParts können sich zu einem verbundenen Netz aus mehreren, sich
 /// berührenden Solids ergänzen (Party-Wall-Fall), und ein einzelner, fehlerhafter BuildingPart kann
 /// umgekehrt schon für sich aus mehreren getrennten Solids bestehen. Beide Fälle waren zuvor
@@ -56,7 +56,7 @@ public sealed class MultiSolidBuildingTests
 
         Assert.IsTrue(result.Succeeded, result.ToLogString());
         // Beide Würfel bleiben eigenständige, sich nur an der Trennwand berührende Solids -- keine
-        // Verschmelzung (das ist ein separat zu entwerfendes künftiges Endziel, siehe CLAUDE.md).
+        // Verschmelzung (das ist ein separat zu entwerfendes künftiges Endziel).
         Assert.HasCount(2, result.BuildingParts);
         foreach (var part in result.BuildingParts)
         {
@@ -80,7 +80,7 @@ public sealed class MultiSolidBuildingTests
     {
         // EIN BuildingPart, aber zwei räumlich getrennte, sich nirgends berührende Würfel (x in
         // [0,10] und x in [100,110]) -- ein fehlerhafter Eingabefall, der schon VOR der Building-
-        // weiten Heilung möglich war (CLAUDE.md: "Ein BuildingPart kann in mehrere, sich höchstens
+        // weiten Heilung möglich war ("Ein BuildingPart kann in mehrere, sich höchstens
         // an einzelnen Kanten berührende Solids zerfallen"). Die Heilungseinheit ist das
         // topologische Solid, nicht der BuildingPart -- dieser Fall muss weiterhin sauber in zwei
         // Solids getrennt werden, unabhängig vom Party-Wall-Fix oben.

@@ -20,7 +20,8 @@ namespace CityGmlHealer.Export;
 /// kann in mehrere, sich höchstens an einzelnen Kanten berührende Solids zerfallen (Nutzer-Erkenntnis,
 /// siehe <c>Healing.Stitching</c>-Typ-Doku) -- jede Komponente wird ein EIGENES Ausgabe-BuildingPart.
 ///
-/// Solid-Validierungs-Invariante 4 (CLAUDE.md): jede Ausgabe-Surface enthält genau EINE zusammen-
+/// Solid-Validierungs-Invariante 4 (README.md, "Designziele"): jede Ausgabe-Surface enthält genau
+/// EINE zusammen-
 /// hängende Komponente -- entweder ein Polygon (ein Außenring + ggf. Löcher desselben Blocks) oder ein
 /// TriangulatedSurface (alle realen CDT-Dreiecke EINES Blocks als kompakte Ringliste ohne Loch-
 /// Hierarchie, NICHT als einzelne Polygone -- das spart bei gelockerten, nicht mehr planaren Surfaces
@@ -50,7 +51,7 @@ public static class SurfaceExport
     /// dessen <c>PartGmlId</c> unverändert (Nutzer-Vorgabe: alte IDs bleiben). Jeder andere, durch die
     /// Heilung tatsächlich NEU entstandene Ausgabe-Teil bekommt <c>{Building.GmlId}_{PartIndex}_Part</c>
     /// (0-basierter Ausgabe-Index) -- ein eigenes, von der Building-Id abgeleitetes Schema statt eines
-    /// bloßen Suffixes auf einer möglicherweise wiederverwendeten Original-Id, siehe CLAUDE.md.
+    /// bloßen Suffixes auf einer möglicherweise wiederverwendeten Original-Id.
     /// </summary>
     public static bool TryCreateHealedBuildingParts(
         in Precision precision,
@@ -510,9 +511,8 @@ public static class SurfaceExport
     /// nur tatsächlich NEU ENTSTANDENE Elemente bekommen ein eigenes, von der Building-Id abgeleitetes
     /// Schema (<c>{BuildingGmlId}_{PartIndex}_{SurfaceIndex}_Face|Poly|TIN</c>, siehe
     /// <see cref="TryCreateHealedBuildingParts"/> für das analoge BuildingPart-Schema
-    /// <c>{BuildingGmlId}_{PartIndex}_Part</c>) statt der bisherigen Ad-hoc-Suffixe
-    /// (<c>__component_n</c>, <c>TIN_</c>-Präfix, <c>healed_{block.Index}</c>) -- eigenständig und
-    /// unabhängig vom (möglicherweise abweichenden) Original-Namensschema, siehe CLAUDE.md.
+    /// <c>{BuildingGmlId}_{PartIndex}_Part</c>) -- eigenständig und unabhängig vom (möglicherweise
+    /// abweichenden) Original-Namensschema.
     ///
     /// "Neu" bedeutet hier: (a) jede Komponente AB DER ZWEITEN einer Ursprungs-Surface (mehrere Blöcke
     /// oder mehrere Außenringe innerhalb eines Blocks teilen sich einen gemeinsamen, im Ursprungs-
@@ -918,12 +918,12 @@ public static class SurfaceExport
     ];
 
     /// <summary>
-    /// Exakter Punkt-in-Polygon-Test (Kreuzungszahl-Parität) in ganzzahliger Arithmetik -- Ersatz für
-    /// den vorherigen `double`-Scanline-Test mit Division. Für eine Kandidatenrichtung <c>D=(du,dv)</c>
+    /// Exakter Punkt-in-Polygon-Test (Kreuzungszahl-Parität) in ganzzahliger Arithmetik, ohne
+    /// Division. Für eine Kandidatenrichtung <c>D=(du,dv)</c>
     /// wird jeder Ringpunkt <c>P</c> relativ zum Abfragepunkt <c>Q</c> in "Distanz entlang D"
-    /// (<c>w = D·(P-Q)</c>) und "Höhe quer zu D" (<c>h = D×(P-Q)</c>) zerlegt -- dieselbe klassische
-    /// Scanline-Kreuzungszahl-Idee wie zuvor, nur mit D statt der festen U-Achse als "horizontal" und
-    /// ohne Division: der Kreuzungspunkt einer Kante mit der Scanlinie liegt in Vorwärtsrichtung (t&gt;0)
+    /// (<c>w = D·(P-Q)</c>) und "Höhe quer zu D" (<c>h = D×(P-Q)</c>) zerlegt -- die klassische
+    /// Scanline-Kreuzungszahl-Idee mit D statt der festen U-Achse als "horizontal": der Kreuzungspunkt
+    /// einer Kante mit der Scanlinie liegt in Vorwärtsrichtung (t&gt;0)
     /// genau dann, wenn <c>crossVal = w(A)·h(B) − w(B)·h(A)</c> und <c>h(B) − h(A)</c> dasselbe
     /// Vorzeichen haben; <c>crossVal == 0</c> ist die exakte Entartung (Ringvertex exakt auf der
     /// Scanlinie von <c>D</c>) -- dann wird die nächste Kandidatenrichtung versucht statt zu raten.

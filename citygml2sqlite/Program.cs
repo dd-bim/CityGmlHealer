@@ -16,11 +16,11 @@ internal class Program
 {
     /// <summary>
     /// Einstiegspunkt: liest alle CityGML-Dateien aus einem Ordner ein, versucht jedes darin
-    /// enthaltene <see cref="CityGmlElements.Elements.BuildingPart"/> zu heilen und schreibt das
-    /// Ergebnis in eine neu angelegte SQLite-Datenbank (<c>BuildingParts.db</c> im Eingabeordner).
+    /// enthaltene <see cref="CityGmlElements.Elements.Building"/> als Ganzes zu heilen und schreibt
+    /// das Ergebnis in eine neu angelegte SQLite-Datenbank (<c>BuildingParts.db</c> im Eingabeordner).
     /// Fehlerbehandlung ist dreistufig: pro Datei (siehe innere <c>try/catch</c> in der
-    /// Dateischleife), pro Verarbeitungsphase (Datenbank/Batch) und als letzte Absicherung für
-    /// den gesamten Lauf – so bricht eine einzelne fehlerhafte Datei nie den kompletten Batch ab.
+    /// Dateischleife), pro Verarbeitungsphase (Datenbank, Pipeline) und als letzte Absicherung für
+    /// den gesamten Lauf – so bricht eine einzelne fehlerhafte Datei nie den kompletten Lauf ab.
     /// Optional kann über <c>--functions</c> ein Funktionsfilter angegeben werden; wird er nicht
     /// übergeben, werden alle Gebäude ohne Kategorieprüfung verarbeitet.
     /// </summary>
@@ -47,8 +47,8 @@ internal class Program
 
             var metrics = metricsPath is null ? null : new RunMetrics();
 
-            // Analyse-OBJs gehoeren zum jeweiligen GML-Batch und werden in beiden Build-Versionen
-            // erzeugt. Der Ordner enthaelt danach ausschliesslich Dateien des aktuellen Laufs.
+            // Analyse-OBJs gehoeren zum jeweiligen GML-Ordner. Vorlauf-Dateien werden geloescht, damit
+            // der Ordner danach ausschliesslich Dateien des aktuellen Laufs enthaelt.
             using (metrics?.Measure(BatchPhase.Cleanup) ?? default)
             {
                 foreach (var file in Directory.EnumerateFiles(gmlFolderPath, "*.obj"))
@@ -357,9 +357,9 @@ internal class Program
 
     /// <summary>
     /// Führt Lesen, Heilen und Schreiben als überlappende Pipeline aus: der streamende XML-Reader,
-    /// <paramref name="maxParallelism"/> Heiler-Threads und der Schreiber laufen GLEICHZEITIG. Vorher
-    /// standen alle Kerne still, während gelesen oder geschrieben wurde -- zusammen über die Hälfte
-    /// der Laufzeit.
+    /// <paramref name="maxParallelism"/> Heiler-Threads und der Schreiber laufen GLEICHZEITIG. Lesen
+    /// und Schreiben sind je für sich nicht parallelisierbar und machen zusammen über die Hälfte der
+    /// Arbeit aus; ohne die Überlappung stünden während dieser Zeit alle Kerne still.
     ///
     /// Lesen und Schreiben bleiben je für sich streng sequenziell (ein vorwärtsstreamender Reader
     /// bzw. EINE SQLite-Transaktion), und <paramref name="writeResult"/> wird ausschließlich auf dem
@@ -367,11 +367,11 @@ internal class Program
     /// und OBJ-Nummerierung sind deshalb bitgleich zum sequenziellen Lauf -- die Parallelisierung ist
     /// von außen nicht beobachtbar.
     ///
-    /// Eine Heileinheit ist seit der Building-weiten Umstellung das GESAMTE Building in EINEM
-    /// <see cref="CityGmlHealer.Healer.Heal"/>-Aufruf statt jedes seiner BuildingParts einzeln --
-    /// es gelingt oder scheitert immer als Ganzes (das war schon vorher die effektive Ausgabesemantik:
-    /// ein Building durfte in SQLite nur valide sein, wenn ALLE seine Teile valide Solids ergaben).
-    /// Der Quell-OBJ-Export bleibt unabhängig davon weiterhin pro EINGABE-Teil.
+    /// Eine Heileinheit ist das GESAMTE Building in EINEM
+    /// <see cref="CityGmlHealer.Healer.Heal"/>-Aufruf, nicht jedes seiner BuildingParts einzeln: es
+    /// gelingt oder scheitert als Ganzes, passend zur Ausgabesemantik (ein Building ist in SQLite nur
+    /// valide, wenn ALLE seine Teile valide Solids ergeben). Der Quell-OBJ-Export bleibt unabhängig
+    /// davon pro EINGABE-Teil.
     ///
     /// Das parallele Heilen ist zulässig, weil <see cref="CityGmlHealer.Healer.Heal"/> ausschließlich
     /// auf seinem eigenen, je Aufruf neu erzeugten <c>SolidMesh</c> arbeitet und im Healer kein

@@ -27,6 +27,18 @@ public readonly struct Plane
     internal ReadOnlySpan<ulong> FitPointIndices => _fitPointIndices;
     internal ReadOnlySpan<ulong> FitOutliers => _fitOutliers;
 
+    /// <summary>
+    /// Wurde der Punkt mit diesem Index beim Ebenen-Fit als Ausreißer verworfen? Die Ausreißer
+    /// liegen als gepackte Bitmaske vor; der Index ist ein Punktindex, kein Chunk-Index.
+    /// </summary>
+    internal bool IsFitOutlier(int pointIndex)
+    {
+        var outliers = FitOutliers;   // null wird hier zur leeren Span
+        int chunk = pointIndex >> 6;
+        return pointIndex >= 0 && chunk < outliers.Length
+            && (outliers[chunk] & (1UL << (pointIndex & 63))) != 0;
+    }
+
     private Plane(Vector256<double> normal, double d, Vector256<double> axisX, PlaneKind kind,
         ulong[] fitPointIndices, ulong[] sourcePointIndices, ulong[] fitOutliers)
     {
@@ -67,24 +79,7 @@ public readonly struct Plane
     public double DistanceToPoint(in Vector256<double> point) => Vector256.Dot(Normal, point) - D;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public double DiHedralAngleCosTo(in Plane other) => Math.Abs(Vector256.Dot(Normal, other.Normal));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double NormalDot(in Plane other) => Vector256.Dot(Normal, other.Normal);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public Vector256<double> ProjectToPlane(in Vector256<double> point, out double differenceSquared)
-    {
-        double distance = DistanceToPoint(point);
-        differenceSquared = distance * distance;
-        return Kind switch
-        {
-            PlaneKind.Horizontal => point.WithElement(2, -D),
-            PlaneKind.Vertical => Vector256.Create(
-                point[0] - (Normal[0] * distance), point[1] - (Normal[1] * distance), point[2], 0.0),
-            _ => Vector256.FusedMultiplyAdd(Normal, Vector256.Create(-distance), point),
-        };
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Vector128<double> ProjectToLocal(in Vector256<double> point)
@@ -115,30 +110,4 @@ public readonly struct Plane
             _ => Vector256.FusedMultiplyAdd(Vector256.Create(point[1]), AxisY,
                 Vector256.FusedMultiplyAdd(Vector256.Create(point[0]), AxisX, Origin)),
         };
-
-    public static bool TryIntersectThree(in Plane p1, in Plane p2, in Plane p3, out Vector256<double> point)
-    {
-        var c23 = VectorExtensions.CrossProduct(p2.Normal, p3.Normal);
-        double det = Vector256.Dot(p1.Normal, c23);
-        if (Math.Abs(det) < 1e-12) { point = default; return false; }
-        var c31 = VectorExtensions.CrossProduct(p3.Normal, p1.Normal);
-        var c12 = VectorExtensions.CrossProduct(p1.Normal, p2.Normal);
-        double invDet = 1.0 / det;
-        point = Vector256.FusedMultiplyAdd(c23, Vector256.Create(p1.D * invDet),
-            Vector256.FusedMultiplyAdd(c31, Vector256.Create(p2.D * invDet), c12 * (p3.D * invDet)));
-        return true;
-    }
-
-    public static bool TryIntersectTwo(in Plane p1, in Plane p2, in Vector256<double> near, out Vector256<double> point)
-    {
-        var direction = VectorExtensions.CrossProduct(p1.Normal, p2.Normal);
-        double lengthSquared = Vector256.Dot(direction, direction);
-        if (lengthSquared < 1e-12) { point = default; return false; }
-        double inverse = 1.0 / lengthSquared;
-        var anchor = Vector256.FusedMultiplyAdd(VectorExtensions.CrossProduct(p2.Normal, direction),
-            Vector256.Create(p1.D * inverse), VectorExtensions.CrossProduct(direction, p1.Normal) * (p2.D * inverse));
-        double t = Vector256.Dot(direction, near - anchor) * inverse;
-        point = Vector256.FusedMultiplyAdd(direction, Vector256.Create(t), anchor);
-        return true;
-    }
 }
