@@ -70,9 +70,9 @@ dotnet build CityGmlHealer.slnx -c Release -p:Platform=x64
 ```
 
 Zielframework ist `net10.0` (`CityGmlGeometry`) bzw. `net10.0-windows` (übrige Projekte, wegen
-`SQLitePCLRaw.bundle_winsqlite3`). Alle Projekte deklarieren ausschließlich die Plattform x64;
-`-p:Platform=x64` gehört deshalb an jeden `dotnet build`- und `dotnet test`-Aufruf, sonst landet das
-Ergebnis in einem zweiten Ausgabeverzeichnis neben `bin/x64/`.
+`SQLitePCLRaw.bundle_winsqlite3`). Bis auf `Analyzer` (dort zusätzlich `AnyCPU`) deklariert jedes
+Projekt x64 als einzige Plattform; `-p:Platform=x64` gehört deshalb an jeden `dotnet build`- und
+`dotnet test`-Aufruf, sonst landet das Ergebnis in einem zweiten Ausgabeverzeichnis neben `bin/x64/`.
 
 ### Ausführen
 
@@ -80,7 +80,12 @@ Ergebnis in einem zweiten Ausgabeverzeichnis neben `bin/x64/`.
 dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
 ```
 
-oder direkt die gebaute `citygml2sqlite.exe`:
+Die Argumente hinter `--` ersetzen dabei die Startargumente aus
+`citygml2sqlite/Properties/launchSettings.json`. Ein `dotnet run` **ohne** eigene Argumente greift
+dagegen auf dieses Profil zurück und verarbeitet den dort eingetragenen Ordner — dessen vorhandene
+`BuildingParts.db` dabei ersetzt wird.
+
+Oder direkt die gebaute `citygml2sqlite.exe`:
 
 ```powershell
 citygml2sqlite.exe "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
@@ -115,6 +120,7 @@ nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer tempo
 citygml2sqlite.exe "C:\gml-data" `
   --decimals=3 --point-threshold=0.05 --plane-threshold=0.02 `
   --functions=1000,1100,9998 `
+  --max-parallelism=8 `
   --metrics --verify --obj
 ```
 
@@ -143,9 +149,11 @@ val3dity:
   (z. B. `embedded-appendage` für einen fälschlich vom Erdgeschoss statt ab Dachhöhe modellierten
   Schornstein/Turmaufsatz).
 - **`RepairActions`** dokumentieren, was bei einer erfolgreichen Heilung tatsächlich verändert
-  wurde — surface-identitätsrelevante Reparaturen (Flächen-Merges, gelockerte Ebenen, geschlossene
-  Löcher) je betroffener Ausgabefläche, Masseneffekte (Punkt-Deduplizierung, Kantenvereinfachung,
-  Koordinatenkorrektur) je Gebäude aggregiert. Eine bereits saubere Eingabe erzeugt keine Einträge.
+  wurde, auf der jeweils passenden Ebene: surface-identitätsrelevante Reparaturen (`RE_S_MERGED`,
+  `RE_S_PLANE_RELAXED`, `RE_S_HOLE_FILLED`) je betroffener Ausgabefläche, Masseneffekte
+  (`RE_B_POINTS_DEDUPLICATED`, `RE_B_EDGES_SIMPLIFIED`, `RE_B_COORDINATES_SNAPPED`) je Gebäude
+  aggregiert, dazu `RE_BP_SURFACES_CHANGED` je BuildingPart und `RE_PL_CLOSURE_ADJUSTED` je PosList.
+  Eine bereits saubere Eingabe erzeugt keine Einträge.
 - **`Validations`** hält je erzeugter Datenbank genau eine Zeile mit den Lauf-Metadaten (Tool-Name
   und -Version, Build-Konfiguration, Zeitstempel, verwendete Toleranzen, Funktionsfilter,
   Eingabeordner) — ohne diese Angaben sind die gespeicherten Qualitätsergebnisse einer archivierten

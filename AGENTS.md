@@ -21,7 +21,8 @@ Code-Stelle, ins README oder als datierter Eintrag ins DevelopmentLog.
 Aus fehlerhaften, real fast immer leicht inkonsistenten CityGML-LOD2-Daten wird ein **geometrisch
 valides Solid**. „Valide" ist über fünf harte Bedingungen definiert (water-tight, konsistente
 Orientierung, Planarität, zusammenhängende Ausgabeflächen, keine Volumenüberlappung) — im Wortlaut
-im README unter „Designziele", erzwungen in `Export/SolidValidation`.
+im README unter „Designziele". Nachgeprüft werden sie in `Export/SolidValidation` am tatsächlich
+exportierten Ergebnis; Bedingung 4 erzwingt bereits `Export/SurfaceExport` selbst.
 
 Fünf Leitplanken bestimmen jede Entwurfsentscheidung:
 
