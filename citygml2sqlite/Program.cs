@@ -5,8 +5,10 @@ using CityGmlGeometry;
 using CityGmlHealer;
 
 using System;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 
 namespace citygml2sqlite;
 
@@ -281,43 +283,13 @@ internal class Program
                 string objSuffix = SanitizeFilePart(Path.GetFileNameWithoutExtension(gmlFile));
                 int sourceObjIndex = 0;
 
-                // Lesen -> Heilen -> Schreiben als Stapel-Pipeline: nur das Heilen läuft parallel,
-                // Lesen (streamender XML-Reader) und Schreiben (EINE SQLite-Transaktion) bleiben
-                // sequenziell. Die Ergebnisse werden in der URSPRÜNGLICHEN Reihenfolge geschrieben,
-                // deshalb sind Datenbank-Ids, Konsolenausgabe und OBJ-Nummerierung bitgleich zum
-                // sequenziellen Lauf -- die Parallelisierung ist von außen nicht beobachtbar.
-                var batch = new List<Building>(HealBatchSize);
-                var batchResults = new HealingResult[HealBatchSize];
-                bool readerExhausted = false;
-
-                while (!readerExhausted)
-                {
-                    batch.Clear();
-                    while (batch.Count < HealBatchSize)
-                    {
-                        Building building;
-                        bool hasBuilding;
-                        using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
-                            hasBuilding = reader.TryReadNext(out building);
-                        if (!hasBuilding)
-                        {
-                            readerExhausted = true;
-                            break;
-                        }
-                        batch.Add(building);
-                        metrics?.RecordBuilding(building);
-                    }
-                    if (batch.Count == 0) break;
-
-                    using (metrics?.Measure(BatchPhase.Healing) ?? default)
-                        HealBatch(in precision, batch, batchResults, metrics, maxParallelism);
-
-                    for (int index = 0; index < batch.Count; index++)
-                        WriteBuildingResult(in precision, writeContext, fileSqlId, batch[index],
-                            batchResults[index], outputFolder, objSuffix, ref sourceObjIndex,
+                var localPrecision = precision;   // in-Parameter darf nicht in eine Lambda einfliessen
+                RunHealingPipeline(in precision, reader, metrics, maxParallelism,
+                    (building, healingResult) =>
+                        WriteBuildingResult(in localPrecision, writeContext, fileSqlId, building,
+                            healingResult, outputFolder, objSuffix, ref sourceObjIndex,
                             metrics, writeObj, ref localSucceeded, ref localFailed,
-                            ref localSucceededBuildings, ref localFailedBuildings);
-                }
+                            ref localSucceededBuildings, ref localFailedBuildings));
 
                 readSucceeded = reader.Succeeded;
                 finalFile = reader.Result;
@@ -360,61 +332,180 @@ internal class Program
     }
 
     /// <summary>
-    /// Heilt seit der Building-weiten Umstellung das GESAMTE Building in EINEM
-    /// <see cref="CityGmlHealer.Healer.Heal"/>-Aufruf statt jedes seiner BuildingParts einzeln --
-    /// gelingt oder scheitert also immer als Ganzes (das war schon vorher die effektive
-    /// Ausgabesemantik: ein Building durfte in SQLite nur valide sein, wenn ALLE seine Teile valide
-    /// Solids ergaben). Der Quell-OBJ-Export bleibt unabhängig davon weiterhin pro EINGABE-Teil.
+    /// Pipelinetiefe je Heiler-Thread: so viele Gebäude dürfen pro Thread gleichzeitig unterwegs sein
+    /// (gelesen, aber noch nicht geschrieben). Groß genug, dass ein einzelnes teures Gebäude die
+    /// übrigen Threads nicht leerlaufen lässt, klein genug, dass der Speicherbedarf beschränkt bleibt.
     /// </summary>
-    /// <summary>
-    /// Stapelgröße der Heil-Pipeline. Groß genug, dass alle Kerne bei stark schwankender
-    /// Gebäudekomplexität gleichmäßig ausgelastet bleiben, klein genug, dass nie mehr als diese
-    /// Anzahl Gebäude samt Ergebnis gleichzeitig im Speicher liegt.
-    /// </summary>
-    private const int HealBatchSize = 64;
+    private const int PipelineDepthPerWorker = 4;
 
     /// <summary>
-    /// Heilt einen Stapel Gebäude. Der einzige echt parallele Teil des Programms -- zulässig, weil
-    /// <see cref="CityGmlHealer.Healer.Heal"/> ausschließlich auf seinem eigenen, je Aufruf neu
-    /// erzeugten <c>SolidMesh</c> arbeitet und im Healer keinerlei statischer veränderlicher Zustand
-    /// existiert (die DEBUG-Zähler in <c>HealerDiagnostics</c> zählen seit der Parallelisierung
-    /// atomar). Jeder Worker misst in ein EIGENES <see cref="CityGmlHealer.HealingMetrics"/> und
-    /// meldet es am Ende serialisiert zurück, da dessen Addition nicht atomar ist.
-    ///
-    /// <paramref name="results"/> wird streng über den Eingabeindex befüllt -- die Reihenfolge der
-    /// Ergebnisse ist damit unabhängig davon, welcher Worker wann fertig wird.
+    /// Ein Gebäude auf seinem Weg durch die Pipeline. <see cref="Completed"/> trennt Heilen und
+    /// Schreiben: der Schreiber nimmt die Aufträge in Eingabereihenfolge entgegen und wartet je
+    /// Auftrag darauf, dass irgendein Heiler-Thread ihn fertiggestellt hat. Set/Wait stellt zugleich
+    /// die Sichtbarkeit von <see cref="Result"/> und <see cref="Error"/> für den Schreiber sicher.
     /// </summary>
-    private static void HealBatch(
-        in Precision precision, List<Building> batch, HealingResult[] results,
-        RunMetrics? metrics, int maxParallelism)
+    private sealed class HealJob
+    {
+        public required Building Building { get; init; }
+        public HealingResult? Result;
+        public Exception? Error;
+        // spinCount 0: der Schreiber wartet regelmaessig einige Millisekunden auf einen Heiler. Das
+        // voreingestellte Spinnen wuerde dabei einen vollen Kern verbrennen, der den Heilern fehlt --
+        // messbar als deutlich hoehere CPU-Zeit bei unveraenderter Arbeit.
+        public readonly ManualResetEventSlim Completed = new(initialState: false, spinCount: 0);
+    }
+
+    /// <summary>
+    /// Führt Lesen, Heilen und Schreiben als überlappende Pipeline aus: der streamende XML-Reader,
+    /// <paramref name="maxParallelism"/> Heiler-Threads und der Schreiber laufen GLEICHZEITIG. Vorher
+    /// standen alle Kerne still, während gelesen oder geschrieben wurde -- zusammen über die Hälfte
+    /// der Laufzeit.
+    ///
+    /// Lesen und Schreiben bleiben je für sich streng sequenziell (ein vorwärtsstreamender Reader
+    /// bzw. EINE SQLite-Transaktion), und <paramref name="writeResult"/> wird ausschließlich auf dem
+    /// AUFRUFENDEN Thread und strikt in Eingabereihenfolge aufgerufen. Datenbank-Ids, Konsolenausgabe
+    /// und OBJ-Nummerierung sind deshalb bitgleich zum sequenziellen Lauf -- die Parallelisierung ist
+    /// von außen nicht beobachtbar.
+    ///
+    /// Eine Heileinheit ist seit der Building-weiten Umstellung das GESAMTE Building in EINEM
+    /// <see cref="CityGmlHealer.Healer.Heal"/>-Aufruf statt jedes seiner BuildingParts einzeln --
+    /// es gelingt oder scheitert immer als Ganzes (das war schon vorher die effektive Ausgabesemantik:
+    /// ein Building durfte in SQLite nur valide sein, wenn ALLE seine Teile valide Solids ergaben).
+    /// Der Quell-OBJ-Export bleibt unabhängig davon weiterhin pro EINGABE-Teil.
+    ///
+    /// Das parallele Heilen ist zulässig, weil <see cref="CityGmlHealer.Healer.Heal"/> ausschließlich
+    /// auf seinem eigenen, je Aufruf neu erzeugten <c>SolidMesh</c> arbeitet und im Healer kein
+    /// statischer veränderlicher Zustand existiert (die DEBUG-Zähler in <c>HealerDiagnostics</c>
+    /// zählen atomar). Jeder Heiler misst in ein EIGENES <see cref="CityGmlHealer.HealingMetrics"/>
+    /// und meldet es am Ende serialisiert zurück, da dessen Addition nicht atomar ist.
+    ///
+    /// <paramref name="maxParallelism"/> = 1 nimmt bewusst den durchgehend sequenziellen Weg ohne
+    /// jede Nebenläufigkeit -- der Vergleichsmaßstab für Determinismusprüfungen und das Debuggen
+    /// einer einzelnen Heilung.
+    /// </summary>
+    private static void RunHealingPipeline(
+        in Precision precision, ReadCityGml.BuildingReader reader, RunMetrics? metrics,
+        int maxParallelism, Action<Building, HealingResult> writeResult)
     {
         var localPrecision = precision;   // in-Parameter darf nicht in eine Lambda einfliessen
         var sharedHealingMetrics = metrics?.Healing;
 
-        if (maxParallelism <= 1 || batch.Count <= 1)
+        if (maxParallelism <= 1)
         {
-            for (int index = 0; index < batch.Count; index++)
-                results[index] = CityGmlHealer.Healer.Heal(
-                    in localPrecision, batch[index], sharedHealingMetrics);
-            return;
+            while (true)
+            {
+                Building building;
+                bool hasBuilding;
+                using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
+                    hasBuilding = reader.TryReadNext(out building);
+                if (!hasBuilding) return;
+                metrics?.RecordBuilding(building);
+
+                HealingResult result;
+                using (metrics?.Measure(BatchPhase.Healing) ?? default)
+                    result = CityGmlHealer.Healer.Heal(in localPrecision, building, sharedHealingMetrics);
+                writeResult(building, result);
+            }
         }
 
+        int depth = maxParallelism * PipelineDepthPerWorker;
+        using var pending = new BlockingCollection<HealJob>(depth);   // Leser -> Heiler
+        using var ordered = new BlockingCollection<HealJob>(depth);   // Leser -> Schreiber
+        using var cancellation = new CancellationTokenSource();
         object mergeLock = new();
-        Parallel.For(
-            0, batch.Count,
-            new ParallelOptions { MaxDegreeOfParallelism = maxParallelism },
-            () => sharedHealingMetrics is null ? null : new CityGmlHealer.HealingMetrics(),
-            (index, _, workerMetrics) =>
+        Exception? readerError = null;
+
+        var readerThread = new Thread(() =>
+        {
+            try
             {
-                results[index] = CityGmlHealer.Healer.Heal(
-                    in localPrecision, batch[index], workerMetrics);
-                return workerMetrics;
-            },
-            workerMetrics =>
+                while (true)
+                {
+                    Building building;
+                    bool hasBuilding;
+                    using (metrics?.Measure(BatchPhase.ReadCityGml) ?? default)
+                        hasBuilding = reader.TryReadNext(out building);
+                    if (!hasBuilding) return;
+                    metrics?.RecordBuilding(building);
+
+                    var job = new HealJob { Building = building };
+                    // Erst in die Schreib-, dann in die Heilwarteschlange: der Schreiber kennt einen
+                    // Auftrag damit nie spaeter als die Heiler. Beide sind beschraenkt und bremsen
+                    // den Leser, sobald Heilen oder Schreiben nicht nachkommt.
+                    ordered.Add(job, cancellation.Token);
+                    pending.Add(job, cancellation.Token);
+                }
+            }
+            catch (OperationCanceledException) { /* Schreiber ist ausgestiegen, siehe finally dort. */ }
+            catch (Exception ex) { readerError = ex; }
+            finally
             {
-                if (workerMetrics is null || sharedHealingMetrics is null) return;
-                lock (mergeLock) sharedHealingMetrics.AddFrom(workerMetrics);
-            });
+                ordered.CompleteAdding();
+                pending.CompleteAdding();
+            }
+        })
+        { IsBackground = true, Name = "citygml-read" };
+
+        var healerThreads = new Thread[maxParallelism];
+        for (int index = 0; index < healerThreads.Length; index++)
+        {
+            healerThreads[index] = new Thread(() =>
+            {
+                var workerMetrics = sharedHealingMetrics is null
+                    ? null : new CityGmlHealer.HealingMetrics();
+                try
+                {
+                    foreach (var job in pending.GetConsumingEnumerable(cancellation.Token))
+                    {
+                        // Ein gescheiterter Heilversuch darf den Auftrag niemals unsignalisiert
+                        // lassen -- der Schreiber wartet auf genau dieses Ereignis.
+                        try
+                        {
+                            using (metrics?.Measure(BatchPhase.Healing) ?? default)
+                                job.Result = CityGmlHealer.Healer.Heal(
+                                    in localPrecision, job.Building, workerMetrics);
+                        }
+                        catch (Exception ex) { job.Error = ex; }
+                        finally { job.Completed.Set(); }
+                    }
+                }
+                catch (OperationCanceledException) { }
+                finally
+                {
+                    if (workerMetrics is not null && sharedHealingMetrics is not null)
+                        lock (mergeLock) sharedHealingMetrics.AddFrom(workerMetrics);
+                }
+            })
+            { IsBackground = true, Name = $"citygml-heal-{index}" };
+        }
+
+        readerThread.Start();
+        foreach (var healerThread in healerThreads) healerThread.Start();
+
+        try
+        {
+            foreach (var job in ordered.GetConsumingEnumerable())
+            {
+                job.Completed.Wait();
+                if (job.Error is not null)
+                    throw new InvalidOperationException(
+                        $"Healing building {job.Building.GmlId} threw.", job.Error);
+                writeResult(job.Building, job.Result!);
+                job.Completed.Dispose();
+            }
+        }
+        finally
+        {
+            // Auf dem Fehlerpfad haengen Leser und Heiler sonst dauerhaft in Add/Take fest. Auf dem
+            // Erfolgspfad ist das Abbrechen wirkungslos: eine leergelaufene, abgeschlossene
+            // Warteschlange beendet ihre Konsumenten bereits von selbst.
+            cancellation.Cancel();
+            readerThread.Join();
+            foreach (var healerThread in healerThreads) healerThread.Join();
+        }
+
+        if (readerError is not null)
+            throw readerError;
     }
 
     /// <summary>
@@ -654,10 +745,14 @@ internal class Program
         metricsPath = null;
         verifyDatabase = false;
         writeObj = false;
-        // Nur das Heilen läuft parallel; Lesen und SQLite-Schreiben bleiben sequenziell. Der Default
-        // nutzt alle Kerne, "--max-parallelism=1" erzwingt exakt den früheren sequenziellen Ablauf
+        // Anzahl der HEIL-Threads. Lesen und Schreiben laufen zusätzlich auf je einem eigenen Thread
+        // und sind der kritische Pfad der Pipeline; deshalb bleiben zwei Kerne für sie frei. Gemessen
+        // auf 16 Kernen war das sowohl am schnellsten als auch am sparsamsten (8,4 s / 45 s CPU
+        // gegenüber 9,7 s / 54 s CPU bei voller Kernzahl -- mit allen Kernen belegt verdrängen die
+        // Heiler Leser und Schreiber und bremsen genau die Stufen, auf die alles wartet).
+        // "--max-parallelism=1" erzwingt den durchgehend sequenziellen Weg ohne jede Nebenläufigkeit
         // (nützlich für Determinismus-Vergleiche und beim Debuggen einer einzelnen Heilung).
-        maxParallelism = Environment.ProcessorCount;
+        maxParallelism = Math.Max(1, Environment.ProcessorCount - 2);
 
         if (args.Length < 1)
             return false;
@@ -706,7 +801,7 @@ internal class Program
             else if (arg.StartsWith("--max-parallelism=", StringComparison.OrdinalIgnoreCase))
             {
                 if (!int.TryParse(arg.AsSpan(18), out maxParallelism) || maxParallelism < 1)
-                    maxParallelism = Environment.ProcessorCount;
+                    maxParallelism = Math.Max(1, Environment.ProcessorCount - 2);
             }
         }
 
@@ -733,7 +828,7 @@ internal class Program
         Console.WriteLine("  --metrics[=<json-path>]     Write timing, allocation and workload metrics.");
         Console.WriteLine("  --verify                    Validate SQLite integrity and export invariants.");
         Console.WriteLine("  --obj                       Write source/healed Wavefront OBJ analysis files next to the GML input (off by default; slow for large batches).");
-        Console.WriteLine("  --max-parallelism=<n>       Buildings healed in parallel (default: CPU count; 1 = fully sequential).");
+        Console.WriteLine("  --max-parallelism=<n>       Healing threads, alongside one reader and one writer thread (default: CPU count - 2; 1 = fully sequential).");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");

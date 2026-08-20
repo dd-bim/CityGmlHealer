@@ -9,6 +9,13 @@ using System.Text.Json.Serialization;
 
 namespace citygml2sqlite;
 
+/// <summary>
+/// Grobphasen eines Batchlaufs. ACHTUNG: <see cref="ReadCityGml"/>, <see cref="Healing"/> und
+/// <see cref="SqliteWrite"/> laufen in der ueberlappenden Pipeline GLEICHZEITIG, und <c>Healing</c>
+/// summiert ueber alle Heiler-Threads. Die Phasenzeiten addieren sich deshalb nicht mehr zur
+/// Wall-Zeit des Laufs -- sie geben an, wie viel Arbeit je Stufe anfaellt, nicht wie lange der Lauf
+/// darauf gewartet hat. Die tatsaechliche Laufzeit steht in <c>Runtime.ElapsedMilliseconds</c>.
+/// </summary>
 internal enum BatchPhase : byte
 {
     Cleanup,
@@ -149,12 +156,20 @@ internal sealed class RunMetrics
         return process.TotalProcessorTime;
     }
 
+    /// <summary>
+    /// Interlocked, weil die drei Pipelinestufen ihre Phasen GLEICHZEITIG messen: der XML-Reader misst
+    /// <see cref="BatchPhase.ReadCityGml"/> auf dem Lesethread, jeder Heiler-Thread misst
+    /// <see cref="BatchPhase.Healing"/> und der Schreiber misst <see cref="BatchPhase.SqliteWrite"/>.
+    /// Die Allokationszaehlung bleibt korrekt, da sie je Thread erhoben und nur die Differenz addiert
+    /// wird.
+    /// </summary>
     private void Add(BatchPhase phase, long startedAt, long allocatedAtStart)
     {
         int index = (int)phase;
-        _elapsedTicks[index] += Stopwatch.GetTimestamp() - startedAt;
-        _allocatedBytes[index] += GC.GetAllocatedBytesForCurrentThread() - allocatedAtStart;
-        _calls[index]++;
+        Interlocked.Add(ref _elapsedTicks[index], Stopwatch.GetTimestamp() - startedAt);
+        Interlocked.Add(ref _allocatedBytes[index],
+            GC.GetAllocatedBytesForCurrentThread() - allocatedAtStart);
+        Interlocked.Increment(ref _calls[index]);
     }
 
     internal readonly struct Scope : IDisposable
