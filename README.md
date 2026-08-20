@@ -70,9 +70,9 @@ dotnet build CityGmlHealer.slnx -c Release -p:Platform=x64
 ```
 
 Zielframework ist `net10.0` (`CityGmlGeometry`) bzw. `net10.0-windows` (übrige Projekte, wegen
-`SQLitePCLRaw.bundle_winsqlite3`). Es wird ausschließlich x64 unterstützt; `-p:Platform=x64` gehört
-deshalb an jeden `dotnet build`- und `dotnet test`-Aufruf (ohne den Schalter findet `dotnet test`
-keine Tests).
+`SQLitePCLRaw.bundle_winsqlite3`). Alle Projekte deklarieren ausschließlich die Plattform x64;
+`-p:Platform=x64` gehört deshalb an jeden `dotnet build`- und `dotnet test`-Aufruf, sonst landet das
+Ergebnis in einem zweiten Ausgabeverzeichnis neben `bin/x64/`.
 
 ### Ausführen
 
@@ -178,7 +178,9 @@ dotnet test CityGmlHealer.Tests\CityGmlHealer.Tests.csproj -c Release -p:Platfor
 ```
 
 Das Testprojekt `CityGmlHealer.Tests` enthält MSTest-Regressionsprüfungen für Import, Heilung und
-SQLite-Export. Zusätzlich existiert `tools/Test-CityGmlHealer.ps1` als reproduzierbarer
+SQLite-Export (derzeit 60). Es läuft auf MSTest.Sdk/Microsoft.Testing.Platform: ein mitgegebenes
+`--nologo` wird an die Testanwendung durchgereicht und führt dazu, dass **null** Tests laufen — also
+immer die gemeldete Testanzahl ansehen, nicht nur den Exitcode. Zusätzlich existiert `tools/Test-CityGmlHealer.ps1` als reproduzierbarer
 Korrektheitsbenchmark gegen einen festen Testdatensatz (`TestKlein`) mit erwarteter Erfolgsquote.
 
 Weiterführende Details zur Pipeline-Reihenfolge und den internen Invarianten stehen in

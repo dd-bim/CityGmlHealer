@@ -50,8 +50,16 @@ dotnet test  CityGmlHealer.slnx -c Release -p:Platform=x64 --no-build
 git diff --check
 ```
 
-`-p:Platform=x64` ist Pflicht: **ohne den Schalter findet `dotnet test` null Tests** und meldet
-trotzdem keinen fachlichen Fehler (Exit 5). Sollstand sind derzeit 60 grüne Tests je Konfiguration.
+Sollstand sind derzeit 60 grüne Tests je Konfiguration. **Immer die Testanzahl prüfen, nicht nur den
+Exitcode** — und `dotnet test` niemals `--nologo` mitgeben: das Testprojekt läuft auf
+MSTest.Sdk/Microsoft.Testing.Platform, das den Schalter durchreicht, und der Lauf endet dann mit
+`gesamt: 0` und Exit 5, ohne dass ein fachlicher Fehler vorläge. Geprüft am 20. August 2026 in allen
+vier Kombinationen: mit `--nologo` 0 Tests, ohne `--nologo` 60 Tests, jeweils unabhängig von
+`-p:Platform=x64`.
+
+`-p:Platform=x64` ist die Projektkonvention — alle Projekte außer `Analyzer` (dort `AnyCPU;x64`)
+deklarieren x64 als einzige Plattform, und die vermessene Binärdatei liegt unter `bin/x64/Release/`.
+Der Schalter gehört deshalb an jeden Aufruf; für die Testerkennung selbst ist er nicht nötig.
 
 Beide Konfigurationen sind verbindlich, nicht nur Debug: der dokumentierte Produktionspfad ist
 Release. Verhalten, das nur im Debug-Build existiert, ist ein Fehler, sofern es nicht ausdrücklich
@@ -102,8 +110,9 @@ wird gegen diesen Maßstab geprüft.
 - **Abgeleitete Toleranzen ausschließlich in `HealingTolerances`** — nie als lokale `private const`
   in einer Phase neu ausrechnen.
 - **Rollback über `MeshBlockTransaction`/`TopologySnapshot`**, nicht handgebaut je Aufrufstelle.
-- Allokationsarm und SIMD-nah: 3D-Punkte als `Vector256<double>`, 2D als `Vector128<double>`,
-  vorab dimensionierte Listen, `stackalloc`/`ArrayPool`/`Span`, Punkte relativ zum `Anchor`.
+- Allokationsarm und SIMD-nah: 3D-Punkte als `Vector256<double>`, 2D als `Vector128<double>` bzw.
+  `Vector128<long>` für Rasterkoordinaten in der exakten Ganzzahlgeometrie, vorab dimensionierte
+  Listen, `stackalloc`/`ArrayPool`/`Span`, Punkte relativ zum `Anchor`.
 - Harte geometrische Entscheidungen exakt rechnen (`Int128`/Ganzzahl), nicht per
   Doppelpräzisions-Konsensheuristik. Diese Lehre stammt aus zwei realen Bugs (Y-Flip im
   Ohrabschneiden, Overflow im Kantenschnitt).
