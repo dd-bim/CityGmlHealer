@@ -598,6 +598,10 @@ internal class Program
         Console.WriteLine(healedParts.Length != building.BuildingParts.Length
             ? $"    Healing Building: {building.GmlId}... ✓ Success ({healedParts.Length} Solid(s))"
             : $"    Healing Building: {building.GmlId}... ✓ Success");
+#endif
+        // Laeuft wie der Quell-OBJ-Export oben in JEDER Konfiguration: --obj ist opt-in und im
+        // Normallauf aus, kostet also nichts; waere der geheilte Export dagegen DEBUG-gated, lieferte
+        // ein Release-Lauf mit --obj kommentarlos nur die halbe Ausgabe (Quelle ohne Ergebnis).
         if (writeObj)
         {
             using (metrics?.Measure(BatchPhase.HealedObjExport) ?? default)
@@ -608,7 +612,6 @@ internal class Program
             }
             if (metrics is not null) metrics.HealedObjFiles += healedParts.Length;
         }
-#endif
 
         // Building-weit aggregierte Heilungsdokumentation (Quality ADE Stufe B) an die Building-
         // Quality haengen, bevor der Datensatz geschrieben wird (Dedup-Luecken, Boundary-Alignment,

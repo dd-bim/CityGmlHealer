@@ -1,9 +1,10 @@
 # CityGmlHealer
 
 CityGmlHealer liest CityGML-Dateien (LOD2-Gebäudemodelle, getestete Versionen 1.0, 2.0 und 3.0),
-„heilt" fehlerhafte `BuildingPart`-Geometrien (Lücken, doppelte Punkte, degenerierte Polygone,
+„heilt" fehlerhafte Gebäudegeometrien (Lücken, doppelte Punkte, degenerierte Polygone,
 nicht-planare Flächen) zu **validen, geschlossenen Solids** und schreibt das Ergebnis in eine
-SQLite-Datenbank (`BuildingParts.db` im Eingabeordner).
+SQLite-Datenbank (`BuildingParts.db` im Eingabeordner). Geheilt wird immer ein ganzes `Building`
+mit allen seinen `BuildingParts` in einem Zug.
 
 ## Designziele
 
@@ -50,7 +51,7 @@ Fünf Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
 |---|---|
 | `CityGmlGeometry` | Geometrische Grundbausteine (Ebenen, Vektor-Hilfsfunktionen, Präzisionsmodell) — keine Abhängigkeiten. |
 | `CityGmlElements` | CityGML-Domänenmodell (`CityGmlFile → Building → BuildingPart → Surface → SurfaceGeometry → PosList`), XML-Import, Qualitätsmodell, SQLite-Export. |
-| `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz **je Building**, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, CoplanarUnion, Merge, Vereinfachung, Koordinatenreparatur, EmbeddedAppendageMerge und Export. |
+| `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz **je Building**, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, CoplanarUnion, Merge, Vereinfachung, Koordinatenreparatur, EmbeddedAppendageMerge, Export und abschließende Solid-Validierung. |
 | `citygml2sqlite` | Das ausführbare CLI-Programm (siehe unten). |
 | `Analyzer` | Manuelles Diagnosewerkzeug, nicht Teil des Produktionslaufs: heilt gezielt einzelne Buildings und gibt Zwischenschritte aus (siehe unten). |
 
@@ -63,11 +64,13 @@ Ausführliche Beschreibung des Heilungsverfahrens mit allen Phasen, Entscheidung
 ### Bauen
 
 ```powershell
-dotnet build CityGmlHealer.slnx
+dotnet build CityGmlHealer.slnx -c Release -p:Platform=x64
 ```
 
 Zielframework ist `net10.0` (`CityGmlGeometry`) bzw. `net10.0-windows` (übrige Projekte, wegen
-`SQLitePCLRaw.bundle_winsqlite3`). Es wird ausschließlich x64 unterstützt.
+`SQLitePCLRaw.bundle_winsqlite3`). Es wird ausschließlich x64 unterstützt; `-p:Platform=x64` gehört
+deshalb an jeden `dotnet build`- und `dotnet test`-Aufruf (ohne den Schalter findet `dotnet test`
+keine Tests).
 
 ### Ausführen
 
@@ -101,7 +104,7 @@ nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer tempo
 | `--functions=<f1,f2,...>` | nein | Kommagetrennte CityGML-Gebäudefunktions-Codes als Filter (z. B. `1000,1100`). Fehlt das Argument, werden alle Gebäude ohne Kategorieprüfung eingelesen und repariert. |
 | `--metrics[=<json-path>]` | nein | Schreibt Timing-, Allokations- und Workload-Metriken sowie eine Fehlerursachen-Aufschlüsselung als JSON. Ohne Pfad landet die Datei als `CityGmlHealer.metrics.json` im Eingabeordner. |
 | `--verify` | nein | Prüft nach dem Lauf die Integrität der erzeugten SQLite-Datenbank (Fremdschlüssel, Validitätsketten) und gibt das Ergebnis auf der Konsole aus. |
-| `--obj` | nein | Schreibt zusätzlich Wavefront-OBJ-Dateien (Quell- und geheilte Geometrie) neben die GML-Eingabe. **Standardmäßig aus**, da bei großen Batches spürbar langsamer — nur für die visuelle Kontrolle einzelner Läufe gedacht. |
+| `--obj` | nein | Schreibt zusätzlich Wavefront-OBJ-Dateien in den Eingabeordner: `<GmlId>_source_<gml-datei>_<n>.obj` je Eingabe-`BuildingPart`, `<GmlId>_healed_<gml-datei>_<n>.obj` je erzeugtem Solid — in jeder Build-Konfiguration. **Standardmäßig aus**, da bei großen Batches spürbar langsamer, nur für die visuelle Kontrolle einzelner Läufe gedacht. Vorhandene `*.obj` im Eingabeordner werden zu Laufbeginn gelöscht. |
 | `--max-parallelism=<n>` | nein | Anzahl der Heil-Threads (Default: Kernzahl − 2). Lesen und Schreiben laufen zusätzlich auf je einem eigenen Thread. `1` erzwingt den durchgehend sequenziellen Weg ohne jede Nebenläufigkeit — der Vergleichsmaßstab für Determinismusprüfungen. |
 
 ### Beispiel mit allen Optionen
@@ -116,14 +119,16 @@ citygml2sqlite.exe "C:\gml-data" `
 ### Ausgabe
 
 `BuildingParts.db` enthält die vollständige Gebäudehierarchie
-(`CityGmlFiles → Buildings → BuildingParts → Surfaces → SurfaceGeometries → PosLists`) sowie
-strukturierte Qualitätsinformationen (`QualityIssues`, `RepairActions`, `Validations`) je Element.
+(`CityGmlFiles → Buildings → BuildingParts → Surfaces → SurfaceGeometries → PosLists`, dazu die
+Lookup-Tabellen `SurfaceTypes` und `GeometryTypes`) sowie strukturierte Qualitätsinformationen
+(`QualityIssues`, `RepairActions`, `Validations`) je Element.
 Ein `Building` ist in der Datenbank nur dann als valide markiert, wenn **alle** seine
-`BuildingParts` vollständig aus validen Solids bestehen; bei einem Fehler wird der betroffene Pfad
-bis zur Fehlerquelle als invalide markiert, valide Nebenpfade des invaliden Gebäudes können dabei
-entfallen. Diese Validierung läuft in **jeder Build-Konfiguration** (auch im Release-Build) —
-„valide" in der Datenbank bedeutet also immer tatsächlich geometrisch valide, nicht nur bei einem
-manuellen Debug-Kontrolllauf.
+`BuildingParts` vollständig aus validen Solids bestehen. Scheitert die Heilung, wird das Gebäude
+mit **allen** seinen Teilen als invalide geschrieben — die Quellgeometrie bleibt also erhalten und
+bleibt auswertbar; nur unterhalb eines Teils, dessen Aufbau strukturell unbrauchbar ist, entfallen
+Flächen, Geometrien und PosLists. Diese Validierung läuft in **jeder Build-Konfiguration** (auch im
+Release-Build) — „valide" in der Datenbank bedeutet also immer tatsächlich geometrisch valide, nicht
+nur bei einem manuellen Debug-Kontrolllauf.
 
 Das Qualitätsmodell orientiert sich an der CityGML Quality ADE (Application Domain Extension) und
 val3dity:
@@ -139,10 +144,10 @@ val3dity:
   wurde — surface-identitätsrelevante Reparaturen (Flächen-Merges, gelockerte Ebenen, geschlossene
   Löcher) je betroffener Ausgabefläche, Masseneffekte (Punkt-Deduplizierung, Kantenvereinfachung,
   Koordinatenkorrektur) je Gebäude aggregiert. Eine bereits saubere Eingabe erzeugt keine Einträge.
-- **`Validations`** hält je erzeugter Datenbank genau eine Zeile mit den Lauf-Metadaten (Tool-
-  Version, Build-Konfiguration, Zeitstempel, verwendete Toleranzen, Funktionsfilter) — ohne diese
-  Angaben sind die gespeicherten Qualitätsergebnisse einer archivierten Datenbank später nicht mehr
-  sinnvoll interpretierbar.
+- **`Validations`** hält je erzeugter Datenbank genau eine Zeile mit den Lauf-Metadaten (Tool-Name
+  und -Version, Build-Konfiguration, Zeitstempel, verwendete Toleranzen, Funktionsfilter,
+  Eingabeordner) — ohne diese Angaben sind die gespeicherten Qualitätsergebnisse einer archivierten
+  Datenbank später nicht mehr sinnvoll interpretierbar.
 
 ## Einzelfälle analysieren
 
