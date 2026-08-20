@@ -58,6 +58,8 @@ Fünf Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
 Ausführliche Beschreibung des Heilungsverfahrens mit allen Phasen, Entscheidungen und Invarianten:
 `doc/CityGmlHealer — Das Heilungsverfahren.html`. Chronologische Historie von Fixes und Messläufen:
 `doc/DevelopmentLog.md`, `doc/PerformanceBaseline.md` (jeweils der neueste Eintrag ist maßgeblich).
+Arbeitsbedingungen für KI-Agenten — Prüfläufe, Messmethodik, Code- und Dokumentationsregeln:
+`AGENTS.md`.
 
 ## citygml2sqlite verwenden
 

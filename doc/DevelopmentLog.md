@@ -182,3 +182,74 @@ Kein Alles-oder-nichts: passt ein konkretes Paar nicht sauber ins Muster (z. B. 
 **Bereinigung Meilenstein:** `AGENTS.md` an Building-weite Pipeline angeglichen; CLAUDE „Aktueller Stand“; HTML-Doku `CityGmlHealer — Das Heilungsverfahren.html` (ohne „überarbeitet“-Suffix) um Appendage/Newell/aktuellen Phasenstand ergänzt; lokales `tmp/` und versehentliches `--obj` in launchSettings nicht committed; PerformanceBaseline um Meilenstein-Snapshot ergänzt.
 
 **Bewusst offen (kein Quick-Win):** Stitching-Semantik (Part-eigene Solids), restliche Overlaps/Planarität/CR, orientation-conflict, Long-Tail; formale Re-Baseline der historischen DDn-Performance-Tabellen.
+
+45. **20. August 2026 — Innensanierung: ID-Typen, Fehler-Enum, Toleranzzentrale, Transaktions-
+primitiv, überlappende Pipeline, CoordinateRepair-Schnellweg, Altlastenbereinigung**
+
+**Sechs-Punkte-Umbau (Commit `3053185`), aus einer Architekturbewertung vom 19. August entstanden
+und vom Nutzer vollständig freigegeben:**
+- Typsichere Ids (`VertexId`, `HalfEdgeId`, `TriangleId`, `BlockId`, `PointIndex` in
+  `Mesh/MeshIds.cs`) statt roher `int` in den Signaturen des Healing-Kerns. `readonly record struct`
+  um genau ein `int`, implizite Konvertierung zu `int` — kein Laufzeitunterschied, aber ein
+  vertauschter Parameter fällt jetzt beim Kompilieren auf statt zur Laufzeit.
+- `HealingFailureReason` als geschlossenes Enum statt rund 50 über den Kern verstreuter
+  Kebab-Case-String-Literale. Die Außendarstellung (SQLite `reason`, Metrics-JSON, Baselines in
+  `tools/Test-CityGmlHealer.ps1`) bleibt wortgleich; `ToWireString` ist die einzige Übersetzungsstelle.
+- `HealingTolerances` bündelt alle aus `Precision` abgeleiteten Schwellen, die vorher als lokale
+  `private const` über ein Dutzend Dateien verstreut lagen — die Export-Planaritätstoleranz war an
+  vier Stellen unabhängig ausgerechnet, in zwei Schreibweisen. Bewusst reine Funktionen statt eines
+  vorberechneten Profil-Objekts, weil mehrere Aufrufstellen in heißen Schleifen liegen.
+- `MeshBlockTransaction` als EIN Rollback-Primitiv über `TopologySnapshot`, statt in `SurfaceMerge`,
+  `CoplanarUnion`, `CollinearCleanup` und `HoleClosing` je eigenem handgebautem Rollback.
+- `EnterPhase` vereinheitlicht die zehn fast wortgleichen Phasenblöcke in `Healer.Heal`.
+- Parallelisierung über Buildings mit Server-GC.
+
+**Überlappende Pipeline (Commit `20e6db3`):** streamender XML-Reader, mehrere Heil-Threads und der
+SQLite-Schreiber laufen gleichzeitig; Vorgabe `Kernzahl − 2` Heil-Threads, weil Lesen und Schreiben
+je einen eigenen Thread belegen und den kritischen Pfad bilden. Die Ausgabe bleibt davon unberührt —
+der Schreiber verarbeitet strikt in Eingabereihenfolge, Datenbank-Ids, OBJ-Nummerierung und
+Konsolenausgabe sind identisch zu `--max-parallelism=1`. Zahlen in `doc/PerformanceBaseline.md`.
+
+**CoordinateRepair-Schnellweg (Commit `1438bc0`):** Vertices, die bereits auf allen ihren Ebenen
+liegen, überspringen die vollständige Kandidatensuche. Phasenzeit 3755 ms → 1879 ms, Heilen
+insgesamt −16,1 % (sequenziell gemessen). Alle 155.025 exportierten PosLists Wert für Wert gegen den
+vorherigen Stand geprüft: bitgleich.
+
+**Altlastenbereinigung (Commit `f579754`):** rund 1100 Zeilen entfernt, die der Produktionspfad in
+`citygml2sqlite/Program.cs` nicht mehr erreicht — `BitSetS.cs` vollständig, ungenutzte Member in
+`BitSet`/`Plane`/`Precision`/`VectorExtensions`, `SolidMesh.SetSearchPoint`/`CornerOf`,
+`HealingResult.FailureAt`, `WriteSqlite.UpdateBuildingValidity`, `BlockPlaneRefit`-Reste. Die 21
+Verweise auf das entfernte `CLAUDE.md` wurden auf die tatsächlich existierenden Dokumente umgelenkt,
+und Kommentare, die einen früheren Zustand erzählten, beschreiben jetzt den aktuellen. Ebenfalls
+entfernt: `tools/Benchmark-TestKlein14.ps1` (gleicher Datensatz und gleiche Toleranzen wie
+`Test-CityGmlHealer.ps1`, aber ohne Prüfungen und mit einer nie benutzten `$sqliteDll`-Suche) und
+die als Webseite gespeicherte Programmbeschreibung, deren Inhalt noch die Heilung pro BuildingPart
+beschrieb.
+
+**`--obj` im Release-Build repariert (Commit `1c7bcf7`):** der geheilte OBJ-Export stand in einem
+`#if DEBUG`, der Quell-Export nicht — ein Release-Lauf mit `--obj` lieferte kommentarlos nur die
+halbe Ausgabe. Das Gate ist gefallen, mit derselben Begründung wie seinerzeit bei `SolidValidation`:
+der dokumentierte Produktionspfad ist Release, und ein opt-in-Schalter, der im Normallauf aus ist,
+kostet nichts. Nachgewiesen an `LoD2_33_400_5654_2_SN_dd.gml` in Release: 16 `_source_`- und 14
+`_healed_`-OBJs für 14 geheilte Gebäude, vorher null geheilte. Im selben Zug wurde das README gegen
+den Code geprüft und an vier Stellen korrigiert (Heilungseinheit Building statt BuildingPart,
+`-p:Platform=x64` am Bau-Befehl, Lookup-Tabellen und `InputDirectory` im Ausgabe-Abschnitt, echte
+OBJ-Dateinamen); die Aussage, valide Nebenpfade eines gescheiterten Gebäudes könnten entfallen, war
+überholt — geprüft an einer erzeugten Datenbank schreibt ein gescheitertes Gebäude ALLE seine Teile
+als invalide, nur unterhalb eines strukturell unbrauchbaren Teils entfallen Flächen und PosLists.
+
+**Zwei Verfahrenslehren aus diesem Tag:**
+- *Nachträgliche Commit-Aufteilung ist hier zu teuer.* Der Versuch, den fertigen Sechs-Punkte-Umbau
+  rückwirkend in sechs bisectbare Commits zu zerlegen, wurde abgebrochen: die Schichten sind im Diff
+  verschränkt, git zerlegt Zusammengehörendes in Hunks ohne Schichtmerkmal, und die ID-Typen aus
+  Punkt 1 ziehen sich durch praktisch jede Datei — jeder rekonstruierte Zwischenstand musste einzeln
+  repariert werden, bis er überhaupt kompilierte. Konsequenz für künftige Umbauten: Schicht für
+  Schicht committen, solange die Änderung noch klein ist.
+- *Wall-Zeit-A/B ist auf dieser Maschine unbrauchbar.* Die CPU-Zeit für identische Arbeit steigt von
+  18,6 s (1 Thread) auf 54 s (16 Threads); in einem A/B-Lauf gewinnt systematisch, wer zuerst läuft
+  (dieselben zwei Binaries ergaben in A/B-Reihenfolge +0,5 s für B, in B/A-Reihenfolge +0,8 s für A).
+  Belastbar sind nur `--max-parallelism=1` und die Phasenzeiten aus `--metrics`. Details in
+  `doc/PerformanceBaseline.md`.
+
+**Neu: `AGENTS.md`** hält Ziel, Leitplanken und die Arbeitsbedingungen für KI-Agenten fest — bewusst
+ohne Wiederholung des Verfahrens, um genau die Drift zu vermeiden, an der `CLAUDE.md` gescheitert ist.
