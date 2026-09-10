@@ -269,12 +269,14 @@ public static class PlaneFit
 
             int worst = -1;
             double worstSq = thresholdSq;
+            var distances = new List<double>();
             foreach (int i in candidateIndices)
             {
                 if (outliers.IsSet(i))
                     continue;
 
                 double d = Vector256.Dot(allPoints[i] - mean, normal);
+                distances.Add(Math.Abs(d));
                 double dSq = d * d;
                 if (dSq > worstSq)
                 {
@@ -282,6 +284,13 @@ public static class PlaneFit
                     worst = i;
                 }
             }
+
+            // Check 2-sigma:
+            double meanD = distances.Average();
+            double varD = distances.Sum(d => (d - meanD) * (d - meanD)) / distances.Count;
+            double twosigma = Math.Max(Math.Sqrt(varD), precision.PlaneThreshold);
+            if (distances.Any(d => Math.Abs(d - meanD) > 2.0 * twosigma))
+             return false;
 
             if (worst < 0)
             {
