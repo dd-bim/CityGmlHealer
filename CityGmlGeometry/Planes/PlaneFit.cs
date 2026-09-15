@@ -264,19 +264,37 @@ public static class PlaneFit
             var crossMean2 = Vector256.Shuffle(negMean, VectorExtensions.MaskYZZW);
             var cross = Vector256.FusedMultiplyAdd(crossMean1, crossMean2, sumCross);
 
-            var normal = JacobiEigen.SolveMin(
+            var (normal, l1, l2, l3) = JacobiEigen.SolveMin(
                 variances[0], variances[1], variances[2], cross[0], cross[1], cross[2]);
+
+            // l1 = Größte Ausdehnung (Länge)
+            // l2 = Mittlere Ausdehnung (Breite)
+            // l3 = Kleinste Ausdehnung (Dicke der Fläche / mathematische Rest-Varianz)
+            // KNICK-DETEKTION
+            if (maxOutliers <= 0 && l1 > 1e-4)
+            {
+                // Bedingung A (optional): Das relative Verhältnis von Dicke zu Länge (skalenunabhängig)
+                bool isRelativelyTooThick = (l3 / l1) > 0.02;
+
+                // Bedingung B: Die absolute, aus dem Eigenwert abgeleitete Standardabweichung (Dicke)
+                // Wenn l3 die Varianz ist, entspricht Math.Sqrt(l3) der Standardabweichung (Sigma).
+                // Wir prüfen, ob Sigma die erlaubte Toleranz (z. B. 0.05) reißt.
+                bool isAbsolutelyTooThick = Math.Sqrt(l3 * invN) > precision.PlaneThreshold;
+                
+                if (isAbsolutelyTooThick)
+                {
+                    return false; // Verhindert den False-Merge zweier gekippter Teilflächen sofort!
+                }
+            }
 
             int worst = -1;
             double worstSq = thresholdSq;
-            var distances = new List<double>();
             foreach (int i in candidateIndices)
             {
                 if (outliers.IsSet(i))
                     continue;
 
                 double d = Vector256.Dot(allPoints[i] - mean, normal);
-                distances.Add(Math.Abs(d));
                 double dSq = d * d;
                 if (dSq > worstSq)
                 {
@@ -284,13 +302,6 @@ public static class PlaneFit
                     worst = i;
                 }
             }
-
-            // Check 2-sigma:
-            double meanD = distances.Average();
-            double varD = distances.Sum(d => (d - meanD) * (d - meanD)) / distances.Count;
-            double twosigma = Math.Max(Math.Sqrt(varD), precision.PlaneThreshold);
-            if (distances.Any(d => Math.Abs(d - meanD) > 2.0 * twosigma))
-             return false;
 
             if (worst < 0)
             {

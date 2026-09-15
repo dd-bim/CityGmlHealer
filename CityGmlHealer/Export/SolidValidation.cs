@@ -184,6 +184,28 @@ internal static class SolidValidation
         double maxOffset = HealingTolerances.ExportPlanarity(in precision);
         var points = part.Points.Span;
 
+        var FailWith = static bool (
+            out HealingFailureReason outReason, out int outIdx, out QualityIssue? outIssue,
+            int i, Surface surface, double distance, double maxOffset,
+            int ringCount, int posListCount, ReadOnlySpan<Vector256<double>> allPoints,
+            Vector256<double> normal, double d, in Precision precision) =>
+            {
+                outReason = HealingFailureReason.SolidSurfaceNotPlanar;
+                outIdx = i;
+                outIssue = new QualityIssue(QualityCodes.PolygonNonPlanarDistance,
+                    QualitySeverity.Error, QualityStage.Healing,
+                    new GeometryTarget(GeometryTargetKind.Surface, surface.GmlId, SurfaceIndex: i),
+                    [
+                        new QualityParameter("distance", distance.ToString("0.######", CultureInfo.InvariantCulture)),
+                new QualityParameter("maxDistance", maxOffset.ToString("0.######", CultureInfo.InvariantCulture)),
+                    ]);
+
+                if (Environment.GetEnvironmentVariable("DIAG_PLANARITY") == "1")
+                    DumpPlanarityFailure(surface, i, ringCount, posListCount, allPoints, normal, d, distance, maxOffset, in precision);
+
+                return false;
+            };
+
         for (int i = 0; i < part.Surfaces.Length; i++)
         {
             var surface = part.Surfaces[i];
@@ -220,7 +242,11 @@ internal static class SolidValidation
             // erzwingt bei einer legitim leicht geneigten Fläche denselben Fehler wie oben.
             for (int k = 0; k < ringCount; k++) candidates.Set(k);
             if (!PlaneFit.TryGeneral(in precision, ringPoints, candidates, out var plane))
-                continue; // vollstaendig entartet, andere Pruefungen greifen.
+            {
+                return FailWith(out reason, out surfaceIndex, out adeIssue, 
+                    i, surface, double.NaN, maxOffset, ringCount, posListEnd - posListStart,
+                    ringPoints, Vector256<double>.Zero, 0.0, in precision);
+            }
 
             int pointEnd = part.PosListPointIndices[posListEnd];
             var allPoints = points[ringStart..pointEnd];
@@ -231,21 +257,9 @@ internal static class SolidValidation
                 double distance = Math.Abs(Vector256.Dot(normal, points[p]) - d);
                 if (distance > maxOffset)
                 {
-                    reason = HealingFailureReason.SolidSurfaceNotPlanar;
-                    surfaceIndex = i;
-                    adeIssue = new QualityIssue(QualityCodes.PolygonNonPlanarDistance,
-                        QualitySeverity.Error, QualityStage.Healing,
-                        new GeometryTarget(GeometryTargetKind.Surface, surface.GmlId, SurfaceIndex: i),
-                        [
-                            new QualityParameter("distance",
-                                distance.ToString("0.######", CultureInfo.InvariantCulture)),
-                            new QualityParameter("maxDistance",
-                                maxOffset.ToString("0.######", CultureInfo.InvariantCulture)),
-                        ]);
-                    if (Environment.GetEnvironmentVariable("DIAG_PLANARITY") == "1")
-                        DumpPlanarityFailure(surface, i, ringCount, posListEnd - posListStart,
-                            allPoints, normal, d, distance, maxOffset, in precision);
-                    return false;
+                    return FailWith(out reason, out surfaceIndex, out adeIssue, 
+                        i, surface, distance, maxOffset, ringCount, posListEnd - posListStart, 
+                        allPoints, normal, d, in precision);
                 }
             }
         }

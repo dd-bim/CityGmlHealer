@@ -20,10 +20,11 @@ namespace CityGmlHealer.Healing;
 /// Constraints oder Dreiecke zurück; reine Seam-Vertices entfallen automatisch.
 ///
 /// <b>Koplanarität ohne Normalen-Zwang:</b> Der Joint-Fit behält das Outlier-Budget (Default 1/3;
-/// Dreiecke 0) für Mess-Ausreißer. Zusätzlich müssen die Endpunkte der <em>gemeinsamen Nahtkante(n)</em>
-/// innerhalb von <see cref="Precision.PlaneThreshold"/> auf der Joint-Ebene liegen
-/// (<see cref="JointPlaneContainsSharedSeam"/>). Firstdach-Falschmerges (DESNALK0pF001iSj) verwerfen
-/// genau die Firstnaht als Outlier und bauen eine Trauf-Ebene — die Nahtprüfung lehnt das ab.
+/// Dreiecke 0) für Ausreißer. 
+/// Wir vermeiden Firstdach-Falschmerges indem wir die gemeinsamen Naht-Vertices aus den Fit-Gruppen entfernen, 
+/// sofern genügend andere Punkte für einen Fit übrig bleiben. Ein Merge wird nur akzeptiert, 
+/// wenn alle Naht-Vertices innerhalb der Toleranz auf der gefitteten Ebene liegen.
+/// Danach wird die endgültige Ebene mit allen Vertices erneut gefittet, um die Naht-Vertices in der endgültigen Ebene zu berücksichtigen.
 /// Reine Dieder-/Normalen-Tests entfallen bewusst: bei Sliver-Flächen ist die Normale unzuverlässig.
 ///
 /// Ein erfolgreicher CDT-Aufbau des temporären Union-Blocks beweist allein noch nicht, dass die neue
@@ -348,34 +349,50 @@ public static class SurfaceMerge
         groups.AddRange(primary.PlaneFitGroups);
         groups.AddRange(secondary.PlaneFitGroups);
 
-        // Koplanare Vertikal-Walls: Survivor-Ebene statt Outlier-Fit (Fassaden-Konsolidierung),
-        // aber nur wenn ALLE Union-Punkte innerhalb WallMergeMaxResidual liegen.
-        Plane refitted;
         bool wallWall = mergedType == SurfaceType.Wall
             && first.SurfaceType == SurfaceType.Wall
             && second.SurfaceType == SurfaceType.Wall;
-        if (wallWall && AreCoplanarVerticalWalls(in precision, primary, secondary))
-        {
-            refitted = primary.Plane;
-            if (refitted.Kind != PlaneKind.Vertical)
-            {
-                // Fit-Kind war General, aber Flaechen sind vertikal-koplanar — Vertical erzwingen.
-                if (!TryFitGroups(in precision, mesh, groups, PlaneKind.Vertical, primary.Plane, out refitted))
-                    refitted = primary.Plane;
-            }
-            if (!TryRefineWallUnionPlane(in precision, mesh, primary, secondary, ref refitted))
-                return false;
-        }
-        else if (!TryFitGroups(in precision, mesh, groups, kind, primary.Plane, out refitted))
-            return false;
-        else if (wallWall
-            && !TryRefineWallUnionPlane(in precision, mesh, primary, secondary, ref refitted))
-            return false;
 
-        // Outlier-toleranter Fit ok, aber die gemeinsame Naht muss auf der Joint-Ebene bleiben
-        // (PlaneThreshold, keine Normalen — sliver-sicher).
-        if (!JointPlaneContainsSharedSeam(in precision, mesh, primary, secondary, refitted))
+        // Entscheide Fit-Kind (bei coplanar Walls bevorzugen wir Vertical)
+        bool coplanarWalls = wallWall && AreCoplanarVerticalWalls(in precision, primary, secondary);
+        var effectiveKind = coplanarWalls ? PlaneKind.Vertical : kind;
+
+        // Sammle Vertices der gemeinsamen Nahtkante(n) beider Teilflächen.
+        var boundaryA = CollectBoundaryVertices(mesh, primary);
+        var boundaryB = CollectBoundaryVertices(mesh, secondary);
+        var sharedSeam = new HashSet<VertexId>(boundaryA);
+        sharedSeam.IntersectWith(boundaryB);
+
+        Plane refitted;
+
+        // Wir entfernen die gemeinsamen Naht-Vertices aus den Gruppen, um einen Fit ohne diese Punkte zu erzwingen, sofern genügend Punkte für ein Fit übrig bleiben. 
+        // Dies verhindert, dass die nicht-Naht-Vertices als Outlier verworfen werden und ein Falsch-Merge (z.B an einem Dachgiebel) entsteht.
+        var filteredGroups = BuildGroupsExcludingShared(mesh, primary, secondary, groups, sharedSeam);
+        var numPoints = filteredGroups.Sum(x => x.OriginalPointIndices.Length + x.Vertices.Length);
+        if (numPoints >= 3 && TryFitGroups(in precision, mesh, filteredGroups, effectiveKind, primary.Plane, out var planeWithoutSeam))
+        {
+            // Prüfe, ob ALLE Nahtpunkte ebenfalls innerhalb der Toleranz auf dieser Ebene liegen
+            foreach (var seamVertex in sharedSeam)
+            {
+                var p = mesh.GetSearchPoint(seamVertex);
+                if (Math.Abs(planeWithoutSeam.DistanceToPoint(p)) > precision.PlaneThreshold)
+                {
+                    return false; // Ein einziger Knickpunkt reicht aus -> Abbruch
+                }
+            }
+        }
+        // Wenn weniger als 3 nicht-Naht-Vertices übrig bleiben, bzw. der Fit ohne Naht-Vertices erfolgreich war, fitten wir mit allen Vertices.
+        if (!TryFitGroups(in precision, mesh, groups, effectiveKind, primary.Plane, out refitted))
+        {
             return false;
+        }   
+
+        // Nachgelagerte Wand-Optimierung
+        if (wallWall && !TryRefineWallUnionPlane(in precision, mesh, primary, secondary, ref refitted))
+        {
+            return false;
+        }
+
         if (!TryBuildUnionSurfaceData(mesh, primary, secondary, refitted, out var data))
             return false;
 
@@ -417,6 +434,47 @@ public static class SurfaceMerge
         // Surface (Quellindizes sind stabil, anders als Blockindizes; -1 = synthetisches Loch).
         log?.SurfaceMerges.Add((primary.SourceSurfaceIndex, secondary.SourceSurfaceIndex));
         return true;
+    }
+
+    // --- Helper: Gruppen ohne gemeinsame Naht-Vertices ---
+    private static List<PlaneFitGroup> BuildGroupsExcludingShared(
+        SolidMesh mesh,
+        SurfaceBlock primary,
+        SurfaceBlock secondary,
+        List<PlaneFitGroup> groups,
+        HashSet<VertexId> sharedSeam)
+    {
+        var result = new List<PlaneFitGroup>(groups.Count);
+    
+        // Hilfsfunktion: ist ein OriginalPoint durch ein shared-Vertex repräsentiert?
+        bool IsOriginalPointFromShared(PointIndex p)
+        {
+            foreach (var kv in primary.OriginalPointOfVertex)
+                if (kv.Value == p && sharedSeam.Contains(kv.Key)) return true;
+            foreach (var kv in secondary.OriginalPointOfVertex)
+                if (kv.Value == p && sharedSeam.Contains(kv.Key)) return true;
+            return false;
+        }
+    
+        foreach (var g in groups)
+        {
+            // filtere Vertices
+            var keptVerts = new List<VertexId>(g.Vertices.Length);
+            foreach (var v in g.Vertices)
+                if (!sharedSeam.Contains(v)) keptVerts.Add(v);
+    
+            // filtere OriginalPoints
+            var keptOriginals = new List<PointIndex>(g.OriginalPointIndices.Length);
+            foreach (var op in g.OriginalPointIndices)
+                if (!IsOriginalPointFromShared(op)) keptOriginals.Add(op);
+    
+            if (keptVerts.Count == 0 && keptOriginals.Count == 0)
+                continue; // Gruppe komplett weggefallen
+    
+            result.Add(new PlaneFitGroup(keptOriginals.ToArray(), keptVerts.ToArray()));
+        }
+    
+        return result;
     }
 
     private static bool TryVerifyMergeKeepsMeshStitched(
@@ -513,71 +571,11 @@ public static class SurfaceMerge
         offsets[^1] = index;
 
         // Outlier-Budget aus Precision (Default 1/3; 3-Punkt-Gruppen: 0 in TryGrouped).
-        // Firstdach-Schutz: JointPlaneContainsSharedSeam nach dem Fit.
         if (!PlaneFit.TryGrouped(in precision, points, offsets, kind, out refitted))
             return false;
         if (kind != PlaneKind.Horizontal && refitted.NormalDot(primaryPlane) < 0)
             refitted = refitted.Flipped();
         return true;
-    }
-
-    /// <summary>
-    /// Jede Kante, die primär und sekundär als Fixed-Naht teilen, muss mit beiden Endpunkten
-    /// innerhalb von <see cref="Precision.PlaneThreshold"/> auf der Joint-Ebene liegen.
-    /// Unabhängig von Flächennormalen (Sliver-sicher): ein Falschmerge, der die Naht als Outlier
-    /// verwirft (First → Trauf-Ebene), scheitert hier, weil die Firstpunkte Meter von der
-    /// Joint-Ebene entfernt sind. Koplanare Splits mit Ausreißern abseits der Naht bleiben ok.
-    /// Wall-Wall-Konsolidierung: fehlen gepaarte Fixed-Nähte, reichen ≥2 gemeinsame Randvertices
-    /// auf der Joint-Ebene (koplanare Fassaden-Splitter ohne bereits gepaarte Naht).
-    /// </summary>
-    private static bool JointPlaneContainsSharedSeam(
-        in Precision precision, SolidMesh mesh,
-        SurfaceBlock primary, SurfaceBlock secondary, in Plane joint)
-    {
-        double maxDistance = precision.PlaneThreshold;
-        bool foundShared = false;
-
-        foreach (var triangle in primary.TriangleIndices)
-        {
-            if (mesh.IsGhostTriangle(triangle))
-                continue;
-            for (int corner = 0; corner < 3; corner++)
-            {
-                var edge = triangle.Edge(corner);
-                if (!mesh.IsFixed(edge))
-                    continue;
-                var a = mesh.OriginVertex(edge);
-                var b = mesh.DestVertex(edge);
-                if (!BlockHasFixedEdge(mesh, secondary, a, b))
-                    continue;
-
-                foundShared = true;
-                if (!VertexWithinPlaneThreshold(mesh, a, joint, maxDistance)
-                    || !VertexWithinPlaneThreshold(mesh, b, joint, maxDistance))
-                    return false;
-            }
-        }
-
-        if (foundShared)
-            return true;
-
-        // Wall-Wall ohne gepaarte Fixed-Naht: gemeinsame Randvertices auf der Joint-Ebene.
-        if (primary.SurfaceType == SurfaceType.Wall && secondary.SurfaceType == SurfaceType.Wall)
-        {
-            var shared = new List<VertexId>();
-            var vertsB = CollectBoundaryVertices(mesh, secondary);
-            foreach (var v in CollectBoundaryVertices(mesh, primary))
-            {
-                if (!vertsB.Contains(v))
-                    continue;
-                if (!VertexWithinPlaneThreshold(mesh, v, joint, maxDistance))
-                    return false;
-                shared.Add(v);
-            }
-            return shared.Count >= 2;
-        }
-
-        return false;
     }
 
     private static bool BlockHasFixedEdge(SolidMesh mesh, SurfaceBlock block, VertexId vertexA, VertexId vertexB)

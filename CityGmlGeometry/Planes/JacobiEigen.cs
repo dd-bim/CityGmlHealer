@@ -10,8 +10,11 @@ namespace CityGmlGeometry.Planes;
 /// </summary>
 internal static class JacobiEigen
 {
-    /// <summary>Liefert Eigenvektor zum kleinsten Eigenwert.</summary>
-    public static Vector256<double> SolveMin(
+    /// <summary>
+    /// Liefert den Eigenvektor zum kleinsten Eigenwert sowie alle drei Eigenwerte 
+    /// sortiert von groß (Länge) nach klein (Dicke).
+    /// </summary>
+    public static (Vector256<double> Normal, double L1, double L2, double L3) SolveMin(
         double d1, double d2, double d3, double off12, double off13, double off23)
     {
         var v1 = Vector256.Create(1.0, 0.0, 0.0, 0.0);
@@ -27,7 +30,27 @@ internal static class JacobiEigen
             Rotate(ref d2, ref d3, ref off23, ref off12, ref off13, ref v2, ref v3);
         }
 
-        return d1 <= d2 && d1 <= d3 ? v1 : d2 <= d1 && d2 <= d3 ? v2 : v3;
+        // Sortierung der Eigenwerte bestimmen (L1 >= L2 >= L3)
+        double l1, l2, l3;
+        Vector256<double> normal;
+
+        if (d1 <= d2 && d1 <= d3)
+        {
+            normal = v1; l3 = d1;
+            if (d2 >= d3) { l1 = d2; l2 = d3; } else { l1 = d3; l2 = d2; }
+        }
+        else if (d2 <= d1 && d2 <= d3)
+        {
+            normal = v2; l3 = d2;
+            if (d1 >= d3) { l1 = d1; l2 = d3; } else { l1 = d3; l2 = d1; }
+        }
+        else
+        {
+            normal = v3; l3 = d3;
+            if (d1 >= d2) { l1 = d1; l2 = d2; } else { l1 = d2; l2 = d1; }
+        }
+
+        return (normal, l1, l2, l3);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
