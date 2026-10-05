@@ -369,16 +369,23 @@ public static class SurfaceMerge
         // Dies verhindert, dass die nicht-Naht-Vertices als Outlier verworfen werden und ein Falsch-Merge (z.B an einem Dachgiebel) entsteht.
         var filteredGroups = BuildGroupsExcludingShared(mesh, primary, secondary, groups, sharedSeam);
         var numPoints = filteredGroups.Sum(x => x.OriginalPointIndices.Length + x.Vertices.Length);
-        if (numPoints >= 3 && TryFitGroups(in precision, mesh, filteredGroups, effectiveKind, primary.Plane, out var planeWithoutSeam))
+        if (numPoints >= 3)
         {
-            // Prüfe, ob ALLE Nahtpunkte ebenfalls innerhalb der Toleranz auf dieser Ebene liegen
-            foreach (var seamVertex in sharedSeam)
+            if (TryFitGroups(in precision, mesh, filteredGroups, effectiveKind, primary.Plane, out var planeWithoutSeam))
             {
-                var p = mesh.GetSearchPoint(seamVertex);
-                if (Math.Abs(planeWithoutSeam.DistanceToPoint(p)) > precision.PlaneThreshold)
+                // Prüfe, ob ALLE Nahtpunkte ebenfalls innerhalb der Toleranz auf dieser Ebene liegen
+                foreach (var seamVertex in sharedSeam)
                 {
-                    return false; // Ein einziger Knickpunkt reicht aus -> Abbruch
+                    var p = mesh.GetSearchPoint(seamVertex);
+                    if (Math.Abs(planeWithoutSeam.DistanceToPoint(p)) > precision.PlaneThreshold)
+                    {
+                        return false; // Ein einziger Knickpunkt reicht aus -> Abbruch
+                    }
                 }
+            }
+            else
+            {
+                return false; 
             }
         }
         // Wenn weniger als 3 nicht-Naht-Vertices übrig bleiben, bzw. der Fit ohne Naht-Vertices erfolgreich war, fitten wir mit allen Vertices.
