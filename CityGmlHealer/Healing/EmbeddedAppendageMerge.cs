@@ -101,8 +101,7 @@ internal static class EmbeddedAppendageMerge
 
         // Dachstiche: vertikale Strahlen von Anbau-Footprint-Punkten gegen Träger-Roof.
         if (!TrySampleRoofCuts(in precision, mesh, carrier, appendage,
-                out double cutZMin, out double cutZMax, out int hitCount)
-            || hitCount == 0)
+                out double cutZMin, out double cutZMax, out int hitCount))
             return false;
 
         double cutZ = 0.5 * (cutZMin + cutZMax);
@@ -655,6 +654,16 @@ internal static class EmbeddedAppendageMerge
 
     private static bool PolygonContainsPolygon(Vector128<double>[] outer, Vector128<double>[] inner)
     {
+        // Add the centroid of the inner polygon to the list of points.
+        double cx = 0, cy = 0;
+        foreach (var p in inner)
+        {
+            cx += p[0];
+            cy += p[1];
+        }
+        cx /= inner.Length;
+        cy /= inner.Length;
+        inner = inner.Append(Vector128.Create(cx, cy)).ToArray();
         foreach (var p in inner)
         {
             if (!PointInPolygon(outer, p))
@@ -755,18 +764,8 @@ internal static class EmbeddedAppendageMerge
         if (roofTris.Count == 0)
             return false;
 
-        // Proben: Footprint-Vertices + Mittelpunkt.
+        // Proben: Footprint-Vertices
         var samples = new List<Vector128<double>>(appendage.FootprintRing);
-        double cx = 0, cy = 0;
-        foreach (var p in appendage.FootprintRing)
-        {
-            cx += p[0];
-            cy += p[1];
-        }
-        cx /= appendage.FootprintRing.Length;
-        cy /= appendage.FootprintRing.Length;
-        samples.Add(Vector128.Create(cx, cy));
-
         foreach (var s in samples)
         {
             if (!TryRayHitRoofZ(s[0], s[1], roofTris, out double z))
