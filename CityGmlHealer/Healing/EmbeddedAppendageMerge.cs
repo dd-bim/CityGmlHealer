@@ -774,7 +774,7 @@ internal static class EmbeddedAppendageMerge
             cutZMin = Math.Min(cutZMin, z);
             cutZMax = Math.Max(cutZMax, z);
         }
-        return hitCount > 0;
+        return hitCount == samples.Count; // ALLE Proben müssen Treffer haben, sonst ist der BuildingPart nicht vollständig unter dem Dach (Fall B), bzw. durchstößt nicht vollständig das Dach (Fall A). Siehe issue #8
     }
 
     private static bool TryRayHitRoofZ(
