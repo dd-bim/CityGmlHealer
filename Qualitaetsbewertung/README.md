@@ -5,9 +5,9 @@ Heilung von CityGML-LoD2-Gebäudemodellen des Dresdner 3D-Stadtmodells
 (Masterarbeit, HTW Dresden, Stand September 2026).
 
 ## Verglichene Werkzeuge
-- CityGML Healer 0.2.6 alpha (HTW Dresden)
+- CityGML Healer 0.2.7 (HTW Dresden)
 - CityDoctorHealer 3.17.3 (HFT Stuttgart)
-- FME-Heilungs-Workspace (FME 2026.1)
+- FME-Heilungs-Workspace (FME 2026.1) --> GeometryValidator
 
 ## Testebenen
 - 14 Referenzgebäude (je ein Tabellenblatt)
