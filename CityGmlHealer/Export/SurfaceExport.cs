@@ -923,7 +923,7 @@ public static class SurfaceExport
     /// wird jeder Ringpunkt <c>P</c> relativ zum Abfragepunkt <c>Q</c> in "Distanz entlang D"
     /// (<c>w = D·(P-Q)</c>) und "Höhe quer zu D" (<c>h = D×(P-Q)</c>) zerlegt -- die klassische
     /// Scanline-Kreuzungszahl-Idee mit D statt der festen U-Achse als "horizontal": der Kreuzungspunkt
-    /// einer Kante mit der Scanlinie liegt in Vorwärtsrichtung (t&gt;0)
+    /// einer Kante mit der Scanlinie liegt in Vorwärtsrichtung (t>0)
     /// genau dann, wenn <c>crossVal = w(A)·h(B) − w(B)·h(A)</c> und <c>h(B) − h(A)</c> dasselbe
     /// Vorzeichen haben; <c>crossVal == 0</c> ist die exakte Entartung (Ringvertex exakt auf der
     /// Scanlinie von <c>D</c>) -- dann wird die nächste Kandidatenrichtung versucht statt zu raten.

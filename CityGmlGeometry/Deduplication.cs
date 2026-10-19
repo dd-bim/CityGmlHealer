@@ -4,13 +4,13 @@ using System.Runtime.Intrinsics;
 
 namespace CityGmlGeometry;
 
-/// <summary><paramref name="GapVertexCount"/>/<paramref name="MaxGapDistance"/>: wie viele Vertices
-/// mindestens zwei Mitgliedspunkte mit ECHTEM Abstand &gt; 0 zusammenfassen (geschlossene Lücken,
-/// keine bitidentischen Duplikate) und die größte dabei beobachtete Distanz -- als Nebenprodukt der
-/// ohnehin stattfindenden Clusterbildung berechnet (siehe <see cref="Deduplication.TryCreateMapping"/>),
-/// damit ein Aufrufer wie die Heilungsdokumentation (<c>Healer.BuildBuildingRepairs</c>) diese Distanzen
-/// nicht ein zweites Mal aus den Originalpunkten neu berechnen muss. Default 0 für Konstruktionen ohne
-/// diese Zusatzinformation (z. B. Testfixtures mit einer Identitätsabbildung ohne echte Merges).</summary>
+/// <summary>
+/// <paramref name="VertexOfPoint"/>: Array, das für jeden Punkt die Vertex-ID enthält.
+/// <paramref name="VertexPointOffsets"/>: Array, das für jede Vertex-ID den Start- und Endindex der zugehörigen Punkte im <paramref name="VertexPointIndices"/>-Array angibt.
+/// <paramref name="VertexPointIndices"/>: Array, das die Indizes der Punkte enthält, die zu jeder Vertex-ID gehören.
+/// <paramref name="GapVertexCount"/>: Anzahl der Vertex-IDs, die mindestens ein Punktpaar mit Abstand > 0 enthalten. D.h. 
+/// <paramref name="MaxGapDistance"/>: größter Abstand zwischen zwei Punkten, die zu derselben Vertex-ID gehören.
+/// </summary>
 public sealed record VertexMap(int[] VertexOfPoint, int[] VertexPointOffsets, int[] VertexPointIndices,
     int GapVertexCount = 0, double MaxGapDistance = 0)
 {
@@ -32,9 +32,21 @@ public static class Deduplication
     private readonly record struct VoxelKey(long X, long Y, long Z);
 
     /// <summary>
-    /// Verbindet Punkte mit Abstand kleiner/gleich <paramref name="tolerance"/> transitiv. Das
-    /// Ergebnis enthält dichte virtuelle Vertex-IDs und die vollständige Mitgliedschaft; keine
-    /// Originalkoordinate wird zum geometrischen Repräsentanten erklärt.
+    /// <para><strong>Deduplication:</strong></para>
+    /// Gruppiert Punkte, die maximal <paramref name="tolerance"/> auseinanderliegen, in Cluster.
+    /// <para>
+    /// <strong>Phase 1:</strong> Punkte werden anhand ihrer ursprünglichen Position in Voxels gruppiert.
+    /// Benachbarte Voxels werden für Punkte an Voxel-Grenzen mitgeprüft (14 Offsets statt 26 für Effizienz).
+    /// </para>
+    /// <para>
+    /// <strong>Phase 2:</strong> Cluster-Zentren werden gerundet und Cluster mit identischem Rasterpunkt
+    /// verbunden (sichert Korrektheit bei Punkten an Voxel-Grenzen).
+    /// </para>
+    /// <para>
+    /// <strong>Ergebnis:</strong> Dichte, deterministische Vertex-IDs (sortiert nach kleinstem Cluster-Mitglied),
+    /// vollständige Mitgliedschafts-Listen und Statistik über Cluster mit echten Lücken (>0 Abstand).
+    /// Keine Originalkoordinaten werden als Repräsentanten verwendet – nur virtuelle Cluster-IDs.
+    /// </para>
     /// </summary>
     public static bool TryCreateMapping(ReadOnlySpan<Vector256<double>> points, int decimals, double tolerance,
         out VertexMap mapping)

@@ -744,7 +744,7 @@ internal static class SolidValidation
     /// -- anders als mit `double` gibt es kein "nahe Null"-Rauschen mehr, das eine Berührung von einer
     /// echten Überlappung numerisch ununterscheidbar machen könnte. Pro Dreieck wird geprüft, ob der
     /// UNENDLICHE Strahl (Ursprung Testpunkt, Richtung <c>direction</c>) die Dreiecksebene VORWÄRTS
-    /// (t&gt;0) innerhalb des Dreiecks schneidet, per Vorzeichen von vier Determinanten (Orientierung des
+    /// (t>0) innerhalb des Dreiecks schneidet, per Vorzeichen von vier Determinanten (Orientierung des
     /// Testpunkts zur Ebene, Vorwärtsrichtung über das Vorzeichen von <c>Normal·Richtung</c>, und drei
     /// Kantentests) -- äquivalent zum klassischen Signed-Volume-Segment-Dreieck-Test, aber ohne je einen
     /// konkreten "weit entfernten" zweiten Punkt zu benötigen (der bei sehr großen Gebäuden zu

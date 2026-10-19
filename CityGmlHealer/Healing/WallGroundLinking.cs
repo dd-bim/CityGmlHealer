@@ -421,7 +421,7 @@ internal static class WallGroundLinking
 
     /// <summary>
     /// Vertikale Ebene durch die Ground-Kante (Extrusions-Wand): Normale in XY, senkrecht zur Kante.
-    /// Orientierung ist <b>kanonisch</b> (n_x &gt; 0, bzw. n_y &gt; 0 bei n_x≈0), unabhaengig von
+    /// Orientierung ist <b>kanonisch</b> (n_x &gt; 0, bzw. n_y > 0 bei n_x≈0), unabhaengig von
     /// Wall-Fit/Stitching-Flip — damit teilen alle Walls mit derselben Ground-Kante bitgleiche
     /// (n,d) und CompactNearlyDuplicate im CR sie zu einer Gleichung zusammenfassen kann.
     /// </summary>

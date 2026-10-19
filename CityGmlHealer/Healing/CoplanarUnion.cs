@@ -608,7 +608,7 @@ internal static class CoplanarUnion
     /// <summary>Wie <c>SurfaceMerge.TryBuildUnionSurfaceData</c>, auf N Flächen verallgemeinert:
     /// ALLE gerichteten Randconstraints ALLER Gruppenmitglieder gehen gemeinsam in EINE CDT --
     /// gemeinsame Nähte heben ihren Winding-Übergang gegensinnig auf, Überlappungen erhalten
-    /// |W| &gt; 1 und bleiben Teil der Union (kein manuelles "wer gewinnt").</summary>
+    /// |W| > 1 und bleiben Teil der Union (kein manuelles "wer gewinnt").</summary>
     private static bool TryBuildUnionSurfaceData(
         SolidMesh mesh, List<SurfaceBlock> blocks, in Plane plane, out SurfaceRingData data)
     {

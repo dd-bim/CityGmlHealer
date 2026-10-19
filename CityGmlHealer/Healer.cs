@@ -379,7 +379,7 @@ public static class Healer
     /// <summary>
     /// Übersetzt die Massenoperations-Zähler des <see cref="HealingLog"/>s in Building-weit
     /// aggregierte <see cref="RepairAction"/>s (Quality ADE Stufe B, Granularitätsregel siehe
-    /// README.md, "Ausgabe"). Die Dedup-Lückenstatistik (Vertices mit Mitgliedspunkten ECHTEN Abstands &gt; 0 --
+    /// README.md, "Ausgabe"). Die Dedup-Lückenstatistik (Vertices mit Mitgliedspunkten ECHTEN Abstands > 0 --
     /// bitidentische Duplikate wie normale Ring-Eckpunkte sind strukturell und keine Reparatur) wird
     /// NICHT hier neu berechnet, sondern kommt direkt aus <see cref="VertexMap.GapVertexCount"/>/
     /// <see cref="VertexMap.MaxGapDistance"/> -- <see cref="Deduplication.TryCreateMapping"/> kennt

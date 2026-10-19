@@ -32,7 +32,7 @@ public readonly record struct VertexId(int Value)
     /// <summary>Explizit statt compiler-generiert: diese IDs sind Schlüssel in den heissesten
     /// Dictionaries der Pipeline (Rasterpunkt-/Inzidenz-Nachschlag je eingefuegtem Punkt). Die
     /// Identitaetsfunktion ist optimal und macht die Kosten unabhaengig davon, wie gut der JIT den
-    /// generierten <c>EqualityComparer&lt;int&gt;.Default</c>-Pfad devirtualisiert.</summary>
+    /// generierten <c>EqualityComparer&lt;int>.Default</c>-Pfad devirtualisiert.</summary>
     public override int GetHashCode() => Value;
 
     public override string ToString() => Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -84,7 +84,7 @@ public readonly record struct HalfEdgeId(int Value)
     /// <summary>Explizit statt compiler-generiert: diese IDs sind Schlüssel in den heissesten
     /// Dictionaries der Pipeline (Rasterpunkt-/Inzidenz-Nachschlag je eingefuegtem Punkt). Die
     /// Identitaetsfunktion ist optimal und macht die Kosten unabhaengig davon, wie gut der JIT den
-    /// generierten <c>EqualityComparer&lt;int&gt;.Default</c>-Pfad devirtualisiert.</summary>
+    /// generierten <c>EqualityComparer&lt;int>.Default</c>-Pfad devirtualisiert.</summary>
     public override int GetHashCode() => Value;
 
     public override string ToString() => Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -126,7 +126,7 @@ public readonly record struct BlockId(int Value)
     /// <summary>Explizit statt compiler-generiert: diese IDs sind Schlüssel in den heissesten
     /// Dictionaries der Pipeline (Rasterpunkt-/Inzidenz-Nachschlag je eingefuegtem Punkt). Die
     /// Identitaetsfunktion ist optimal und macht die Kosten unabhaengig davon, wie gut der JIT den
-    /// generierten <c>EqualityComparer&lt;int&gt;.Default</c>-Pfad devirtualisiert.</summary>
+    /// generierten <c>EqualityComparer&lt;int>.Default</c>-Pfad devirtualisiert.</summary>
     public override int GetHashCode() => Value;
 
     public override string ToString() => Value.ToString(System.Globalization.CultureInfo.InvariantCulture);

@@ -159,7 +159,7 @@ public static class SurfaceMerge
 
     /// <summary>
     /// Zero-Outlier-Vertikal-Fit über alle Union-Suchpunkte; lehnt den Merge ab, wenn max.
-    /// Residuum &gt; <see cref="WallMergeMaxResidual"/>. Ersetzt <paramref name="plane"/> bei Erfolg.
+    /// Residuum > <see cref="WallMergeMaxResidual"/>. Ersetzt <paramref name="plane"/> bei Erfolg.
     /// </summary>
     private static bool TryRefineWallUnionPlane(
         in Precision precision,
@@ -618,7 +618,7 @@ public static class SurfaceMerge
     /// <summary>
     /// Übergibt bewusst ALLE gerichteten Randconstraints beider Teilflächen an die temporäre CDT.
     /// Gemeinsame Nähte liegen gegensinnig vor und heben ihren Winding-Übergang auf; Überlappungen
-    /// erhalten |W| &gt; 1 und bleiben Teil der Union. Eine vorweggenommene manuelle Randvereinigung
+    /// erhalten |W| > 1 und bleiben Teil der Union. Eine vorweggenommene manuelle Randvereinigung
     /// würde genau diese Heilungsinformation verlieren.
     /// </summary>
     private static bool TryBuildUnionSurfaceData(

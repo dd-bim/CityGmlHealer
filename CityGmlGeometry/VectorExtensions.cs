@@ -195,8 +195,8 @@ public static class VectorExtensions
     /// Vergleicht die Richtungen der Kanten [aSrc,aTgt] und [bSrc,bTgt]: <paramref name="sameDirection"/> gibt an,
     /// ob ihr Skalarprodukt positiv ist (spitzer Winkel zwischen den Richtungsvektoren); der Rückgabewert ist das
     /// Vorzeichen ihres Kreuzprodukts (-1/0/+1, analog zu <see cref="DeterminantSign"/>).
-    /// <paramref name="sameDirection"/> wird bewusst als Vergleich <c>dot.x &gt; -dot.y</c> statt als Summe
-    /// <c>dot.x + dot.y &gt; 0</c> berechnet, um die Addition zweier bereits knapp bemessener
+    /// <paramref name="sameDirection"/> wird bewusst als Vergleich <c>dot.x > -dot.y</c> statt als Summe
+    /// <c>dot.x + dot.y > 0</c> berechnet, um die Addition zweier bereits knapp bemessener
     /// <c>long</c>-Zwischenwerte (siehe <see cref="IsCCW"/>) zu vermeiden.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
@@ -330,7 +330,7 @@ public static class VectorExtensions
     /// (lenA/B/C) passen noch knapp in <c>long</c> (daher erfolgt der Cast erst nach <c>Vector128.Dot</c>),
     /// die anschließenden Produkte lenX*minorX benötigen dagegen tatsächlich die vollen 128 Bit.
     /// Die Umformung <c>pos = lenA*minorA + lenC*minorC</c>, <c>neg = lenB*minorB</c>, <c>pos &gt; neg</c>
-    /// ist äquivalent zur klassischen Formel <c>det = lenA*minorA - lenB*minorB + lenC*minorC &gt; 0</c>,
+    /// ist äquivalent zur klassischen Formel <c>det = lenA*minorA - lenB*minorB + lenC*minorC > 0</c>,
     /// vermeidet dabei aber deren Auslöschung zwischen positiven und negativen Termen.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
