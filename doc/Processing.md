@@ -25,15 +25,25 @@ subgraph Processing
     SurfaceMerge --> MergeCoplanarNeighbors --> ConsolidateCoplanarWalls --> CollinearCleanup
     CollinearCleanup --> TrySimplifySolidEdges --> CoordinateRepair
     CoordinateRepair --> TryRecalculateMultiPlanePoints --> Export
+
+    Export --> TryCreateHealedBuildingParts --> ResolveMergedAbsorbed
 end
 
 subgraph ForEach Buildingpart
-    
+    TryBuildOnePart
 end
 
 subgraph ForEach Surface
     TryCollectRing --> TryFitPlane --> SurfaceIngest
     AddFitGroup --> TryIngestOne --> SplitDisconnectedPatches --> Stitching
+    ResolveSourceSurface
+    ResolveSourceSurface --> TryAddTriangulatedSurface
+    ResolveSourceSurface --> TryAddPolygonSurfaces
+    TryAddPolygonSurfaces --> TryCollectAllSplitBoundaryVertexRings
+    TryAddPolygonSurfaces --> TryCollectExportRing
+    TryAddTriangulatedSurface --> ResolveComponentIdentity
+    TryCollectAllSplitBoundaryVertexRings --> ResolveComponentIdentity
+    TryCollectExportRing --> ResolveComponentIdentity
 end
 
 InitialGeometry --> TryPrepare
@@ -43,6 +53,7 @@ SurfaceIngest --> TryIngestAll
 Stitching --> TryStitchAll
 Restitching --> TryStitchAll --> TryCloseRemainingHoles
 TryCloseRemainingHoles --> SurfaceMerge
+ResolveMergedAbsorbed --> TryBuildOnePart --> ResolveSourceSurface
 
 
 %% Funktionslinks und -Beschreibungen:
