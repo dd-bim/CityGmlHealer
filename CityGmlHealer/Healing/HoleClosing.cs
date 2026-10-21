@@ -35,7 +35,6 @@ namespace CityGmlHealer.Healing;
 public static class HoleClosing
 {
     private sealed record BoundarySplitPlan(BlockId Block, VertexId Origin, VertexId Destination, List<(double t, VertexId vertex)> Vertices);
-    private sealed record BoundaryReplacement(SurfaceBlock Original, SurfaceBlock Temporary);
     private sealed record HoleCycle(List<VertexId> Vertices, List<HalfEdgeId> OpenHalfEdges);
 
     /// <summary>Abgeleitete Loch-Semantik aus den angrenzenden offenen Kanten.</summary>
@@ -143,7 +142,7 @@ public static class HoleClosing
         // der nach jedem Split veränderten lokalen CDT abhängen. Die Neu-Triangulation verarbeitet
         // dagegen alle Randconstraints gemeinsam und wird erst nach vollständigem Erfolg committed.
         using var transaction = mesh.BeginBlockTransaction();
-        var replacements = new List<BoundaryReplacement>();
+        var replacements = new List<SurfaceBlockReplacement>();
         var aliases = new Dictionary<VertexId, VertexId>();
         var planGroups = plans.GroupBy(static plan => plan.Block.Value)
             .OrderBy(static group => group.Key)
@@ -172,7 +171,7 @@ public static class HoleClosing
             };
             temporary.PlaneFitGroups.AddRange(original.PlaneFitGroups);
             mesh.Blocks.Add(temporary);
-            replacements.Add(new BoundaryReplacement(original, temporary));
+            replacements.Add(new SurfaceBlockReplacement(original, temporary));
             if (!SurfaceIngest.TryIngestOne(
                 in precision, mesh, temporary, data, out var ingestFailure))
             {
@@ -202,18 +201,8 @@ public static class HoleClosing
             {
                 return Fail(out failure, HealingFailureReason.AliasedBoundaryBuildFailed, candidateBlock, HalfEdgeId.None);
             }
-            var temporary = new SurfaceBlock
-            {
-                Index = new BlockId(mesh.Blocks.Count),
-                SourceSurfaceIndex = original.SourceSurfaceIndex,
-                SurfaceType = original.SurfaceType,
-                Start = new TriangleId(mesh.TriangleCount),
-                Plane = original.Plane,
-                ComponentId = original.ComponentId,
-            };
-            temporary.PlaneFitGroups.AddRange(original.PlaneFitGroups);
-            mesh.Blocks.Add(temporary);
-            replacements.Add(new BoundaryReplacement(original, temporary));
+            var temporary = SurfaceBlockReplacementCommit.CreateTemporary(mesh, original);
+            replacements.Add(new SurfaceBlockReplacement(original, temporary));
             replacedBlockIndices.Add(candidateBlock);
             if (!collapsedEntirely
                 && !SurfaceIngest.TryIngestOne(in precision, mesh, temporary, data))
@@ -230,7 +219,7 @@ public static class HoleClosing
             return Fail(out failure, HealingFailureReason.UnsafeInsertedVertexAlias, BlockId.None, HalfEdgeId.None);
         }
         foreach (var replacement in replacements)
-            CommitBoundaryReplacement(mesh, replacement);
+            SurfaceBlockReplacementCommit.Commit(mesh, replacement);
         for (int index = replacements.Count - 1; index >= 0; index--)
             mesh.Blocks.RemoveAt(replacements[index].Temporary.Index);
         transaction.Commit();
@@ -562,29 +551,6 @@ public static class HoleClosing
             }
         }
         return true;
-    }
-
-    private static void CommitBoundaryReplacement(SolidMesh mesh, BoundaryReplacement replacement)
-    {
-        var original = replacement.Original;
-        var temporary = replacement.Temporary;
-        foreach (var triangle in original.TriangleIndices.ToArray())
-            mesh.DeleteTriangle(triangle);
-
-        original.BoundaryRingStarts.Clear();
-        original.ExteriorBoundaryRingStarts.Clear();
-        original.InteriorBoundaryRingStarts.Clear();
-        original.OriginalPointOfVertex.Clear();
-        foreach (var triangle in temporary.TriangleIndices.ToArray())
-            mesh.ReassignTriangleSurface(triangle, original.Index);
-        original.BoundaryRingStarts.AddRange(temporary.BoundaryRingStarts);
-        original.ExteriorBoundaryRingStarts.AddRange(temporary.ExteriorBoundaryRingStarts);
-        original.InteriorBoundaryRingStarts.AddRange(temporary.InteriorBoundaryRingStarts);
-        foreach (var item in temporary.OriginalPointOfVertex)
-            original.OriginalPointOfVertex.Add(item.Key, item.Value);
-        original.Start = temporary.Start;
-        original.Count = original.TriangleIndices.Count;
-        original.FullyStitched = false;
     }
 
     private static bool Fail(

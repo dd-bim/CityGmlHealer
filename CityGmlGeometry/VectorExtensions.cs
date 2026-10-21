@@ -424,4 +424,32 @@ public static class VectorExtensions
         double nx = nAccum[0], ny = nAccum[1], nz = nAccum[2];
         return 0.5 * Math.Sqrt(nx * nx + ny * ny + nz * nz);
     }
+
+    public static int DominantAxis(Vector256<double> normal)
+    {
+        double ax = Math.Abs(normal[0]), ay = Math.Abs(normal[1]), az = Math.Abs(normal[2]);
+        return az >= ax && az >= ay ? 2 : (ay >= ax ? 1 : 0);
+    }
+
+    public static (long U, long V) ToLocal2D(Vector256<double> point, double scale, int dropAxis)
+    {
+        long x = (long)Math.Round(point[0] * scale, MidpointRounding.ToEven);
+        long y = (long)Math.Round(point[1] * scale, MidpointRounding.ToEven);
+        long z = (long)Math.Round(point[2] * scale, MidpointRounding.ToEven);
+        return dropAxis switch
+        {
+            0 => (y, z),
+            1 => (x, z),
+            _ => (x, y),
+        };
+    }
+    public static (long U, long V)[] ToLocal2D(Vector256<double>[] point, double scale, int dropAxis)
+    {
+        var result = new (long U, long V)[point.Length];
+        for (int i = 0; i < point.Length; i++)
+        {
+            result[i] = ToLocal2D(point[i], scale, dropAxis);
+        }
+        return result;
+    }
 }

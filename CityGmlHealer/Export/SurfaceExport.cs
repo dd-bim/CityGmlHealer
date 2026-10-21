@@ -9,6 +9,7 @@ using CityGmlHealer.Mesh;
 using System.Globalization;
 
 using System.Runtime.Intrinsics;
+using static CityGmlGeometry.VectorExtensions;
 
 namespace CityGmlHealer.Export;
 
@@ -809,24 +810,7 @@ public static class SurfaceExport
         return rings.Count > 0;
     }
 
-    private static int DominantAxis(Vector256<double> normal)
-    {
-        double ax = Math.Abs(normal[0]), ay = Math.Abs(normal[1]), az = Math.Abs(normal[2]);
-        return az >= ax && az >= ay ? 2 : (ay >= ax ? 1 : 0);
-    }
 
-    private static (long U, long V) ToLocal2D(Vector256<double> point, double scale, int dropAxis)
-    {
-        long x = (long)Math.Round(point[0] * scale, MidpointRounding.ToEven);
-        long y = (long)Math.Round(point[1] * scale, MidpointRounding.ToEven);
-        long z = (long)Math.Round(point[2] * scale, MidpointRounding.ToEven);
-        return dropAxis switch
-        {
-            0 => (y, z),
-            1 => (x, z),
-            _ => (x, y),
-        };
-    }
 
     /// <summary>
     /// Bestimmt den kleinsten Außenring, dem ein Loch-Ring zuzuordnen ist. Berührt der Loch-Ring

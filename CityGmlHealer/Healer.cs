@@ -272,8 +272,21 @@ public static class Healer
             }
 
             using (EnterPhase(HealingPhase.SurfaceMerge, metrics, ref currentPhase))
-                SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, log);
-
+                while (true)
+                {
+                    SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, log);
+                    int absorbed = SurfaceMerge.AbsorbTouchingInteriors(in precision, mesh, log);
+                    if (absorbed == 0)
+                        break;
+                    Stitching.TryStitchAll(mesh, out List<Mesh.HalfEdgeId> remainingOpen, out var refreshFailure);
+                    if (remainingOpen.Count == 0)
+                        continue;
+                    HoleClosing.TryAlignOpenBoundaries(in precision, mesh, remainingOpen, log, out bool alignmentChanged, out var alignmentFailure);
+                    if (!alignmentChanged)
+                        continue;
+                    Stitching.TryStitchAll(mesh, out remainingOpen, out refreshFailure);
+                }
+                
             // Eigene Hauptphase: solid-weite Kantenvereinfachung mit gemeinsamer, transaktionaler
             // Neu-Triangulation aller an den entfernten Zwischenvertex angrenzenden Surfaces.
             using (EnterPhase(HealingPhase.CollinearCleanup, metrics, ref currentPhase))

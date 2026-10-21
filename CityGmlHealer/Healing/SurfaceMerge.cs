@@ -36,7 +36,7 @@ namespace CityGmlHealer.Healing;
 /// endgültigen Commit per Probe-<see cref="Stitching.TryStitchAll"/>, ob das gesamte Solid nach dem
 /// Austausch weiterhin lückenlos bleibt, und verwirft den Merge sonst vollständig.
 /// </summary>
-public static class SurfaceMerge
+public static partial class SurfaceMerge
 {
     private readonly record struct CandidatePair(int First, int Second);
 
