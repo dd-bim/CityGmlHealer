@@ -419,7 +419,7 @@ public static class SurfaceExport
                         break;
                     }
                 }
-                double area = VectorExtensions.CalculatePolygonArea(pts, block.Plane.Normal);
+                double area = VectorExtensions.CalculatePolygonArea(pts);
                 if (degenerate || area <= precision.DecimalsThresholdSquared)
                 {
                     failure = new(HealingFailureReason.RoundedRingAreaCollapsed, block.Index);
@@ -669,7 +669,7 @@ public static class SurfaceExport
             }
         }
 
-        double area = VectorExtensions.CalculatePolygonArea(points, block.Plane.Normal);
+        double area = VectorExtensions.CalculatePolygonArea(points);
         if (area <= precision.DecimalsThresholdSquared)
         {
             failure = HealingFailureReason.RoundedRingAreaCollapsed;

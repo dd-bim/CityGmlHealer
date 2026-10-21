@@ -29,8 +29,7 @@ public sealed class SurfaceExportTests
             Vector256.Create(3.040, -5.814, -5.020, 0.0),
         ];
         // Gespeicherte Ebene fast Y-normal (wie im realen Fall) — darf die Fläche nicht vernichten.
-        var staleNormal = Vector256.Create(0.15, 0.99, 0.0, 0.0);
-        double area = VectorExtensions.CalculatePolygonArea(points, staleNormal);
+        double area = VectorExtensions.CalculatePolygonArea(points);
         Assert.IsGreaterThan(Precision.DecimalsThresholdSquared, area);
         Assert.AreEqual(0.002706, area, 1e-6);
     }

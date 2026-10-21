@@ -403,17 +403,11 @@ public static class VectorExtensions
 
     /// <summary>
     /// Berechnet die 3D-Fläche eines Polygons über die Newell-Formel
-    /// (<c>0.5 · ‖∑ pᵢ × pᵢ₊₁‖</c>). Unabhängig von der mitgegebenen
-    /// <paramref name="normal"/> — die frühere dominante-Achsen-Projektion lieferte
-    /// fälschlich 0, wenn der Ring in der gewählten Projektion „edge-on“ lag
-    /// (z. B. vertikale Wand mit Y-dominanter gespeicherter Ebene, Endpunkte nach
-    /// CoordinateRepair auf einer X=const-Ebene; DDn <c>rounded-ring-area-collapsed</c>).
-    /// <paramref name="normal"/> bleibt in der Signatur für Aufrufer-Kompatibilität.
+    /// (<c>0.5 · ‖∑ pᵢ × pᵢ₊₁‖</c>).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double CalculatePolygonArea(ReadOnlySpan<Vector256<double>> points, Vector256<double> normal)
+    public static double CalculatePolygonArea(ReadOnlySpan<Vector256<double>> points)
     {
-        _ = normal; // Signatur stabil für Aufrufer; Newell braucht die Ebene nicht.
         if (points.Length < 3) return 0.0;
 
         // Newell: N = ∑ (pᵢ × pᵢ₊₁); für planare Ringe ist ‖N‖/2 die echte 3D-Fläche.
