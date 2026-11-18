@@ -3,6 +3,7 @@ using CityGmlElements.Elements;
 using CityGmlElements.Quality;
 using CityGmlGeometry;
 using CityGmlHealer;
+using Microsoft.Data.Sqlite;
 
 using System;
 using System.Collections.Concurrent;
@@ -29,208 +30,293 @@ internal class Program
     {
         try
         {
-            if (!ParseArguments(args, out var gmlFolderPath, out var decimals, out var pointThreshold,
-                out var planeThreshold, out var buildingFunctions, out var metricsPath,
-                out bool verifyDatabase, out bool writeObj, out int maxParallelism))
+            if (!ParseArguments(args, out AppOptions options))
             {
                 PrintUsage();
                 Environment.ExitCode = 2;
                 return;
             }
 
-            if (!Directory.Exists(gmlFolderPath))
+            if (!Directory.Exists(options.GmlFolderPath))
             {
-                Console.WriteLine($"Error: Directory not found: {gmlFolderPath}");
+                Console.WriteLine($"Error: Directory not found: {options.GmlFolderPath}");
                 Environment.ExitCode = 2;
                 return;
             }
 
-            var metrics = metricsPath is null ? null : new RunMetrics();
+            var context = new ProcessingContext(options);
 
-            // Analyse-OBJs gehoeren zum jeweiligen GML-Ordner. Vorlauf-Dateien werden geloescht, damit
-            // der Ordner danach ausschliesslich Dateien des aktuellen Laufs enthaelt.
-            using (metrics?.Measure(BatchPhase.Cleanup) ?? default)
+            if (options.Gml2Sqlite)
             {
-                foreach (var file in Directory.EnumerateFiles(gmlFolderPath, "*.obj"))
-                    File.Delete(file);
-#if DEBUG
-                string? processDirectory = Path.GetDirectoryName(Environment.ProcessPath);
-                foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.obj"))
-                    File.Delete(file);
-                foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.svg"))
-                    File.Delete(file);
-#endif
-            }
-            int sucess = 0;
-            int failed = 0;
-            int successBuildings = 0;
-            int failedBuildings = 0;
-            int filesFailed = 0;
-
-            var precision = new Precision(decimals, pointThreshold, planeThreshold);
-            var dbPath = Path.Combine(gmlFolderPath, "BuildingParts.db");
-            var temporaryDbPath = dbPath + ".tmp";
-
-            Microsoft.Data.Sqlite.SqliteConnection connection;
-            bool databaseCreated;
-            using (metrics?.Measure(BatchPhase.DatabaseSetup) ?? default)
-            {
-                // Eine vorhandene Ergebnis- oder Temporaerdatenbank wird immer verworfen; dieser Lauf
-                // darf niemals unbemerkt Daten eines frueheren Laufs weitertragen.
-                if (File.Exists(dbPath)) File.Delete(dbPath);
-                if (File.Exists(temporaryDbPath)) File.Delete(temporaryDbPath);
-                databaseCreated = WriteSqlite.WriteToSqlite(temporaryDbPath, out connection);
-            }
-            if (!databaseCreated)
-            {
-                Console.WriteLine("Error: Failed to create SQLite database.");
-                Environment.ExitCode = 1;
-                return;
+                Gml2Sqlite(context);
             }
 
-            Console.WriteLine($"Temporary database created at: {temporaryDbPath}");
-            Console.WriteLine("Healer engine: CityGmlHealer");
-
-#if DEBUG
-            const string buildConfiguration = "Debug";
-#else
-            const string buildConfiguration = "Release";
-#endif
-            // Lauf-Metadaten (Quality ADE-"Validation"-Objekt): dokumentiert Tool/Version/Toleranzen
-            // dieses Laufs in der Datenbank selbst -- ohne sie sind archivierte Quality-Ergebnisse
-            // nicht interpretierbar.
-            WriteSqlite.WriteValidationMetadata(connection, in precision, buildingFunctions,
-                gmlFolderPath, toolName: "CityGmlHealer",
-                toolVersion: typeof(Program).Assembly.GetName().Version?.ToString() ?? "unknown",
-                configuration: buildConfiguration);
-
-            try
+            if (options.Sqlite2Gml)
             {
-                using (connection)
-                {
-                    var gmlFiles = Directory.GetFiles(gmlFolderPath, "*.gml");
-                    if (gmlFiles.Length == 0)
-                    {
-                        Console.WriteLine($"No GML files found in: {gmlFolderPath}");
-                        Environment.ExitCode = 1;
-                        return;
-                    }
-
-                    Console.WriteLine($"Found {gmlFiles.Length} GML file(s).");
-
-                    foreach (var gmlFile in gmlFiles)
-                    {
-                        metrics?.RecordFile(new FileInfo(gmlFile).Length);
-                        Console.WriteLine();
-                        Console.WriteLine($"Processing: {Path.GetFileName(gmlFile)}");
-
-                        // Pro Datei abgesichert: eine einzelne fehlerhafte GML-Datei (Parse-Fehler,
-                        // unerwarteter Sonderfall in Healing/DB-Schreiben) darf bei vielen Dateien im
-                        // selben Lauf nicht den kompletten restlichen Batch mit abbrechen.
-                        try
-                        {
-                            bool fileSucceeded = ProcessFile(in precision, connection, gmlFile,
-                                gmlFolderPath, buildingFunctions, metrics, writeObj,
-                                out int fileSucceededParts, out int fileFailedParts,
-                                out int fileSucceededBuildings, out int fileFailedBuildings,
-                                maxParallelism);
-                            if (fileSucceeded)
-                            {
-                                sucess += fileSucceededParts;
-                                failed += fileFailedParts;
-                                successBuildings += fileSucceededBuildings;
-                                failedBuildings += fileFailedBuildings;
-                            }
-                            else
-                            {
-                                filesFailed++;
-                                if (metrics is not null) metrics.FailedGmlFiles++;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"  Error: Failed to process file {Path.GetFileName(gmlFile)}: {ex.Message}");
-                            filesFailed++;
-                            if (metrics is not null) metrics.FailedGmlFiles++;
-                        }
-                    }
-
-                    using (metrics?.Measure(BatchPhase.DatabaseFinalize) ?? default)
-                        WriteSqlite.CompleteDatabase(connection);
-                }
-
-                // Die alte Datenbank wurde zu Beginn bewusst entfernt. Nur eine vollstaendig
-                // geschlossene temporaere Datenbank wird zum sichtbaren Endergebnis.
-                using (metrics?.Measure(BatchPhase.DatabaseSetup) ?? default)
-                    File.Move(temporaryDbPath, dbPath, overwrite: true);
-
-                Console.WriteLine();
-                Console.WriteLine("Processing completed successfully.");
-                Console.WriteLine($"Database created at: {dbPath}");
-                Console.WriteLine($"  Total Buildings healed successfully: {successBuildings}");
-                Console.WriteLine($"  Total Buildings failed to heal: {failedBuildings}");
-                if (successBuildings + failedBuildings > 0)
-                {
-                    Console.WriteLine($"  Relative Buildings failed: {failedBuildings * 100.0 / (successBuildings + failedBuildings):F2}%");
-                }
-                Console.WriteLine($"  Total BuildingParts healed successfully: {sucess}");
-                Console.WriteLine($"  Total BuildingParts failed to heal: {failed}");
-                if (sucess + failed > 0)
-                {
-                    Console.WriteLine($"  Relative BuildingParts failed: {failed * 100.0 / (sucess + failed):F2}%");
-                }
-                if (filesFailed > 0)
-                {
-                    Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
-                }
-                if (metrics is not null && metricsPath is not null)
-                {
-#if DEBUG
-                    const string configuration = "Debug";
-#else
-                    const string configuration = "Release";
-#endif
-                    metrics.Write(metricsPath,
-                        new BenchmarkSettings(gmlFolderPath, configuration, decimals,
-                            pointThreshold, planeThreshold, buildingFunctions), dbPath);
-                    Console.WriteLine($"  Metrics written to: {metricsPath}");
-                }
-                if (verifyDatabase)
-                {
-                    if (!ValidateSqlite.TryValidate(dbPath, out var validation) || !validation.IsValid)
-                    {
-                        Console.WriteLine($"  Database verification: FAILED ({validation.Error ?? validation.IntegrityCheck})");
-                        foreach (var violation in validation.Violations)
-                            if (violation.Count != 0)
-                                Console.WriteLine($"    {violation.Name}: {violation.Count}");
-                        Environment.ExitCode = 1;
-                    }
-                    else
-                    {
-                        Console.WriteLine("  Database verification: OK");
-                        Console.WriteLine($"    Buildings={validation.Buildings}, BuildingParts={validation.BuildingParts}, Surfaces={validation.Surfaces} (davon {validation.TriangulatedSurfaces} trianguliert), PosLists={validation.PosLists}");
-                    }
-                }
-                if (filesFailed > 0)
-                    Environment.ExitCode = 1;
-#if DEBUG
-                CityGmlHealer.HealerDiagnostics.PrintSummary();
-#endif
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error during processing: {ex.Message}");
-                if (ex.InnerException != null)
-                {
-                    Console.WriteLine($"Inner error: {ex.InnerException.Message}");
-                }
-                Environment.ExitCode = 1;
+                Sqlite2Gml(context);
             }
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Fatal error: {ex.Message}");
+            Console.WriteLine($"Error during processing: {ex.Message}");
+            if (ex.InnerException != null)
+            {
+                Console.WriteLine($"Inner error: {ex.InnerException.Message}");
+            }
             Environment.ExitCode = 1;
+        }
+    }
+
+    private static void Gml2Sqlite(ProcessingContext context)
+    {
+        AppOptions options = context.Options;
+        Precision precision = context.Precision;
+        string dbPath = context.DatabasePath;
+        string temporaryDbPath = dbPath + ".tmp";
+
+        int sucess = 0;
+        int failed = 0;
+        int successBuildings = 0;
+        int failedBuildings = 0;
+        int filesFailed = 0;
+
+        // Analyse-OBJs gehoeren zum jeweiligen GML-Ordner. Vorlauf-Dateien werden geloescht, damit
+        // der Ordner danach ausschliesslich Dateien des aktuellen Laufs enthaelt.
+        using (context.Metrics?.Measure(BatchPhase.Cleanup) ?? default)
+        {
+            foreach (var file in Directory.EnumerateFiles(options.GmlFolderPath, "*.obj"))
+                File.Delete(file);
+#if DEBUG
+            string? processDirectory = Path.GetDirectoryName(Environment.ProcessPath);
+            foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.obj"))
+                File.Delete(file);
+            foreach (var file in Directory.EnumerateFiles(processDirectory ?? string.Empty, "*.svg"))
+                File.Delete(file);
+#endif
+        }
+
+        // Datenbank neu erstellen
+        if (File.Exists(dbPath))
+            File.Delete(dbPath);
+
+        if (File.Exists(temporaryDbPath))
+            File.Delete(temporaryDbPath);
+
+        Microsoft.Data.Sqlite.SqliteConnection connection;
+        bool databaseCreated;
+
+        using (context.Metrics?.Measure(BatchPhase.DatabaseSetup) ?? default)
+        {
+            // Eine vorhandene Ergebnis- oder Temporaerdatenbank wird immer verworfen; dieser Lauf
+            // darf niemals unbemerkt Daten eines frueheren Laufs weitertragen.
+            if (File.Exists(dbPath)) File.Delete(dbPath);
+            if (File.Exists(temporaryDbPath)) File.Delete(temporaryDbPath);
+            databaseCreated = WriteSqlite.WriteToSqlite(temporaryDbPath, out connection);
+        }
+        if (!databaseCreated)
+        {
+            Console.WriteLine("Error: Failed to create SQLite database.");
+            Environment.ExitCode = 1;
+            return;
+        }
+#if DEBUG
+        const string buildConfiguration = "Debug";
+#else
+        const string buildConfiguration = "Release";
+#endif
+        
+        WriteSqlite.WriteValidationMetadata(
+            connection,
+            in precision,
+            options.BuildingFunctions,
+            options.GmlFolderPath,
+            toolName: "CityGmlHealer",
+            toolVersion: typeof(Program).Assembly
+                .GetName()
+                .Version?
+                .ToString() ?? "unknown",
+            configuration: buildConfiguration);
+
+        string[] gmlFiles =
+            Directory.GetFiles(options.GmlFolderPath, "*.gml");
+
+        if (gmlFiles.Length == 0)
+        {
+            Console.WriteLine($"No GML files found in: {options.GmlFolderPath}");
+            Environment.ExitCode = 1;
+            return;
+        }
+        Console.WriteLine($"Found {gmlFiles.Length} GML file(s).");
+
+        using (connection)
+        {
+            foreach (string gmlFile in gmlFiles)
+            {
+                context.Metrics?.RecordFile(new FileInfo(gmlFile).Length);
+                Console.WriteLine();
+                Console.WriteLine($"Processing: {Path.GetFileName(gmlFile)}");
+
+                // Pro Datei abgesichert: eine einzelne fehlerhafte GML-Datei (Parse-Fehler,
+                // unerwarteter Sonderfall in Healing/DB-Schreiben) darf bei vielen Dateien im
+                // selben Lauf nicht den kompletten restlichen Batch mit abbrechen.
+                try
+                {
+                    bool fileSucceeded = ProcessFile(in precision, connection, gmlFile,
+                        options.GmlFolderPath, options.BuildingFunctions, context.Metrics, options.WriteObj,
+                        out int fileSucceededParts, out int fileFailedParts,
+                        out int fileSucceededBuildings, out int fileFailedBuildings,
+                        options.MaxParallelism);
+                    if (fileSucceeded)
+                    {
+                        sucess += fileSucceededParts;
+                        failed += fileFailedParts;
+                        successBuildings += fileSucceededBuildings;
+                        failedBuildings += fileFailedBuildings;
+                    }
+                    else
+                    {
+                        filesFailed++;
+                        if (context.Metrics is not null) context.Metrics.FailedGmlFiles++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"  Error: Failed to process file {Path.GetFileName(gmlFile)}: {ex.Message}");
+                    filesFailed++;
+                    if (context.Metrics is not null) context.Metrics.FailedGmlFiles++;
+                }
+            }
+
+            using (context.Metrics?.Measure(BatchPhase.DatabaseFinalize) ?? default)
+                WriteSqlite.CompleteDatabase(connection);
+        }
+
+        using (context.Metrics?.Measure(BatchPhase.DatabaseSetup) ?? default)
+            File.Move(temporaryDbPath, dbPath, overwrite: true);
+
+        Console.WriteLine();
+        Console.WriteLine("Processing completed successfully.");
+        Console.WriteLine($"Database created at: {dbPath}");
+        Console.WriteLine($"  Total Buildings healed successfully: {successBuildings}");
+        Console.WriteLine($"  Total Buildings failed to heal: {failedBuildings}");
+        if (successBuildings + failedBuildings > 0)
+        {
+            Console.WriteLine($"  Relative Buildings failed: {failedBuildings * 100.0 / (successBuildings + failedBuildings):F2}%");
+        }
+        Console.WriteLine($"  Total BuildingParts healed successfully: {sucess}");
+        Console.WriteLine($"  Total BuildingParts failed to heal: {failed}");
+        if (sucess + failed > 0)
+        {
+            Console.WriteLine($"  Relative BuildingParts failed: {failed * 100.0 / (sucess + failed):F2}%");
+        }
+        if (filesFailed > 0)
+        {
+            Console.WriteLine($"  Total GML files skipped due to errors: {filesFailed}");
+        }
+        if (context.Metrics is not null && options.MetricsPath is not null)
+        {
+#if DEBUG
+            const string configuration = "Debug";
+#else
+            const string configuration = "Release";
+#endif
+            context.Metrics.Write(options.MetricsPath,
+                new BenchmarkSettings(options.GmlFolderPath, configuration, options.Decimals,
+                    options.PointThreshold, options.PlaneThreshold, options.BuildingFunctions), dbPath);
+            Console.WriteLine($"  Metrics written to: {options.MetricsPath}");
+        }
+        if (options.VerifyDatabase)
+        {
+            if (!ValidateSqlite.TryValidate(dbPath, out var validation) || !validation.IsValid)
+            {
+                Console.WriteLine($"  Database verification: FAILED ({validation.Error ?? validation.IntegrityCheck})");
+                foreach (var violation in validation.Violations)
+                    if (violation.Count != 0)
+                        Console.WriteLine($"    {violation.Name}: {violation.Count}");
+                Environment.ExitCode = 1;
+            }
+            else
+            {
+                Console.WriteLine("  Database verification: OK");
+                Console.WriteLine($"    Buildings={validation.Buildings}, BuildingParts={validation.BuildingParts}, Surfaces={validation.Surfaces} (davon {validation.TriangulatedSurfaces} trianguliert), PosLists={validation.PosLists}");
+            }
+        }
+        if (filesFailed > 0)
+            Environment.ExitCode = 1;
+#if DEBUG
+        CityGmlHealer.HealerDiagnostics.PrintSummary();
+#endif
+    }
+
+    private static void Sqlite2Gml(ProcessingContext context)
+    {
+        AppOptions options = context.Options;
+        Precision precision = context.Precision;
+
+        if (!File.Exists(context.DatabasePath))
+        {
+            Console.WriteLine(
+                $"Error: Database not found: {context.DatabasePath}");
+
+            Environment.ExitCode = 1;
+            return;
+        }
+
+        string[] gmlFiles =
+            Directory.GetFiles(options.GmlFolderPath, "*.gml");
+
+        using var connection = new SqliteConnection(
+            $"Data Source={context.DatabasePath}");
+
+        connection.Open();
+
+        var geometryProvider = new SqliteGeometryProvider(
+            connection,
+            in precision);
+
+        int buildingsReplaced = 0;
+        int buildingsSkipped = 0;
+        int buildingsUnchanged = 0;
+        foreach (string gmlFile in gmlFiles)
+        {
+            string outputFilePath = Path.Combine(
+                    options.GmlFolderPath,
+                    $"{Path.GetFileNameWithoutExtension(gmlFile)}_healed.gml");
+
+
+
+            bool success = ReplaceCityGml.TryProcess(
+                in precision,
+                gmlFile,
+                outputFilePath,
+                options.BuildingFunctions,
+                findReplacement: building =>
+                {
+                    if (!geometryProvider.TryLoadReplacement(
+                            building,
+                            out Building replacement))
+                    {
+                        buildingsUnchanged++;
+                        return null;
+                    }
+                    if (!replacement.IsValid)
+                    {
+                        buildingsSkipped++;
+                        return null;
+                    }
+
+                    buildingsReplaced++;
+                    return replacement;
+                },
+                out ReplaceCityGmlResult result);
+            Console.WriteLine();
+            Console.WriteLine("GML Replacement completed successfully.");
+            Console.WriteLine("--- Results ---");
+            Console.WriteLine($"Buildings read: {result.BuildingsRead}");
+            Console.WriteLine($"Buildings replaced: {result.BuildingsReplaced}");
+            Console.WriteLine($"Buildings unchanged: {buildingsUnchanged}");
+            Console.WriteLine($"Buildings kept (invalid): {buildingsSkipped}");
+            Console.WriteLine($"Output: {outputFilePath}");
         }
     }
 
@@ -730,37 +816,38 @@ internal class Program
     /// <returns><c>false</c>, wenn kein Eingabeordner angegeben wurde (dann wird die Usage-Hilfe angezeigt).</returns>
     private static bool ParseArguments(
         string[] args,
-        out string gmlFolderPath,
-        out int decimals,
-        out double pointThreshold,
-        out double planeThreshold,
-        out string[] buildingFunctions,
-        out string? metricsPath,
-        out bool verifyDatabase,
-        out bool writeObj,
-        out int maxParallelism)
+        out AppOptions options)
     {
-        gmlFolderPath = string.Empty;
-        decimals = 3;
-        pointThreshold = 0.001;
-        planeThreshold = 0.001;
-        buildingFunctions = [];
-        metricsPath = null;
-        verifyDatabase = false;
-        writeObj = false;
-        // Anzahl der HEIL-Threads. Lesen und Schreiben laufen zusätzlich auf je einem eigenen Thread
-        // und sind der kritische Pfad der Pipeline; deshalb bleiben zwei Kerne für sie frei. Gemessen
-        // auf 16 Kernen war das sowohl am schnellsten als auch am sparsamsten (8,4 s / 45 s CPU
-        // gegenüber 9,7 s / 54 s CPU bei voller Kernzahl -- mit allen Kernen belegt verdrängen die
-        // Heiler Leser und Schreiber und bremsen genau die Stufen, auf die alles wartet).
-        // "--max-parallelism=1" erzwingt den durchgehend sequenziellen Weg ohne jede Nebenläufigkeit
-        // (nützlich für Determinismus-Vergleiche und beim Debuggen einer einzelnen Heilung).
-        maxParallelism = Math.Max(1, Environment.ProcessorCount - 2);
+        var defaultOptions = new AppOptions(
+               GmlFolderPath: string.Empty,
+               Decimals: 3,
+               PointThreshold: 0.001,
+               PlaneThreshold: 0.001,
+               BuildingFunctions: [],
+               MetricsPath: null,
+               VerifyDatabase: false,
+               WriteObj: false,
+               MaxParallelism: Math.Max(1, Environment.ProcessorCount - 2),
+               Sqlite2Gml: false,
+               Gml2Sqlite: false);
 
         if (args.Length < 1)
+        {
+            options = defaultOptions;
             return false;
+        }
 
-        gmlFolderPath = args[0];
+        string gmlFolderPath = args[0];
+        int decimals = 3;
+        double pointThreshold = 0.001;
+        double planeThreshold = 0.001;
+        string[] buildingFunctions = [];
+        string? metricsPath = null;
+        bool verifyDatabase = false;
+        bool writeObj = false;
+        int maxParallelism = Math.Max(1, Environment.ProcessorCount - 2);
+        bool sqlite2gml = false;
+        bool gml2sqlite = false;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -806,12 +893,43 @@ internal class Program
                 if (!int.TryParse(arg.AsSpan(18), out maxParallelism) || maxParallelism < 1)
                     maxParallelism = Math.Max(1, Environment.ProcessorCount - 2);
             }
+            else if (arg.Equals("--sqlite2gml", StringComparison.OrdinalIgnoreCase))
+            {
+                sqlite2gml = true;
+            }
+            else if (arg.Equals("--gml2sqlite", StringComparison.OrdinalIgnoreCase))
+            {
+                gml2sqlite = true;
+            }
+            else if (arg.Equals("--help", StringComparison.OrdinalIgnoreCase))
+            {
+                options = defaultOptions;
+                return false;
+            }
+        }
+        if (!sqlite2gml && !gml2sqlite) // default: both directions if neither is specified
+        {
+            sqlite2gml = true;
+            gml2sqlite = true;
         }
 
         if (metricsPath is not null)
             metricsPath = string.IsNullOrWhiteSpace(metricsPath)
                 ? Path.Combine(gmlFolderPath, "CityGmlHealer.metrics.json")
                 : Path.GetFullPath(metricsPath);
+
+        options = new AppOptions(
+            GmlFolderPath: gmlFolderPath,
+            Decimals: decimals,
+            PointThreshold: pointThreshold,
+            PlaneThreshold: planeThreshold,
+            BuildingFunctions: buildingFunctions,
+            MetricsPath: metricsPath,
+            VerifyDatabase: verifyDatabase,
+            WriteObj: writeObj,
+            MaxParallelism: maxParallelism,
+            Sqlite2Gml: sqlite2gml,
+            Gml2Sqlite: gml2sqlite);
 
         return !string.IsNullOrEmpty(gmlFolderPath);
     }
@@ -832,9 +950,53 @@ internal class Program
         Console.WriteLine("  --verify                    Validate SQLite integrity and export invariants.");
         Console.WriteLine("  --obj                       Write source/healed Wavefront OBJ analysis files next to the GML input (off by default; slow for large batches).");
         Console.WriteLine("  --max-parallelism=<n>       Healing threads, alongside one reader and one writer thread (default: CPU count - 2; 1 = fully sequential).");
+        Console.WriteLine("  --gml2sqlite                Convert CityGML folder to SQLite database.");
+        Console.WriteLine("  --sqlite2gml                Convert SQLite database back to CityGML.");
+        Console.WriteLine("  --help                      Show this help message.");
         Console.WriteLine();
         Console.WriteLine("Example:");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");
         Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001");
+    }
+
+    private sealed record AppOptions(
+        string GmlFolderPath,
+        int Decimals,
+        double PointThreshold,
+        double PlaneThreshold,
+        string[] BuildingFunctions,
+        string? MetricsPath,
+        bool VerifyDatabase,
+        bool WriteObj,
+        int MaxParallelism,
+        bool Gml2Sqlite,
+        bool Sqlite2Gml);
+
+    private sealed class ProcessingContext
+    {
+        public ProcessingContext(AppOptions options)
+        {
+            Options = options;
+            Precision = new Precision(
+                options.Decimals,
+                options.PointThreshold,
+                options.PlaneThreshold);
+
+            Metrics = options.MetricsPath is null
+                ? null
+                : new RunMetrics();
+
+            DatabasePath = Path.Combine(
+                options.GmlFolderPath,
+                "BuildingParts.db");
+        }
+
+        public AppOptions Options { get; }
+
+        public Precision Precision { get; }
+
+        public RunMetrics? Metrics { get; }
+
+        public string DatabasePath { get; }
     }
 }

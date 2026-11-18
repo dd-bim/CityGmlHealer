@@ -72,6 +72,7 @@ public sealed record RepairAction(string Code, RepairOutcome Outcome, QualitySta
 public sealed record QualityResult(ValidationStatus Status, QualityIssue[] Issues, RepairAction[] Repairs)
 {
     public static QualityResult Valid { get; } = new(ValidationStatus.Valid, [], []);
+    public static QualityResult Invalid { get; } = new(ValidationStatus.Invalid, [], []);
     public static QualityResult NotValidated { get; } = new(ValidationStatus.NotValidated, [], []);
 
     public bool IsValid => Status == ValidationStatus.Valid

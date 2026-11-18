@@ -4,21 +4,21 @@
     <Platform Name="x64" />
   </Configurations>
   <Project Path="Analyzer/Analyzer.csproj" Id="f967d70c-55e0-47a8-84ae-bf3fee1cbae4">
-    <Platform Solution="*|x64" Project="x64" />
+    <Platform Solution="Release|x64" Project="x64" />
   </Project>
-  <Project Path="citygml2sqlite/citygml2sqlite.csproj" Id="7762b635-bfe4-48e3-907c-2457e3c78953">
+  <Project Path="citygml2sqlite/CityGmlHealerApp.csproj" Id="7762b635-bfe4-48e3-907c-2457e3c78953">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
   <Project Path="CityGmlElements/CityGmlElements.csproj" Id="15f129fd-79d1-4cdb-bf90-95f7894b62ea">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
   <Project Path="CityGmlGeometry/CityGmlGeometry.csproj" Id="9ca3b897-65fe-4005-9976-263f85805b87">
+    <Platform Project="x64" />
+  </Project>
+  <Project Path="CityGmlHealer.Tests/CityGmlHealer.Tests.csproj" Id="c4f70142-623e-4c40-a197-88fbaddb2192">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
   <Project Path="CityGmlHealer/CityGmlHealer.csproj" Id="a1b2c3d4-5e6f-47a8-9b01-c2d3e4f5a6b7">
-    <Platform Solution="*|x64" Project="x64" />
-  </Project>
-  <Project Path="CityGmlHealer.Tests/CityGmlHealer.Tests.csproj" Id="c4f70142-623e-4c40-a197-88fbaddb2192">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
 </Solution>
