@@ -57,7 +57,7 @@ public sealed record HealingResult(
     /// Building-weites Gegenstück zu <see cref="Failure"/>: <see cref="BuildingParts"/> trägt ALLE
     /// ursprünglichen Teile des Buildings (nicht nur eines), da eine Building-weite Heilung entweder
     /// ganz gelingt oder ganz scheitert -- passend zur ohnehin schon vor der Umstellung geltenden
-    /// Alles-oder-nichts-Ausgabesemantik in <c>citygml2sqlite/Program.cs</c>.
+    /// Alles-oder-nichts-Ausgabesemantik in <c>CityGmlHealerApp/Program.cs</c>.
     /// </summary>
     internal static HealingResult FailureForBuilding(
         Building building,

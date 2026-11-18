@@ -62,7 +62,7 @@ public static class Healer
     /// <see cref="Healing.Stitching"/>-Typ-Doku und <see cref="Mesh.SurfaceBlock.ComponentId"/>. Bei
     /// Misserfolg immer ALLE ursprünglichen BuildingParts des Buildings (unverändert), da eine
     /// Building-weite Heilung nur ganz gelingt oder ganz scheitert -- passend zur bereits zuvor
-    /// geltenden Alles-oder-nichts-Ausgabesemantik in <c>citygml2sqlite/Program.cs</c>.
+    /// geltenden Alles-oder-nichts-Ausgabesemantik in <c>CityGmlHealerApp/Program.cs</c>.
     /// </summary>
     public static HealingResult Heal(
         in Precision precision, Building building, HealingMetrics? metrics = null)

@@ -4,7 +4,7 @@ namespace CityGmlHealer;
 /// <summary>
 /// DEBUG-only Zähler über alle von <see cref="Healer"/> geheilten Buildings eines Laufs, zentral
 /// statt pro Phase in eigenen Klassen. Wird von
-/// <c>citygml2sqlite.Program</c> am Ende des Laufs ausgegeben.
+/// <c>CityGmlHealerApp.Program</c> am Ende des Laufs ausgegeben.
 ///
 /// Zwei Gruppen von Feldern mit unterschiedlicher Quelle. Die in <see cref="RecordSuccess"/>
 /// aggregierten Felder (Solids, Boundary-Alignment, Lochschluss-Erfolge, Merges, Kollinear-Entfernung,

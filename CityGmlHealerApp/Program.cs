@@ -11,7 +11,7 @@ using System.Globalization;
 using System.IO;
 using System.Threading;
 
-namespace citygml2sqlite;
+namespace CityGmlHealerApp;
 
 internal class Program
 {
@@ -939,7 +939,7 @@ internal class Program
     /// </summary>
     private static void PrintUsage()
     {
-        Console.WriteLine("Usage: citygml2sqlite <gml-folder-path> [options]");
+        Console.WriteLine("Usage: CityGmlHealerApp <gml-folder-path> [options]");
         Console.WriteLine();
         Console.WriteLine("Options:");
         Console.WriteLine("  --decimals=<n>              Decimal places for precision (default: 3)");
@@ -955,8 +955,8 @@ internal class Program
         Console.WriteLine("  --help                      Show this help message.");
         Console.WriteLine();
         Console.WriteLine("Example:");
-        Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");
-        Console.WriteLine("  citygml2sqlite C:\\gml-data --decimals=3 --point-threshold=0.001");
+        Console.WriteLine("  CityGmlHealerApp C:\\gml-data --decimals=3 --point-threshold=0.001 --functions=residential,commercial");
+        Console.WriteLine("  CityGmlHealerApp C:\\gml-data --decimals=3 --point-threshold=0.001");
     }
 
     private sealed record AppOptions(

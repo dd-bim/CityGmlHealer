@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace citygml2sqlite;
+namespace CityGmlHealerApp;
 
 /// <summary>
 /// Grobphasen eines Batchlaufs. ACHTUNG: <see cref="ReadCityGml"/>, <see cref="Healing"/> und

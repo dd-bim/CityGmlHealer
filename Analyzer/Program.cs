@@ -27,7 +27,7 @@ internal class Program
     {
         string gmlPath = Environment.GetEnvironmentVariable("GML_PATH")
             ?? @"E:\Arbeit\Starkregenzwilling\LOD2_citygml\TestFehler\TestFehler.gml";
-        // Defaults decken sich bewusst mit citygml2sqlite (siehe dessen ParseArguments): abweichende
+        // Defaults decken sich bewusst mit CityGmlHealerApp (siehe dessen ParseArguments): abweichende
         // Toleranzen wuerden denselben Fall anders heilen als der tatsaechliche Produktionslauf.
         // Optional: POINT_THRESHOLD / PLANE_THRESHOLD / DECIMALS (z. B. TestKlein-Benchmark 0.05/0.02).
         int decimals = int.TryParse(Environment.GetEnvironmentVariable("DECIMALS"), out var d) ? d : 3;
@@ -48,7 +48,7 @@ internal class Program
         }
         string[] targetIds = args;
 
-        // Leer = kein Funktionsfilter (siehe citygml2sqlite-Default) -- ein hartcodierter Filter würde
+        // Leer = kein Funktionsfilter (siehe CityGmlHealerApp-Default) -- ein hartcodierter Filter würde
         // Buildings mit anderen Funktionscodes stillschweigend übergehen, obwohl die Produktion
         // (ohne --functions) sie mit heilt.
         if (!ReadCityGml.TryOpenCityGmlFile(in precision, gmlPath, [],

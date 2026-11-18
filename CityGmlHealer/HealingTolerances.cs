@@ -65,7 +65,7 @@ internal static class HealingTolerances
     public static double WallMergeMaxResidual(in Precision precision)
         => Math.Max(
             4.0 * ExportPlanarity(in precision),
-            Math.Min(precision.PlaneThreshold * 0.5, 0.004));
+            Math.Min(precision.PlaneThreshold * 0.5, 0.006));
 
     /// <summary>Ab welchem Restfehler ein frisch gefitteter Blockebenen-Kandidat als unbrauchbar
     /// gilt und <c>BlockPlaneRefit</c> auf den Außenring-Fit ausweicht.</summary>

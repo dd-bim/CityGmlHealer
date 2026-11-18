@@ -3,7 +3,7 @@ using CityGmlElements.Elements;
 using CityGmlGeometry;
 using Microsoft.Data.Sqlite;
 
-namespace citygml2sqlite;
+namespace CityGmlHealerApp;
 
 /// <summary>
 /// Liefert geheilte Gebäudegeometrien aus SQLite.

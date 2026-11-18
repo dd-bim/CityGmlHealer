@@ -80,7 +80,7 @@ public sealed class FileTransactionTests
         using (connection)
         {
             var precision = new Precision(3, 0.05, 0.02);
-            bool succeeded = citygml2sqlite.Program.ProcessFile(in precision, connection,
+            bool succeeded = CityGmlHealerApp.Program.ProcessFile(in precision, connection,
                 gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed,
                 out _, out _);
 
@@ -234,7 +234,7 @@ public sealed class FileTransactionTests
         using (connection)
         {
             var precision = new Precision(3, 0.05, 0.02);
-            Assert.IsTrue(citygml2sqlite.Program.ProcessFile(in precision, connection,
+            Assert.IsTrue(CityGmlHealerApp.Program.ProcessFile(in precision, connection,
                 gmlPath, temporary.Path, ["1000"], null, false, out int healed, out int failed,
                 out _, out _));
             Assert.AreEqual(0, healed);

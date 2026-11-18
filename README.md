@@ -52,7 +52,7 @@ Fünf Projekte, klar geschichtet (Abhängigkeiten von unten nach oben):
 | `CityGmlGeometry` | Geometrische Grundbausteine (Ebenen, Vektor-Hilfsfunktionen, Präzisionsmodell) — keine Abhängigkeiten. |
 | `CityGmlElements` | CityGML-Domänenmodell (`CityGmlFile → Building → BuildingPart → Surface → SurfaceGeometry → PosList`), XML-Import, Qualitätsmodell, SQLite-Export. |
 | `CityGmlHealer` | Der eigentliche Heilungsalgorithmus: ein gemeinsames, indexbasiertes Dreiecksnetz **je Building**, darauf aufbauend Dedup/Plane-Fit, Winding-CDT, Stitching, Lochschluss, CoplanarUnion, Merge, Vereinfachung, Koordinatenreparatur, EmbeddedAppendageMerge, Export und abschließende Solid-Validierung. |
-| `citygml2sqlite` | Das ausführbare CLI-Programm (siehe unten). |
+| `CityGmlHealerApp` | Das ausführbare CLI-Programm (siehe unten). |
 | `Analyzer` | Manuelles Diagnosewerkzeug, nicht Teil des Produktionslaufs: heilt gezielt einzelne Buildings und gibt Zwischenschritte aus (siehe unten). |
 
 Ausführliche Beschreibung des Heilungsverfahrens mit allen Phasen, Entscheidungen und Invarianten:
@@ -61,7 +61,7 @@ Ausführliche Beschreibung des Heilungsverfahrens mit allen Phasen, Entscheidung
 Arbeitsbedingungen für KI-Agenten — Prüfläufe, Messmethodik, Code- und Dokumentationsregeln:
 `AGENTS.md`.
 
-## citygml2sqlite verwenden
+## CityGmlHealerApp verwenden
 
 ### Bauen
 
@@ -88,7 +88,7 @@ dagegen auf dieses Profil zurück und verarbeitet den dort eingetragenen Ordner 
 Oder direkt die gebaute `citygml2sqlite.exe`:
 
 ```powershell
-citygml2sqlite.exe "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
+.\CityGmlHealerApp.exe "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
 ```
 
 Lesen, Heilen und Schreiben laufen als überlappende Pipeline: der streamende XML-Reader, mehrere
@@ -96,7 +96,8 @@ Heil-Threads und der SQLite-Schreiber arbeiten gleichzeitig. Die Ausgabe bleibt 
 der Schreiber verarbeitet die Gebäude strikt in Eingabereihenfolge, Datenbank-Ids und Konsolenausgabe
 sind deshalb identisch zu einem rein sequenziellen Lauf.
 
-Das Ergebnis landet als `BuildingParts.db` im angegebenen Eingabeordner. Eine vorhandene
+Das Ergebnis landet als `..._healded.gml` im angegebenen Eingabeordner. 
+Außerdem wird das Zwischenergbnis in `BuildingParts.db` ebenfalls im Eingabeordner abgelegt. Eine vorhandene
 Ergebnisdatenbank aus einem früheren Lauf wird dabei immer verworfen; die Datenbank entsteht erst
 nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer temporären Datei.
 
@@ -113,11 +114,12 @@ nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer tempo
 | `--verify` | nein | Prüft nach dem Lauf die Integrität der erzeugten SQLite-Datenbank (Fremdschlüssel, Validitätsketten) und gibt das Ergebnis auf der Konsole aus. |
 | `--obj` | nein | Schreibt zusätzlich Wavefront-OBJ-Dateien in den Eingabeordner: `<GmlId>_source_<gml-datei>_<n>.obj` je Eingabe-`BuildingPart`, `<GmlId>_healed_<gml-datei>_<n>.obj` je erzeugtem Solid — in jeder Build-Konfiguration. **Standardmäßig aus**, da bei großen Batches spürbar langsamer, nur für die visuelle Kontrolle einzelner Läufe gedacht. Vorhandene `*.obj` im Eingabeordner werden zu Laufbeginn gelöscht. |
 | `--max-parallelism=<n>` | nein | Anzahl der Heil-Threads (Default: Kernzahl − 2). Lesen und Schreiben laufen zusätzlich auf je einem eigenen Thread. `1` erzwingt den durchgehend sequenziellen Weg ohne jede Nebenläufigkeit — der Vergleichsmaßstab für Determinismusprüfungen. |
-
+| `--gml2sqlite` | nein | erzeugt nur die geheilte Datenbank. Es findet kein Replacment der Geometrien in CityGML statt.|
+| `--sqlite2gml` | nein | führt nur das Replacement in den Eingabedateien durch, basierend auf einer bereits vorhandenen `BuildingParts.db`.
 ### Beispiel mit allen Optionen
 
 ```powershell
-citygml2sqlite.exe "C:\gml-data" `
+.\CityGmlHealerApp.exe "C:\gml-data" `
   --decimals=3 --point-threshold=0.05 --plane-threshold=0.02 `
   --functions=1000,1100,9998 `
   --max-parallelism=8 `
@@ -125,6 +127,8 @@ citygml2sqlite.exe "C:\gml-data" `
 ```
 
 ### Ausgabe
+
+Für jede CityGml-Datei im Eingabeordner eine entsprechende `..._healded.gml` im gleichen Ordner.
 
 `BuildingParts.db` enthält die vollständige Gebäudehierarchie
 (`CityGmlFiles → Buildings → BuildingParts → Surfaces → SurfaceGeometries → PosLists`, dazu die
