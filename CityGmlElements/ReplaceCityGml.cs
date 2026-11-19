@@ -226,7 +226,7 @@ public static partial class ReplaceCityGml
         {
             var document = new XmlDocument
             {
-                PreserveWhitespace = true
+                PreserveWhitespace = false
             };
 
             document.Load(inputFilePath);
@@ -265,7 +265,16 @@ public static partial class ReplaceCityGml
                 buildingsReplaced++;
             }
 
-            document.Save(outputFilePath);
+            RemoveUnusedXlinkTargets(document);
+            XmlWriter writer = XmlWriter.Create(
+                outputFilePath,
+                new XmlWriterSettings
+                {
+                    Indent = true,
+                    NewLineHandling = NewLineHandling.Replace
+                });
+            document.Save(writer);
+            writer.Close();
 
             result = new ReplaceCityGmlResult(
                 Path.GetFileName(inputFilePath),
@@ -330,25 +339,86 @@ public static partial class ReplaceCityGml
         return namespaces;
     }
 
-    private static XmlElement? ResolveXlink(
-    XmlElement surfaceMember,
-    IReadOnlyDictionary<string, XmlElement> elementsById)
+    private static void RemoveUnusedXlinkTargets(
+    XmlDocument document)
     {
-        string href =
-            surfaceMember.GetAttribute(
-                "href",
-                XLinkNamespace);
+        var existingIds =
+            new HashSet<string>(
+                StringComparer.Ordinal);
 
-        if (!href.StartsWith("#", StringComparison.Ordinal))
-            return null;
+        foreach (XmlElement element in
+                 document.GetElementsByTagName("*"))
+        {
+            XmlAttribute? idAttribute =
+                GetAttributeByLocalName(
+                    element,
+                    "id");
 
-        string targetId = href[1..];
+            if (idAttribute is not null &&
+                !string.IsNullOrWhiteSpace(
+                    idAttribute.Value))
+            {
+                existingIds.Add(idAttribute.Value);
+            }
+        }
 
-        return elementsById.TryGetValue(
-            targetId,
-            out XmlElement? target)
-            ? target
-            : null;
+        var referencesToRemove =
+            new List<XmlElement>();
+
+        foreach (XmlElement element in
+                 document.GetElementsByTagName("*"))
+        {
+            if (element.LocalName != "surfaceMember")
+                continue;
+
+            XmlAttribute? hrefAttribute =
+                GetAttributeByLocalName(
+                    element,
+                    "href");
+
+            if (hrefAttribute is null)
+                continue;
+
+            string href = hrefAttribute.Value;
+
+            // Externe Referenzen bleiben unverändert.
+            if (!href.StartsWith(
+                    "#",
+                    StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string targetId = href[1..];
+
+            if (string.IsNullOrWhiteSpace(targetId) ||
+                !existingIds.Contains(targetId))
+            {
+                referencesToRemove.Add(element);
+            }
+        }
+
+        foreach (XmlElement reference in referencesToRemove)
+        {
+            reference.ParentNode?.RemoveChild(reference);
+        }
+    }
+
+    private static XmlAttribute? GetAttributeByLocalName(
+        XmlElement element,
+        string localName)
+    {
+        foreach (XmlAttribute attribute in element.Attributes)
+        {
+            if (attribute.LocalName.Equals(
+                    localName,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return attribute;
+            }
+        }
+
+        return null;
     }
 
     private static QualityResult CreateFailedQuality(

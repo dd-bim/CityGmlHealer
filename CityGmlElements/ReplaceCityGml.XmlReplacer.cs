@@ -198,6 +198,8 @@ namespace CityGmlElements
                 globalPosListIndex +=
                     replacementSurface.Geometry.PosLists.Length;
             }
+
+            RebuildLod2Solid(targetElement);
         }
 
         private static void ReconcileSurfaceGeometry(
@@ -704,6 +706,8 @@ namespace CityGmlElements
                     document,
                     targetElement,
                     replacementPart);
+
+                RebuildLod2Solid(targetElement);
             }
         }
 
@@ -936,75 +940,6 @@ namespace CityGmlElements
             }
         }
 
-        private static XmlElement? FindBuildingPart(
-            XmlElement buildingElement,
-            string partGmlId)
-        {
-            foreach (XmlNode child in buildingElement.ChildNodes)
-            {
-                if (child is not XmlElement consistsOfBuildingPart)
-                    continue;
-
-                if (consistsOfBuildingPart.LocalName !=
-                    "consistsOfBuildingPart")
-                {
-                    continue;
-                }
-
-                foreach (XmlNode partNode in
-                         consistsOfBuildingPart.ChildNodes)
-                {
-                    if (partNode is not XmlElement partElement)
-                        continue;
-
-                    if (partElement.LocalName != "BuildingPart" ||
-                        !IsCityGmlBuildingNamespace(partElement.NamespaceURI))
-                    {
-                        continue;
-                    }
-
-                    string id =
-                        partElement.GetAttribute("id", GmlNamespace);
-
-                    if (string.Equals(
-                            id,
-                            partGmlId,
-                            StringComparison.Ordinal))
-                    {
-                        return partElement;
-                    }
-                }
-            }
-
-            return null;
-        }
-
-        private static void RemoveGeometry(
-            XmlElement buildingElement)
-        {
-            var elementsToRemove = new List<XmlElement>();
-
-            foreach (XmlNode child in buildingElement.ChildNodes)
-            {
-                if (child is not XmlElement element)
-                    continue;
-
-                bool isGeometry =
-                    element.LocalName is
-                        "boundedBy" or
-                        "lod2Solid" or
-                        "lod2MultiSurface" or
-                        "lod3Solid" or
-                        "lod3MultiSurface";
-
-                if (isGeometry)
-                    elementsToRemove.Add(element);
-            }
-
-            foreach (XmlElement element in elementsToRemove)
-                buildingElement.RemoveChild(element);
-        }
-
         private static void AppendSurfaces(
             XmlDocument document,
             XmlElement targetElement,
@@ -1111,20 +1046,13 @@ namespace CityGmlElements
             }
             else
             {
-                // Jede PosList einer TriangulatedSurface
-                // wird als eigenes Polygon geschrieben.
-                for (int i = 0;
-                     i < geometry.PosLists.Length;
-                     i++)
-                {
-                    AppendPolygon(
-                        document,
-                        multiSurface,
-                        part,
-                        $"{geometry.GmlId}_{i + 1}",
-                        globalPosListIndex + i,
-                        1);
-                }
+                AppendTriangulatedSurface(
+                    document,
+                    multiSurface,
+                    part,
+                    geometry.GmlId,
+                    globalPosListIndex,
+                    geometry.PosLists.Length);
             }
 
             multiSurfaceProperty.AppendChild(multiSurface);
@@ -1181,6 +1109,71 @@ namespace CityGmlElements
 
             surfaceMember.AppendChild(polygon);
             multiSurface.AppendChild(surfaceMember);
+        }
+
+        private static void AppendTriangulatedSurface(
+    XmlDocument document,
+    XmlElement multiSurface,
+    BuildingPart part,
+    string triangulatedSurfaceId,
+    int firstPosListIndex,
+    int triangleCount)
+        {
+            XmlElement surfaceMember =
+                document.CreateElement(
+                    "gml",
+                    "surfaceMember",
+                    GmlNamespace);
+
+            XmlElement triangulatedSurface =
+                document.CreateElement(
+                    "gml",
+                    "TriangulatedSurface",
+                    GmlNamespace);
+
+            WriteGmlId(
+                triangulatedSurface,
+                triangulatedSurfaceId);
+
+            XmlElement trianglePatches =
+                document.CreateElement(
+                    "gml",
+                    "trianglePatches",
+                    GmlNamespace);
+
+            for (int i = 0; i < triangleCount; i++)
+            {
+                XmlElement triangle =
+                    document.CreateElement(
+                        "gml",
+                        "Triangle",
+                        GmlNamespace);
+
+                XmlElement exterior =
+                    document.CreateElement(
+                        "gml",
+                        "exterior",
+                        GmlNamespace);
+
+                XmlElement linearRing =
+                    CreateLinearRing(
+                        document,
+                        part,
+                        firstPosListIndex + i);
+
+                exterior.AppendChild(linearRing);
+                triangle.AppendChild(exterior);
+                trianglePatches.AppendChild(triangle);
+            }
+
+            triangulatedSurface.AppendChild(
+                trianglePatches);
+
+            surfaceMember.AppendChild(
+                triangulatedSurface);
+
+            multiSurface.AppendChild(
+                surfaceMember);
         }
 
         private static XmlElement CreateLinearRing(
@@ -1355,6 +1348,203 @@ namespace CityGmlElements
 
                 stringAttribute.AppendChild(attributeValue);
                 target.AppendChild(stringAttribute);
+            }
+        }
+
+        private static void RebuildLod2Solid(
+            XmlElement targetElement)
+        {
+            XmlDocument document =
+                targetElement.OwnerDocument
+                ?? throw new InvalidOperationException(
+                    "Das Ziel-Element besitzt kein OwnerDocument.");
+
+            XmlElement? oldLod2Solid =
+                targetElement.ChildNodes
+                    .OfType<XmlElement>()
+                    .FirstOrDefault(
+                        static element =>
+                            element.LocalName == "lod2Solid");
+
+            XmlElement? oldSolid =
+                oldLod2Solid?
+                    .ChildNodes
+                    .OfType<XmlElement>()
+                    .FirstOrDefault(
+                        static element =>
+                            element.LocalName == "Solid");
+
+            var geometryIds =
+                new List<string>();
+
+            foreach (XmlElement boundedBy in
+                     targetElement.ChildNodes
+                         .OfType<XmlElement>()
+                         .Where(
+                             static element =>
+                                 element.LocalName == "boundedBy"))
+            {
+                XmlElement? surface =
+                    boundedBy.ChildNodes
+                        .OfType<XmlElement>()
+                        .FirstOrDefault();
+
+                if (surface is null)
+                    continue;
+
+                XmlElement? lod2MultiSurface =
+                    surface.ChildNodes
+                        .OfType<XmlElement>()
+                        .FirstOrDefault(
+                            static element =>
+                                element.LocalName ==
+                                "lod2MultiSurface");
+
+                if (lod2MultiSurface is null)
+                    continue;
+
+                XmlElement? multiSurface =
+                    lod2MultiSurface.ChildNodes
+                        .OfType<XmlElement>()
+                        .FirstOrDefault(
+                            static element =>
+                                element.LocalName ==
+                                "MultiSurface");
+
+                if (multiSurface is null)
+                    continue;
+
+                foreach (XmlElement surfaceMember in
+                         multiSurface.ChildNodes
+                             .OfType<XmlElement>()
+                             .Where(
+                                 static element =>
+                                     element.LocalName ==
+                                     "surfaceMember"))
+                {
+                    XmlElement? geometry =
+                        surfaceMember.ChildNodes
+                            .OfType<XmlElement>()
+                            .FirstOrDefault();
+
+                    if (geometry is null)
+                        continue;
+
+                    XmlAttribute? idAttribute =
+                        GetAttributeByLocalName(
+                            geometry,
+                            "id");
+
+                    if (idAttribute is null ||
+                        string.IsNullOrWhiteSpace(
+                            idAttribute.Value))
+                    {
+                        continue;
+                    }
+
+                    geometryIds.Add(idAttribute.Value);
+                }
+            }
+
+            if (geometryIds.Count == 0)
+            {
+                if (oldLod2Solid is not null)
+                {
+                    targetElement.RemoveChild(oldLod2Solid);
+                }
+
+                return;
+            }
+
+            if (geometryIds.Count == 0)
+                return;
+
+            string buildingPrefix =
+                targetElement.Prefix;
+
+            string buildingNamespace =
+                targetElement.NamespaceURI;
+
+            XmlElement newLod2Solid =
+                document.CreateElement(
+                    buildingPrefix,
+                    "lod2Solid",
+                    buildingNamespace);
+
+            XmlElement newSolid =
+                document.CreateElement(
+                    "gml",
+                    "Solid",
+                    GmlNamespace);
+
+            // Vorhandene Solid-Attribute wie srsName
+            // und srsDimension erhalten.
+            if (oldSolid is not null)
+            {
+                foreach (XmlAttribute attribute
+                         in oldSolid.Attributes)
+                {
+                    if (attribute.NamespaceURI.Length != 0)
+                        continue;
+
+                    newSolid.SetAttribute(
+                        attribute.Name,
+                        attribute.Value);
+                }
+            }
+
+            XmlElement exterior =
+                document.CreateElement(
+                    "gml",
+                    "exterior",
+                    GmlNamespace);
+
+            XmlElement compositeSurface =
+                document.CreateElement(
+                    "gml",
+                    "CompositeSurface",
+                    GmlNamespace);
+
+            foreach (string geometryId in geometryIds)
+            {
+                XmlElement surfaceMember =
+                    document.CreateElement(
+                        "gml",
+                        "surfaceMember",
+                        GmlNamespace);
+
+                XmlAttribute hrefAttribute =
+                    document.CreateAttribute(
+                        "xlink",
+                        "href",
+                        XLinkNamespace);
+
+                hrefAttribute.Value =
+                    $"#{geometryId}";
+
+                surfaceMember.SetAttributeNode(
+                    hrefAttribute);
+
+                compositeSurface.AppendChild(
+                    surfaceMember);
+            }
+
+            exterior.AppendChild(compositeSurface);
+            newSolid.AppendChild(exterior);
+            newLod2Solid.AppendChild(newSolid);
+            if (oldLod2Solid is not null)
+            {
+                // Ersetzt den alten Knoten exakt an seiner bisherigen Position.
+                targetElement.ReplaceChild(
+                    newLod2Solid,
+                    oldLod2Solid);
+            }
+            else
+            {
+                // Falls vorher kein lod2Solid vorhanden war:
+                // wie bisher am Ende einfügen.
+                targetElement.AppendChild(
+                    newLod2Solid);
             }
         }
     }
