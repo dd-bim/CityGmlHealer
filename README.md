@@ -77,15 +77,12 @@ Projekt x64 als einzige Plattform; `-p:Platform=x64` gehört deshalb an jeden `d
 ### Ausführen
 
 ```powershell
-dotnet run --project citygml2sqlite -- "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
+dotnet run --project CityGmlHealerApp -- "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
 ```
 
-Die Argumente hinter `--` ersetzen dabei die Startargumente aus
-`citygml2sqlite/Properties/launchSettings.json`. Ein `dotnet run` **ohne** eigene Argumente greift
-dagegen auf dieses Profil zurück und verarbeitet den dort eingetragenen Ordner — dessen vorhandene
-`BuildingParts.db` dabei ersetzt wird.
+Ist ein Profil in `CityGmlHealerApp/Properties/launchSettings.json` vorhanden, werden automatisch die dort hinterlegten Startargumente verwendet. Um stattdessen die Startargumente hinter `--` zu nutzen muss zusätzlich `--no-launch-profile` hinzugefügt werden.
 
-Oder direkt die gebaute `citygml2sqlite.exe`:
+Alternativ die gebaute `CityGmlHealerApp.exe` im Folder `.\CityGmlHealerApp\bin\Debug` bzw. `Release`:
 
 ```powershell
 .\CityGmlHealerApp.exe "C:\gml-data" --decimals=3 --point-threshold=0.1 --plane-threshold=0.01 --functions=1000,1100
