@@ -2,9 +2,9 @@
 
 CityGmlHealer liest CityGML-Dateien (LOD2-Gebäudemodelle, getestete Versionen 1.0, 2.0 und 3.0),
 „heilt" fehlerhafte Gebäudegeometrien (Lücken, doppelte Punkte, degenerierte Polygone,
-nicht-planare Flächen) zu **validen, geschlossenen Solids** und schreibt das Ergebnis in eine
-SQLite-Datenbank (`BuildingParts.db` im Eingabeordner). Geheilt wird immer ein ganzes `Building`
-mit allen seinen `BuildingParts` in einem Zug.
+nicht-planare Flächen) zu **validen, geschlossenen Solids**, schreibt das Ergebnis in eine
+SQLite-Datenbank (`BuildingParts.db` im Eingabeordner) und erzuegt eine geheilte Ausgabedatei "xxx_healed.gml". 
+Geheilt wird immer ein ganzes `Building` mit allen seinen `BuildingParts` in einem Zug.
 
 ## Designziele
 
