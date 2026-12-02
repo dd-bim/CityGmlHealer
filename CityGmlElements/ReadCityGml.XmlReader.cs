@@ -312,29 +312,68 @@ public static partial class ReadCityGml
         int posListIndex, List<QualityIssue> geometryIssues)
     {
         string? posListText = null;
+        List<string> posElements = new List<string>();
         int depth = reader.Depth;
         if (!reader.IsEmptyElement)
         {
             while (reader.Read())
             {
                 if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == depth) break;
-                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "posList"
-                    || posListText is not null)
-                    continue;
-                posListText = ReadElementText(reader);
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    if (reader.LocalName == "posList" && posListText is null)
+                    {
+                        posListText = ReadElementText(reader);
+                    }
+                    else if (reader.LocalName == "pos" && reader.HasAttributes)
+                    {
+                        string? srsDim = reader.GetAttribute("srsDimension");
+                        if (srsDim is not null && int.TryParse(srsDim, out int dim) && dim >= 2)
+                        {
+                            string posText = ReadElementText(reader);
+                            posElements.Add(posText);
+                        }
+                    }
+                }
             }
         }
         var target = new GeometryTarget(GeometryTargetKind.PosList, surfaceId,
             surfaceIndex, geometryIndex, posListIndex);
         string? errorCode = null;
-        if (string.IsNullOrWhiteSpace(posListText)
-            || !PosList.TryParsePosList(in precision, posListText, geometry.Points, out errorCode,
-                out bool closureAdjusted, ref geometry.Min, ref geometry.Max))
+        bool closureAdjusted = false;
+        // parsing <gml:posList> 
+        if (!string.IsNullOrWhiteSpace(posListText))
         {
-            string code = errorCode ?? QualityCodes.XmlInvalidPosList;
-            var issue = new QualityIssue(code, QualitySeverity.Error, QualityStage.Import, target, []);
-            geometryIssues.Add(new QualityIssue(QualityCodes.GeometryInvalidPosList,
-                QualitySeverity.Error, QualityStage.Import, target, [new("cause", code)]));
+            if (!PosList.TryParsePosList(in precision, posListText, geometry.Points, out errorCode,
+                out closureAdjusted, ref geometry.Min, ref geometry.Max))
+            {
+                string code = errorCode ?? QualityCodes.XmlInvalidPosList;
+                var issue = new QualityIssue(code, QualitySeverity.Error, QualityStage.Import, target, []);
+                geometryIssues.Add(new QualityIssue(QualityCodes.GeometryInvalidPosList,
+                    QualitySeverity.Error, QualityStage.Import, target, [new("cause", code)]));
+                geometry.PosListPointOffsets.Add(geometry.Points.Count);
+                return new PosList(new QualityResult(ValidationStatus.Invalid, [issue], []));
+            }
+        }
+        else if (posElements.Count > 0)
+        {
+            string combinedPosList = string.Join(" ", posElements);
+            if (!PosList.TryParsePosList(in precision, combinedPosList, geometry.Points, out errorCode,
+                out closureAdjusted, ref geometry.Min, ref geometry.Max))
+            {
+                string code = errorCode ?? QualityCodes.XmlInvalidPosList;
+                var issue = new QualityIssue(code, QualitySeverity.Error, QualityStage.Import, target, []);
+                geometryIssues.Add(new QualityIssue(QualityCodes.GeometryInvalidPosList,
+                    QualitySeverity.Error, QualityStage.Import, target, [new("cause", code)]));
+                geometry.PosListPointOffsets.Add(geometry.Points.Count);
+                return new PosList(new QualityResult(ValidationStatus.Invalid, [issue], []));
+            }
+        }
+        else
+        {
+            var issue = new QualityIssue(QualityCodes.XmlInvalidPosList, QualitySeverity.Error,
+                QualityStage.Import, target, []);
+            geometryIssues.Add(issue);
             geometry.PosListPointOffsets.Add(geometry.Points.Count);
             return new PosList(new QualityResult(ValidationStatus.Invalid, [issue], []));
         }
