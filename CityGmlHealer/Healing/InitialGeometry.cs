@@ -22,32 +22,50 @@ public sealed record SurfacePolygonData(VertexRing Exterior, VertexRing[] Holes)
 /// </summary>
 public sealed record SurfaceRingData(Plane Plane, SurfacePolygonData[] Polygons, SurfaceType EffectiveSurfaceType);
 
+public sealed record PreparedSurfaceUnit(
+    int OriginBuildingPartIndex,
+    int SourceSurfaceIndex,
+    int SourceGeometryIndex,
+    int SourcePosListIndex,
+    SurfaceType EffectiveSurfaceType,
+    SurfaceRingData Data);
+
 /// <summary>
 /// Phase 1 verwendet genau eine globale 3D-Deduplizierung für das GESAMTE Building (alle seine
 /// BuildingParts teilen seit dem Building-weiten Anchor-Umbau ohnehin schon ein gemeinsames
 /// Koordinatensystem, siehe <see cref="Building"/>-Typ-Doku). Das ursprüngliche Punktarray bleibt
 /// unverändert; Ringtopologie und Plane-Fit verwenden ausschließlich die deterministischen
-/// virtuellen Vertex-IDs der globalen Abbildung. <c>perSurfaceRings</c> ist über einen GLOBALEN,
-/// Building-weiten Flächenindex adressiert (<see cref="Building.BuildingPartSurfaceOffsets"/>), nicht
-/// mehr über den lokalen Index innerhalb eines einzelnen Teils.
+/// virtuellen Vertex-IDs der globalen Abbildung. Jede vorbereitete Einheit besitzt genau eine
+/// planare <see cref="SurfaceRingData"/> und bewahrt ihre Surface-, Geometrie- und PosList-Quelle.
 /// </summary>
 public static class InitialGeometry
 {
-    public static bool TryPrepare(in Precision precision, Building building,
-        SolidMesh mesh, out SurfaceRingData?[] perSurfaceRings)
+    public static bool TryPrepare(
+        in Precision precision,
+        Building building,
+        SolidMesh mesh,
+        out List<PreparedSurfaceUnit> preparedUnits)
     {
         var surfaceOffsets = building.BuildingPartSurfaceOffsets();
-        perSurfaceRings = new SurfaceRingData?[surfaceOffsets[^1]];
 
-        if (!Deduplication.TryCreateMapping(building.Points, precision.Decimals, precision.PointThreshold,
-            out var vertexMap))
+        preparedUnits = [];
+
+        if (!Deduplication.TryCreateMapping(
+                building.Points,
+                precision.Decimals,
+                precision.PointThreshold,
+                out var vertexMap))
+        {
             return false;
+        }
+
         mesh.SetVertexMap(vertexMap);
 
         for (int partIndex = 0; partIndex < building.BuildingParts.Length; partIndex++)
         {
             var buildingPart = building.BuildingParts[partIndex];
             int pointOffset = building.BuildingPartPointOffsets[partIndex];
+
             int globalSurfaceBase = surfaceOffsets[partIndex];
             var surfaces = buildingPart.Surfaces;
 
@@ -56,58 +74,115 @@ public static class InitialGeometry
                 var surface = surfaces[localSurfaceIndex];
                 if (!surface.Quality.IsValid) continue;
 
-                var surfaceGeometry = surface.Geometry;
-                var posLists = surfaceGeometry.PosLists;
-                if (!surfaceGeometry.Quality.IsValid || posLists.Length == 0) continue;
+                int sourceSurfaceIndex = globalSurfaceBase + localSurfaceIndex;
 
-                var fitIndices = new BitSet();
-                var sourceIndices = new BitSet();
-                int posListStart = buildingPart.SurfacePosListIndices[localSurfaceIndex];
-                bool isTriangulated = surfaceGeometry.GeometryType == GeometryType.TriangulatedSurface;
-                var polygons = new List<SurfacePolygonData>(isTriangulated ? posLists.Length : 1);
+                // GeometryPosListIndices adressiert den Anfang
+                // aller Geometrien dieser Surface.
+                int posListStart = buildingPart.GeometryPosListIndices[localSurfaceIndex];
 
-                if (isTriangulated)
+                for (int geometryIndex = 0; geometryIndex < surface.Geometries.Count; geometryIndex++)
                 {
-                    // Jede PosList ist ein eigenständiges Dreieck ohne Außen-/Loch-Hierarchie -- anders
-                    // als beim klassischen Polygon unten wird JEDE gültige PosList eine eigene
-                    // SurfacePolygonData.
-                    for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
+                    var surfaceGeometry = surface.Geometries[geometryIndex];
+
+                    var posLists = surfaceGeometry.PosLists;
+
+                    // Dieser Wert bleibt während der Verarbeitung
+                    // dieser Geometrie unverändert.
+                    int geometryPosListStart = posListStart;
+
+                    // Genau EINMAL zur nächsten Geometrie weiterschalten.
+                    posListStart += posLists.Length;
+
+                    if (!surfaceGeometry.Quality.IsValid || posLists.Length == 0)
+                        continue;
+
+                    bool isTriangulated = surfaceGeometry.GeometryType == GeometryType.TriangulatedSurface;
+                    if (isTriangulated)
                     {
-                        if (!TryCollectRing(buildingPart, vertexMap, posLists, posListStart, localPosList,
-                            pointOffset, fitIndices, sourceIndices, out var ring))
-                            continue;
-                        polygons.Add(new SurfacePolygonData(ring, []));
+                        // Jede PosList ist ein eigenes Dreieck.
+                        // Jedes Dreieck erhält deshalb eine eigene Ebene
+                        // und eine eigene PreparedSurfaceUnit.
+                        for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
+                        {
+                            var fitIndices = new BitSet();
+                            var sourceIndices = new BitSet();
+
+                            if (!TryCollectRing(buildingPart, vertexMap, posLists, geometryPosListStart,
+                                    localPosList, pointOffset, fitIndices, sourceIndices, out var ring))
+                                continue;
+
+                            if (!TryFitPlane(surface.SurfaceType, in precision, building.Points, fitIndices,
+                                    sourceIndices, out var plane, out var effectiveType))
+                                continue;
+
+                            var data = new SurfaceRingData(
+                                plane,
+                                [new SurfacePolygonData(ring, [])],
+                                effectiveType);
+
+                            preparedUnits.Add(
+                            new PreparedSurfaceUnit(
+                                OriginBuildingPartIndex: partIndex,
+                                SourceSurfaceIndex: sourceSurfaceIndex,
+                                SourceGeometryIndex: geometryIndex,
+                                SourcePosListIndex: localPosList,
+                                EffectiveSurfaceType: effectiveType,
+                                Data: data));
+                        }
+
+                        continue;
                     }
-                }
-                else
-                {
-                    // PosLists[0] ist gemäß GML-Polygonmodell der Exterior-Ring. Ohne ihn darf ein
-                    // Interior-Ring niemals versehentlich zum Außenring werden.
+
+                    // Klassische Polygon-Geometrie:
+                    // PosLists[0] = Exterior-Ring
+                    // PosLists[1..] = Interior-Rings/Löcher
                     if (!posLists[0].Quality.IsValid)
                         continue;
-                    int exteriorStart = buildingPart.PosListPointIndices[posListStart];
-                    int exteriorEnd = buildingPart.PosListPointIndices[posListStart + 1];
+
+                    int exteriorStart = buildingPart.PosListPointIndices[geometryPosListStart];
+
+                    int exteriorEnd = buildingPart.PosListPointIndices[geometryPosListStart + 1];
+
                     if (exteriorEnd - exteriorStart < 3)
                         continue;
 
+                    var fitIndicesPolygon = new BitSet();
+                    var sourceIndicesPolygon = new BitSet();
                     var polygonRings = new List<VertexRing>(posLists.Length);
                     for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
                     {
-                        if (!TryCollectRing(buildingPart, vertexMap, posLists, posListStart, localPosList,
-                            pointOffset, fitIndices, sourceIndices, out var ring))
+                        if (!TryCollectRing(buildingPart, vertexMap, posLists, geometryPosListStart,
+                                localPosList, pointOffset, fitIndicesPolygon, sourceIndicesPolygon,
+                                out var ring))
                             continue;
                         polygonRings.Add(ring);
                     }
-                    if (polygonRings.Count > 0)
-                        polygons.Add(new SurfacePolygonData(polygonRings[0], [.. polygonRings.Skip(1)]));
-                }
 
-                if (polygons.Count == 0 || fitIndices.Count < 3) continue;
-                if (!TryFitPlane(surface.SurfaceType, in precision, building.Points,
-                    fitIndices, sourceIndices, out var plane, out var effectiveType))
-                    continue;
-                perSurfaceRings[globalSurfaceBase + localSurfaceIndex] =
-                    new SurfaceRingData(plane, [.. polygons], effectiveType);
+                    if (polygonRings.Count == 0)
+                        continue;
+
+                    if (!TryFitPlane(surface.SurfaceType, in precision, building.Points, fitIndicesPolygon,
+                            sourceIndicesPolygon, out var polygonPlane, out var polygonEffectiveType))
+                        continue;
+
+                    var polygonData = new SurfaceRingData(
+                        polygonPlane,
+                        [
+                            new SurfacePolygonData(
+                            polygonRings[0],
+                            [.. polygonRings.Skip(1)])
+                        ],
+                        polygonEffectiveType);
+
+                    preparedUnits.Add(
+                        new PreparedSurfaceUnit(
+                            OriginBuildingPartIndex: partIndex,
+                            SourceSurfaceIndex: sourceSurfaceIndex,
+                            SourceGeometryIndex: geometryIndex,
+                            SourcePosListIndex: 0,
+                            EffectiveSurfaceType: polygonEffectiveType,
+                            Data: polygonData));
+                }
             }
         }
 

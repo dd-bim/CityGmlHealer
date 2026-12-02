@@ -165,7 +165,7 @@ public static partial class ReadCityGml
     private static void AddBuildingPartStructureIssues(Surface[] surfaces, string id, List<QualityIssue> issues)
     {
         int validCount = 0;
-        int wallCount = 0;
+        bool hasWall = false;
         bool hasGround = false;
         bool hasRoof = false;
         foreach (var surface in surfaces)
@@ -176,7 +176,7 @@ public static partial class ReadCityGml
             {
                 case SurfaceType.Ground: hasGround = true; break;
                 case SurfaceType.Roof: hasRoof = true; break;
-                case SurfaceType.Wall: wallCount++; break;
+                case SurfaceType.Wall: hasWall = true; break;
             }
         }
         if (validCount == 0) issues.Add(Issue(QualityCodes.BuildingPartNoValidSurfaces, GeometryTargetKind.BuildingPart, id));
@@ -184,7 +184,7 @@ public static partial class ReadCityGml
             issues.Add(Issue(QualityCodes.BuildingPartMissingGround, GeometryTargetKind.BuildingPart, id));
         if (!hasRoof)
             issues.Add(Issue(QualityCodes.BuildingPartMissingRoof, GeometryTargetKind.BuildingPart, id));
-        if (wallCount < 3)
+        if (!hasWall)
             issues.Add(Issue(QualityCodes.BuildingPartTooFewWalls, GeometryTargetKind.BuildingPart, id));
     }
 

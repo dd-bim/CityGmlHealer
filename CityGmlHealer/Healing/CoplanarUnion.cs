@@ -183,7 +183,8 @@ internal static class CoplanarUnion
             return true; // Entfernung als unsicher verworfen -- beide Flächen bleiben unverändert.
 
         if (log is not null)
-            log.SurfaceMerges.Add((outer.SourceSurfaceIndex, inner.SourceSurfaceIndex));
+            if (outer.SourceSurfaceIndex != inner.SourceSurfaceIndex)
+                log.SurfaceMerges.Add((outer.SourceSurfaceIndex, inner.SourceSurfaceIndex));
         removed = true;
         return true;
     }
@@ -501,7 +502,8 @@ internal static class CoplanarUnion
         transaction.Commit();
         if (log is not null)
             foreach (var block in absorbed)
-                log.SurfaceMerges.Add((survivor.SourceSurfaceIndex, block.SourceSurfaceIndex));
+                if (survivor.SourceSurfaceIndex != block.SourceSurfaceIndex)
+                    log.SurfaceMerges.Add((survivor.SourceSurfaceIndex, block.SourceSurfaceIndex));
         return true;
     }
 

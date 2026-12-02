@@ -97,8 +97,8 @@ internal static class SolidValidation
 
         for (int surfaceIndex = 0; surfaceIndex < part.Surfaces.Length; surfaceIndex++)
         {
-            int posListStart = part.SurfacePosListIndices[surfaceIndex];
-            int posListEnd = part.SurfacePosListIndices[surfaceIndex + 1];
+            int posListStart = part.GeometryPosListIndices[surfaceIndex];
+            int posListEnd = part.GeometryPosListIndices[surfaceIndex + 1];
             for (int posList = posListStart; posList < posListEnd; posList++)
             {
                 int start = part.PosListPointIndices[posList];
@@ -206,13 +206,12 @@ internal static class SolidValidation
                 return false;
             };
 
-        for (int i = 0; i < part.Surfaces.Length; i++)
+        foreach (var (surface, _, geometry, i) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
         {
-            var surface = part.Surfaces[i];
-            if (surface.Geometry.GeometryType != GeometryType.Polygon) continue;
+            if (geometry.GeometryType != GeometryType.Polygon) continue;
 
-            int posListStart = part.SurfacePosListIndices[i];
-            int posListEnd = part.SurfacePosListIndices[i + 1];
+            int posListStart = part.GeometryPosListIndices[i];
+            int posListEnd = part.GeometryPosListIndices[i + 1];
             if (posListEnd <= posListStart) continue;
 
             // Der Startwert der Ebene wird NUR aus dem Außenring (erster PosList) bestimmt -- ein
@@ -554,13 +553,12 @@ internal static class SolidValidation
         testPoints = [];
         var points = part.Points.Span;
 
-        for (int i = 0; i < part.Surfaces.Length; i++)
+        foreach (var (surface, _, geometry, i) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
         {
-            var surface = part.Surfaces[i];
-            int posListStart = part.SurfacePosListIndices[i];
-            int posListEnd = part.SurfacePosListIndices[i + 1];
+            int posListStart = part.GeometryPosListIndices[i];
+            int posListEnd = part.GeometryPosListIndices[i + 1];
 
-            if (surface.Geometry.GeometryType == GeometryType.TriangulatedSurface)
+            if (geometry.GeometryType == GeometryType.TriangulatedSurface)
             {
                 for (int p = posListStart; p < posListEnd; p++)
                 {

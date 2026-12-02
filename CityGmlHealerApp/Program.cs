@@ -621,7 +621,7 @@ internal class Program
                 if (metrics is not null) metrics.SourceObjFiles++;
             }
 #if DEBUG
-            Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}{(writeObj ? "" : " (--obj nicht gesetzt, uebersprungen)")}");
+            //Console.WriteLine($"    OBJ source [{partObjIndex}]: {partLabel}{(writeObj ? "" : " (--obj nicht gesetzt, uebersprungen)")}");
 #endif
         }
 
@@ -758,10 +758,8 @@ internal class Program
         BuildingPart part, ValidationStatus status, QualityIssue[] additionalIssues)
     {
         var surfaces = new Surface[part.Surfaces.Length];
-        for (int surfaceIndex = 0; surfaceIndex < part.Surfaces.Length; surfaceIndex++)
+        foreach(var (sourceSurface, surfaceIndex, sourceGeometry, _) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
         {
-            var sourceSurface = part.Surfaces[surfaceIndex];
-            var sourceGeometry = sourceSurface.Geometry;
             var posLists = new PosList[sourceGeometry.PosLists.Length];
             for (int posListIndex = 0; posListIndex < posLists.Length; posListIndex++)
             {
@@ -774,11 +772,11 @@ internal class Program
             surfaces[surfaceIndex] = sourceSurface with
             {
                 Quality = ForceInvalid(sourceSurface.Quality, status),
-                Geometry = sourceGeometry with
+                    Geometries = new List<SurfaceGeometry> { sourceGeometry with
                 {
                     Quality = ForceInvalid(sourceGeometry.Quality, status),
                     PosLists = posLists,
-                },
+                } },
             };
         }
 

@@ -169,8 +169,7 @@ public static partial class ReadCityGml
         string surfaceId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
             $"surface_{surfaceIndex}", GeometryTargetKind.Surface, issues, repairs);
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal);
-        SurfaceGeometry? surfaceGeometry = null;
-        int extraGeometryCount = 0;
+        List<SurfaceGeometry> surfaceGeometries = new List<SurfaceGeometry>();
         int depth = reader.Depth;
         if (!reader.IsEmptyElement)
         {
@@ -183,48 +182,28 @@ public static partial class ReadCityGml
                     ReadAttribute(reader, attributes);
                 else if (reader.LocalName == "Polygon")
                 {
-                    // Reale Daten enthalten immer genau ein Polygon je Surface (Solid-Validierungs-
-                    // Invariante 4 verlangt das ohnehin von der Ausgabe). Ein weiteres Vorkommen wird
-                    // NICHT gelesen (kein Punkt-/Ring-Seiteneffekt auf den Accumulator), sondern nur
-                    // als Qualitätsproblem vermerkt; das erste Polygon bleibt maßgeblich.
-                    if (surfaceGeometry is null)
-                        surfaceGeometry = ReadPolygon(in precision, reader, geometry, surfaceId, surfaceIndex);
-                    else
-                    {
-                        extraGeometryCount++;
-                        SkipElement(reader);
-                    }
+                    surfaceGeometries.Add(ReadPolygon(in precision, reader, geometry, surfaceId, surfaceIndex));
                 }
                 else if (reader.LocalName == "TriangulatedSurface")
                 {
-                    if (surfaceGeometry is null)
-                        surfaceGeometry = ReadTriangulatedSurface(in precision, reader, geometry, surfaceId, surfaceIndex);
-                    else
-                    {
-                        extraGeometryCount++;
-                        SkipElement(reader);
-                    }
+                    surfaceGeometries.Add(ReadTriangulatedSurface(in precision, reader, geometry, surfaceId, surfaceIndex));
                 }
             }
         }
 
-        if (extraGeometryCount > 0)
-            issues.Add(Issue(QualityCodes.SurfaceMultipleGeometriesIgnored, GeometryTargetKind.Surface,
-                surfaceId, surfaceIndex));
-
-        if (surfaceGeometry is null)
+        if (surfaceGeometries.Count() == 0)
         {
             issues.Add(Issue(QualityCodes.SurfaceNoValidGeometry, GeometryTargetKind.Surface,
                 surfaceId, surfaceIndex));
-            surfaceGeometry = new SurfaceGeometry($"{surfaceId}__polygon_0", QualityResult.Valid,
-                GeometryType.Polygon, []);
+            surfaceGeometries.Add(new SurfaceGeometry($"{surfaceId}__polygon_0", QualityResult.Valid,
+                GeometryType.Polygon, []));
         }
-        else if (!surfaceGeometry.Quality.IsValid)
+        else if (!surfaceGeometries.Any(x => x.Quality.IsValid))
             issues.Add(Issue(QualityCodes.SurfaceInvalidGeometry, GeometryTargetKind.Surface,
                 surfaceId, surfaceIndex));
 
         geometry.SurfacePosListOffsets.Add(geometry.PosListPointOffsets.Count - 1);
-        return new Surface(type, surfaceId, attributes, CreateQuality(issues, repairs), surfaceGeometry);
+        return new Surface(type, surfaceId, attributes, CreateQuality(issues, repairs), surfaceGeometries );
     }
 
     private static SurfaceGeometry ReadPolygon(in Precision precision, XmlReader reader,

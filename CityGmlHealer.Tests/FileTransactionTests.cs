@@ -136,7 +136,7 @@ public sealed class FileTransactionTests
                     Array.Empty<Vector256<double>>(), [0], [0], []);
                 int partId = context.InsertPart(secondBuildingId, part);
                 var surface = new Surface(SurfaceType.Roof, "surface-1", [],
-                    QualityResult.Valid, new SurfaceGeometry("polygon-1", QualityResult.Valid, GeometryType.Polygon, []));
+                    QualityResult.Valid, [new SurfaceGeometry("polygon-1", QualityResult.Valid, GeometryType.Polygon, [])]);
                 int surfaceId = context.InsertSurface(partId, surface);
                 int geometryId = context.InsertGeometry(surfaceId, surface.Geometry);
                 context.InsertPosList(geometryId, 0, new PosList(QualityResult.Valid),
@@ -197,7 +197,7 @@ public sealed class FileTransactionTests
 
                 var posLists = new PosList[] { new(QualityResult.Valid), new(QualityResult.Valid) };
                 var geometry = new SurfaceGeometry("geometry-1", QualityResult.Valid, GeometryType.TriangulatedSurface, posLists);
-                var surface = new Surface(SurfaceType.Roof, "surface-1", [], QualityResult.Valid, geometry);
+                var surface = new Surface(SurfaceType.Roof, "surface-1", [], QualityResult.Valid, [geometry]);
                 var part = new BuildingPart("building-1", "part-1", [], QualityResult.Valid,
                     Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
                     new Vector256<double>[]

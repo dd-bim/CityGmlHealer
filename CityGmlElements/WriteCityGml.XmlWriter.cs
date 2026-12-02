@@ -146,10 +146,8 @@ public static partial class WriteCityGml
 
             int globalPosListIndex = 0;
 
-            foreach (Surface surface in part.Surfaces)
+            foreach (var (surface, geometry) in SurfaceExtensions.EnumerateSurfacesAndGeometries(part.Surfaces))
             {
-                SurfaceGeometry geometry = surface.Geometry;
-
                 if (!geometry.Quality.IsValid)
                 {
                     globalPosListIndex += geometry.PosLists.Length;

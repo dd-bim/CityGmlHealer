@@ -202,7 +202,7 @@ public static class ReadSqlite
                 surfaceGmlId,
                 new Dictionary<string, string>(),
                 surfaceQuality,
-                geometry.Geometry);
+                new List<SurfaceGeometry> { geometry.Geometry });
 
             surfaces.Add(new LoadedSurface(
                 surface,
@@ -455,7 +455,7 @@ public static class ReadSqlite
             Min: min,
             Max: max,
             Points: points.ToArray(),
-            SurfacePosListIndices: [.. surfacePosListIndices],
+            GeometryPosListIndices: [.. surfacePosListIndices],
             PosListPointIndices: [.. posListPointIndices],
             Surfaces: surfaces);
     }

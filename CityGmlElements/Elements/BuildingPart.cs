@@ -8,19 +8,19 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Dictionary<string, string> Attributes, QualityResult Quality,
     Vector256<double> Anchor, Vector256<double> Min, Vector256<double> Max,
     ReadOnlyMemory<Vector256<double>> Points,
-    int[] SurfacePosListIndices, int[] PosListPointIndices,
+    int[] GeometryPosListIndices, int[] PosListPointIndices,
     Surface[] Surfaces)
 {
     public bool IsValid => Quality.IsValid;
 
     public bool HasValidLayout()
     {
-        if (SurfacePosListIndices.Length != Surfaces.Length + 1 || SurfacePosListIndices[0] != 0)
+        if (GeometryPosListIndices.Length != Surfaces.Length + 1 || GeometryPosListIndices[0] != 0)
             return false;
-        int posListCount = Surfaces.Sum(static surface => surface.Geometry.PosLists.Length);
-        return SurfacePosListIndices[^1] == posListCount && PosListPointIndices.Length == posListCount + 1
+        int posListCount = Surfaces.Sum(static surface => surface.Geometries.Sum(static geometry => geometry.PosLists.Length));
+        return GeometryPosListIndices[^1] == posListCount && PosListPointIndices.Length == posListCount + 1
             && PosListPointIndices[0] == 0 && PosListPointIndices[^1] == Points.Length
-            && IsMonotonic(SurfacePosListIndices) && IsMonotonic(PosListPointIndices);
+            && IsMonotonic(GeometryPosListIndices) && IsMonotonic(PosListPointIndices);
     }
 
     private static bool IsMonotonic(int[] values)
@@ -66,26 +66,25 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
         }
 
         int globalPosList = 0;
-        foreach (var surface in Surfaces)
+        foreach (var (surface, geometry) in SurfaceExtensions.EnumerateSurfacesAndGeometries(Surfaces))
         {
-            var geometry = surface.Geometry;
-            if (geometry.Quality.IsValid && geometry.PosLists.Length > 0 && geometry.PosLists[0].Quality.IsValid)
-            {
-                if (geometry.GeometryType == GeometryType.TriangulatedSurface)
+                if (geometry.Quality.IsValid && geometry.PosLists.Length > 0 && geometry.PosLists[0].Quality.IsValid)
                 {
-                    // Jede PosList ist ein eigenes Dreieck -- eine eigene Face-Gruppe je PosList.
-                    for (int localPosList = 0; localPosList < geometry.PosLists.Length; localPosList++)
-                        if (geometry.PosLists[localPosList].Quality.IsValid)
-                            WriteFace($"{surface.SurfaceType}_{geometry.GmlId}__triangle_{localPosList + 1}",
-                                globalPosList + localPosList, numberBuffer);
+                    if (geometry.GeometryType == GeometryType.TriangulatedSurface)
+                    {
+                        // Jede PosList ist ein eigenes Dreieck -- eine eigene Face-Gruppe je PosList.
+                        for (int localPosList = 0; localPosList < geometry.PosLists.Length; localPosList++)
+                            if (geometry.PosLists[localPosList].Quality.IsValid)
+                                WriteFace($"{surface.SurfaceType}_{geometry.GmlId}__triangle_{localPosList + 1}",
+                                    globalPosList + localPosList, numberBuffer);
+                    }
+                    else
+                    {
+                        // Nur der Außenring (PosList 0) wird als Face geschrieben; OBJ kennt keine Löcher.
+                        WriteFace($"{surface.SurfaceType}_{geometry.GmlId}", globalPosList, numberBuffer);
+                    }
                 }
-                else
-                {
-                    // Nur der Außenring (PosList 0) wird als Face geschrieben; OBJ kennt keine Löcher.
-                    WriteFace($"{surface.SurfaceType}_{geometry.GmlId}", globalPosList, numberBuffer);
-                }
-            }
-            globalPosList += geometry.PosLists.Length;
+                globalPosList += geometry.PosLists.Length;
         }
         return true;
 

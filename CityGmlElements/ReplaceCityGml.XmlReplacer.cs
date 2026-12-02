@@ -195,8 +195,7 @@ namespace CityGmlElements
                         globalPosListIndex);
                 }
 
-                globalPosListIndex +=
-                    replacementSurface.Geometry.PosLists.Length;
+                globalPosListIndex += replacementSurface.Geometries.Sum(g => g.PosLists.Length);
             }
 
             RebuildLod2Solid(targetElement);
@@ -214,8 +213,7 @@ namespace CityGmlElements
                     sourceSurface,
                     elementsById);
 
-            int replacementPosListCount =
-                replacementSurface.Geometry.PosLists.Length;
+            int replacementPosListCount = replacementSurface.Geometries.Sum(g => g.PosLists.Length);
 
             if (existingPosLists.Count ==
                 replacementPosListCount)
@@ -906,19 +904,9 @@ namespace CityGmlElements
 
             int replacementIndex = 0;
 
-            for (int surfaceIndex = 0;
-                 surfaceIndex < replacementPart.Surfaces.Length;
-                 surfaceIndex++)
-            {
-                Surface surface =
-                    replacementPart.Surfaces[surfaceIndex];
-
-                SurfaceGeometry geometry =
-                    surface.Geometry;
-
-                for (int posListIndex = 0;
-                     posListIndex < geometry.PosLists.Length;
-                     posListIndex++)
+            foreach (var (surface, geometry) in SurfaceExtensions.EnumerateSurfacesAndGeometries(replacementPart.Surfaces))
+            { 
+                for (int posListIndex = 0; posListIndex < geometry.PosLists.Length; posListIndex++)
                 {
                     if (replacementIndex >= existingPosLists.Count)
                     {
@@ -927,13 +915,9 @@ namespace CityGmlElements
                             "als die bestehende XML-Struktur.");
                     }
 
-                    XmlElement existingPosList =
-                        (XmlElement)existingPosLists[replacementIndex++];
+                    XmlElement existingPosList = (XmlElement)existingPosLists[replacementIndex++];
 
-                    string coordinates =
-                        CreatePosListValue(
-                            replacementPart,
-                            posListIndex);
+                    string coordinates = CreatePosListValue(replacementPart, posListIndex);
 
                     existingPosList.InnerText = coordinates;
                 }
@@ -950,22 +934,11 @@ namespace CityGmlElements
 
             int globalPosListIndex = 0;
 
-            for (int surfaceIndex = 0;
-                 surfaceIndex < part.Surfaces.Length;
-                 surfaceIndex++)
+            foreach(var (surface, geometry) in SurfaceExtensions.EnumerateSurfacesAndGeometries(part.Surfaces))
             {
-                Surface surface =
-                    part.Surfaces[surfaceIndex];
-
-                SurfaceGeometry geometry =
-                    surface.Geometry;
-
-                if (!geometry.Quality.IsValid ||
-                    geometry.PosLists.Length == 0)
+                if (!geometry.Quality.IsValid || geometry.PosLists.Length == 0)
                 {
-                    globalPosListIndex +=
-                        geometry.PosLists.Length;
-
+                    globalPosListIndex += geometry.PosLists.Length;
                     continue;
                 }
 
@@ -979,8 +952,7 @@ namespace CityGmlElements
 
                 targetElement.AppendChild(boundedBy);
 
-                globalPosListIndex +=
-                    geometry.PosLists.Length;
+                globalPosListIndex += geometry.PosLists.Length;
             }
         }
 
@@ -1030,31 +1002,30 @@ namespace CityGmlElements
                     "MultiSurface",
                     GmlNamespace);
 
-            SurfaceGeometry geometry =
-                surface.Geometry;
-
-            if (geometry.GeometryType ==
-                GeometryType.Polygon)
+            foreach (var geometry in surface.Geometries)
             {
-                AppendPolygon(
-                    document,
-                    multiSurface,
-                    part,
-                    geometry.GmlId,
-                    globalPosListIndex,
-                    geometry.PosLists.Length);
+                if (geometry.GeometryType ==
+                    GeometryType.Polygon)
+                {
+                    AppendPolygon(
+                        document,
+                        multiSurface,
+                        part,
+                        geometry.GmlId,
+                        globalPosListIndex,
+                        geometry.PosLists.Length);
+                }
+                else
+                {
+                    AppendTriangulatedSurface(
+                        document,
+                        multiSurface,
+                        part,
+                        geometry.GmlId,
+                        globalPosListIndex,
+                        geometry.PosLists.Length);
+                }
             }
-            else
-            {
-                AppendTriangulatedSurface(
-                    document,
-                    multiSurface,
-                    part,
-                    geometry.GmlId,
-                    globalPosListIndex,
-                    geometry.PosLists.Length);
-            }
-
             multiSurfaceProperty.AppendChild(multiSurface);
             surfaceElement.AppendChild(multiSurfaceProperty);
             boundedBy.AppendChild(surfaceElement);

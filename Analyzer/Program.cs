@@ -95,6 +95,7 @@ internal class Program
                                 {
                                     var b = mesh.Blocks[idx];
                                     Console.WriteLine($"    block={idx} SourceSurfaceIndex={b.SourceSurfaceIndex} " +
+                                        $"SourceGeometryIndex={b.SourceGeometryIndex} SourcePosListIndex={b.SourcePosListIndex} " +
                                         $"GmlId={(b.SourceSurfaceIndex >= 0 ? part.Surfaces[b.SourceSurfaceIndex].GmlId : "n/a")} " +
                                         $"type={b.SurfaceType} planeNormal={b.Plane.Normal[0]:F3},{b.Plane.Normal[1]:F3},{b.Plane.Normal[2]:F3} " +
                                         $"triCount={b.TriangleIndices.Count}");

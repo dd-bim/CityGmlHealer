@@ -16,6 +16,8 @@ internal static class SurfaceBlockReplacementCommit
         {
             Index = new BlockId(mesh.Blocks.Count),
             SourceSurfaceIndex = original.SourceSurfaceIndex,
+            SourceGeometryIndex = original.SourceGeometryIndex,
+            SourcePosListIndex = original.SourcePosListIndex,
             SurfaceType = original.SurfaceType,
             Start = new TriangleId(mesh.TriangleCount),
             Plane = original.Plane,

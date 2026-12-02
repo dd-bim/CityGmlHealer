@@ -38,7 +38,7 @@ public sealed class HealingResultTests
     [TestMethod]
     public void InvalidLayoutIsDistinguishedFromPipelineFailure()
     {
-        var part = EmptyPart() with { SurfacePosListIndices = [] };
+        var part = EmptyPart() with { GeometryPosListIndices = [] };
         var building = Building.FromSingleBuildingPart(part);
 
         HealingResult result = Healer.Heal(in Precision, building);

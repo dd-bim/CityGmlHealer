@@ -439,7 +439,8 @@ public static partial class SurfaceMerge
         transaction.Commit();
         // Heilungsdokumentation: der Export uebersetzt das in RE_S_MERGED an der ueberlebenden
         // Surface (Quellindizes sind stabil, anders als Blockindizes; -1 = synthetisches Loch).
-        log?.SurfaceMerges.Add((primary.SourceSurfaceIndex, secondary.SourceSurfaceIndex));
+        if (primary.SourceSurfaceIndex != secondary.SourceSurfaceIndex)
+            log?.SurfaceMerges.Add((primary.SourceSurfaceIndex, secondary.SourceSurfaceIndex));
         return true;
     }
 

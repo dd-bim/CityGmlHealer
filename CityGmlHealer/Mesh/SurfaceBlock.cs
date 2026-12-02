@@ -38,6 +38,12 @@ public sealed class SurfaceBlock
     /// </summary>
     public int OriginBuildingPartIndex = -1;
 
+    /// <summary>Index der ursprünglichen Geometrie innerhalb von <c>Surface.Geometries</c>, oder <c>-1</c> für synthetische Blöcke.</summary>
+    public int SourceGeometryIndex = -1;
+
+    /// <summary>Index der ursprünglichen PosList innerhalb der Geometrie, oder <c>-1</c> für klassische Polygon-Geometrien und synthetische Blöcke.</summary>
+    public int SourcePosListIndex = -1;
+
     /// <summary>
     /// Gecachte Kopie des Flächentyps -- vermeidet die Indirektion über <c>BuildingPart.Surfaces[SourceSurfaceIndex]</c>
     /// (die für synthetische Löcher ohnehin ins Leere liefe). <c>HoleClosing</c> setzt den Typ domänen-

@@ -37,7 +37,7 @@ public sealed class ReadCityGmlTests
         Assert.HasCount(5, part.Surfaces);
         Assert.AreEqual("RoofSurface-attribute", part.Surfaces[1].Attributes["surface-class"]);
         Assert.HasCount(2, part.Surfaces[1].Geometry.PosLists);
-        CollectionAssert.AreEqual(new[] { 0, 1, 3, 4, 5, 6 }, part.SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 1, 3, 4, 5, 6 }, part.GeometryPosListIndices);
         CollectionAssert.AreEqual(new[] { 0, 4, 8, 12, 16, 20, 24 }, part.PosListPointIndices);
         Assert.HasCount(24, part.Points);
         Assert.AreEqual(5.0, part.Anchor[0]);
@@ -147,7 +147,7 @@ public sealed class ReadCityGmlTests
         Assert.HasCount(1, surface.Geometry.PosLists);
         Assert.IsTrue(surface.Quality.Issues.Any(
             static issue => issue.Code == QualityCodes.SurfaceMultipleGeometriesIgnored));
-        CollectionAssert.AreEqual(new[] { 0, 1 }, part.SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 1 }, part.GeometryPosListIndices);
         CollectionAssert.AreEqual(new[] { 0, 4 }, part.PosListPointIndices);
         Assert.HasCount(4, part.Points);
         Assert.IsTrue(part.HasValidLayout());
@@ -181,7 +181,7 @@ public sealed class ReadCityGmlTests
         Assert.AreEqual(GeometryType.TriangulatedSurface, geometryDto.GeometryType);
         Assert.HasCount(2, geometryDto.PosLists);
         Assert.IsTrue(geometryDto.PosLists.All(static posList => posList.Quality.IsValid));
-        CollectionAssert.AreEqual(new[] { 0, 2 }, part.SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 2 }, part.GeometryPosListIndices);
         CollectionAssert.AreEqual(new[] { 0, 3, 6 }, part.PosListPointIndices);
         Assert.HasCount(6, part.Points);
         Assert.IsTrue(part.HasValidLayout());

@@ -118,6 +118,7 @@ public static class SurfaceExport
         }
 
         var results = new List<BuildingPart>(componentBlocks.Count);
+        var componentCounters = new Dictionary<int, int>();
         for (int i = 0; i < componentBlocks.Count; i++)
         {
             var blocks = componentBlocks[i];
@@ -127,7 +128,7 @@ public static class SurfaceExport
 
             if (!TryBuildOnePart(
                 in precision, mesh, building, surfaceOffsets, primaryPart, blocks, partGmlId, i,
-                mergedAbsorbed, out var part, out failure))
+                mergedAbsorbed, componentCounters, out var part, out failure))
                 return false;
             results.Add(part);
         }
@@ -189,15 +190,23 @@ public static class SurfaceExport
 
         var absorbedInto = new Dictionary<int, int>();
         foreach (var (survivor, absorbed) in log.SurfaceMerges)
-            if (absorbed >= 0)
+            if (absorbed >= 0 && absorbed != survivor)
                 absorbedInto[absorbed] = survivor;
 
         var namesBySurvivor = new Dictionary<int, List<string>>();
         foreach (var (survivor, absorbed) in log.SurfaceMerges)
         {
             int finalSurvivor = survivor;
+            var visited = new HashSet<int>();
             while (absorbedInto.TryGetValue(finalSurvivor, out int next))
+            {
+                if (!visited.Add(finalSurvivor))
+                {
+                    finalSurvivor = visited.Min();
+                    break;
+                }
                 finalSurvivor = next;
+            }
             string name = absorbed < 0
                 ? "synthetic-hole"
                 : ResolveSourceSurface(building, surfaceOffsets, absorbed)?.GmlId
@@ -222,6 +231,7 @@ public static class SurfaceExport
         string? partGmlId,
         int outputPartIndex,
         Dictionary<int, string>? mergedAbsorbed,
+        Dictionary<int, int> componentCounters,
         out BuildingPart part,
         out SurfaceExportFailure failure)
     {
@@ -238,8 +248,6 @@ public static class SurfaceExport
         // ueber mehrere Bloecke derselben Ursprungs-Surface als auch ueber mehrere unabhaengige
         // Aussenringe INNERHALB eines Blocks. Der Schluessel ist der GLOBALE SourceSurfaceIndex, bleibt
         // also auch ueber mehrere BuildingParts hinweg eindeutig.
-        var componentCounters = new Dictionary<int, int>();
-
         foreach (var block in blocks)
         {
             if (block.BoundaryRingStarts.Count == 0)
@@ -270,12 +278,12 @@ public static class SurfaceExport
                 return false;
         }
 
-        var surfacePosListOffsets = new List<int>(surfaces.Count + 1) { 0 };
+        var geometryPosListOffsets = new List<int>(surfaces.Count + 1) { 0 };
         int posListOffset = 0;
-        foreach (var surface in surfaces)
+        foreach (var geometry in surfaces.SelectMany(surface => surface.Geometries).ToList())
         {
-            posListOffset += surface.Geometry.PosLists.Length;
-            surfacePosListOffsets.Add(posListOffset);
+            posListOffset += geometry.PosLists.Length;
+            geometryPosListOffsets.Add(posListOffset);
         }
 
         var repair = new RepairAction(QualityCodes.SurfacesChanged, RepairOutcome.Applied,
@@ -288,7 +296,7 @@ public static class SurfaceExport
             Min = min,
             Max = max,
             Points = points.ToArray(),
-            SurfacePosListIndices = [.. surfacePosListOffsets],
+            GeometryPosListIndices = [.. geometryPosListOffsets],
             PosListPointIndices = [.. ringPointOffsets],
             Surfaces = [.. surfaces],
         };
@@ -360,7 +368,7 @@ public static class SurfaceExport
             out string surfaceGmlId, out string geometryGmlId,
             out var attributes, out var quality);
         surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, quality,
-            new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.TriangulatedSurface, [.. posLists])));
+            new List<SurfaceGeometry> { new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.TriangulatedSurface, [.. posLists]) }));
         return true;
     }
 
@@ -500,8 +508,9 @@ public static class SurfaceExport
                 componentCounters, triangulated: false, mergedAbsorbed,
                 out string surfaceGmlId, out string geometryGmlId,
                 out var attributes, out var quality);
+            // TODO: Update Area Attribute
             surfaces.Add(new Surface(block.SurfaceType, surfaceGmlId, attributes, quality,
-                new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.Polygon, posLists)));
+                new List<SurfaceGeometry> { new SurfaceGeometry(geometryGmlId, QualityResult.Valid, GeometryType.Polygon, posLists) }));
         }
         return true;
     }

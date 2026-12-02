@@ -29,64 +29,69 @@ public static class SurfaceIngest
         in Precision precision,
         SolidMesh mesh,
         Building building,
-        SurfaceRingData?[] perSurfaceRings)
-        => TryIngestAll(in precision, mesh, building, perSurfaceRings, out _, out _);
+        IReadOnlyList<PreparedSurfaceUnit> preparedUnits)
+        => TryIngestAll(
+            in precision,
+            mesh,
+            building,
+            preparedUnits,
+            out _,
+            out _);
 
     /// <summary>
-    /// <paramref name="perSurfaceRings"/> ist über einen GLOBALEN, Building-weiten Flächenindex
-    /// adressiert (<see cref="Building.BuildingPartSurfaceOffsets"/>), ebenso wie
-    /// <paramref name="failedSurfaceIndex"/> im Fehlerfall -- die Rückübersetzung auf
-    /// (Teil, lokaler Index) für die Diagnose passiert zentral in <see cref="Healer"/>.
+    /// Verarbeitet jede vorbereitete planare Einheit als eigenen SurfaceBlock. Mehrere Einheiten
+    /// dürfen auf dieselbe ursprüngliche Surface zurückverweisen; ihre Geometrie- und PosList-Quelle
+    /// bleibt in <paramref name="failedUnit"/> beziehungsweise im SurfaceBlock erhalten.
     /// </summary>
     internal static bool TryIngestAll(
         in Precision precision,
         SolidMesh mesh,
         Building building,
-        SurfaceRingData?[] perSurfaceRings,
-        out int failedSurfaceIndex,
+        IReadOnlyList<PreparedSurfaceUnit> preparedUnits,
+        out PreparedSurfaceUnit? failedUnit,
         out SurfaceIngestFailure failure)
     {
-        failedSurfaceIndex = -1;
+        failedUnit = null;
         failure = default;
         var surfaceOffsets = building.BuildingPartSurfaceOffsets();
-        for (int partIndex = 0; partIndex < building.BuildingParts.Length; partIndex++)
+
+        foreach (var unit in preparedUnits)
         {
-            var surfaces = building.BuildingParts[partIndex].Surfaces;
-            int globalSurfaceBase = surfaceOffsets[partIndex];
-            for (int localSurfaceIndex = 0; localSurfaceIndex < surfaces.Length; localSurfaceIndex++)
+            var sourcePart = building.BuildingParts[unit.OriginBuildingPartIndex];
+            int localSurfaceIndex = unit.SourceSurfaceIndex -
+                surfaceOffsets[unit.OriginBuildingPartIndex];
+            var sourceSurface = sourcePart.Surfaces[localSurfaceIndex];
+            var data = unit.Data;
+
+            var block = new SurfaceBlock
             {
-                int si = globalSurfaceBase + localSurfaceIndex;
-                if (perSurfaceRings[si] is not { } data)
+                Index = new BlockId(mesh.Blocks.Count),
+                SourceSurfaceIndex = unit.SourceSurfaceIndex,
+                SourceGeometryIndex = unit.SourceGeometryIndex,
+                SourcePosListIndex = unit.SourcePosListIndex,
+                OriginBuildingPartIndex = unit.OriginBuildingPartIndex,
+                SurfaceType = data.EffectiveSurfaceType,
+                Start = new TriangleId(mesh.TriangleCount),
+                Plane = data.Plane,
+                ReclassifiedFromRoof = data.EffectiveSurfaceType != sourceSurface.SurfaceType,
+            };
+            AddFitGroup(block, data);
+            mesh.Blocks.Add(block);
+            int generatedVertexCount = mesh.GeneratedVertexCount;
+
+            if (!TryIngestOne(in precision, mesh, block, data, out failure))
+            {
+                if (failure.Reason is HealingFailureReason.TooFewUniqueVertices or HealingFailureReason.AllPointsCollinear
+                    or HealingFailureReason.EmptyWindingSurface)
+                {
+                    RollbackEmptyBlock(mesh, block, generatedVertexCount);
                     continue;
-
-                var block = new SurfaceBlock
-                {
-                    Index = new BlockId(mesh.Blocks.Count),
-                    SourceSurfaceIndex = si,
-                    OriginBuildingPartIndex = partIndex,
-                    SurfaceType = data.EffectiveSurfaceType,
-                    Start = new TriangleId(mesh.TriangleCount),
-                    Plane = data.Plane,
-                    ReclassifiedFromRoof = data.EffectiveSurfaceType != surfaces[localSurfaceIndex].SurfaceType,
-                };
-                AddFitGroup(block, data);
-                mesh.Blocks.Add(block);
-                int generatedVertexCount = mesh.GeneratedVertexCount;
-
-                if (!TryIngestOne(in precision, mesh, block, data, out failure))
-                {
-                    if (failure.Reason is HealingFailureReason.TooFewUniqueVertices or HealingFailureReason.AllPointsCollinear
-                        or HealingFailureReason.EmptyWindingSurface)
-                    {
-                        RollbackEmptyBlock(mesh, block, generatedVertexCount);
-                        continue;
-                    }
-                    failedSurfaceIndex = si;
-                    return false;
                 }
-                block.Count = mesh.TriangleCount - block.Start.Value;
-                SplitDisconnectedPatches(mesh, block);
+                failedUnit = unit;
+                return false;
             }
+            block.Count = mesh.TriangleCount - block.Start.Value;
+            SplitDisconnectedPatches(mesh, block);
         }
 
         return true;

@@ -400,16 +400,19 @@ public static class WriteSqlite
         {
             var surface = part.Surfaces[surfaceIndex];
             int surfaceId = context.InsertSurface(partId, surface);
-            int geometryId = context.InsertGeometry(surfaceId, surface.Geometry);
-            var posLists = surface.Geometry.PosLists;
-            int posListStart = part.SurfacePosListIndices[surfaceIndex];
-            for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
+            foreach (var geometry in surface.Geometries)
             {
-                int globalPosList = posListStart + localPosList;
-                int pointStart = part.PosListPointIndices[globalPosList];
-                int pointEnd = part.PosListPointIndices[globalPosList + 1];
-                context.InsertPosList(geometryId, localPosList, posLists[localPosList],
-                    FormatPosList(in precision, part.Points.Span.Slice(pointStart, pointEnd - pointStart), part.Anchor));
+                int geometryId = context.InsertGeometry(surfaceId, geometry);
+                var posLists = geometry.PosLists;
+                int posListStart = part.GeometryPosListIndices[surfaceIndex];
+                for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
+                {
+                    int globalPosList = posListStart + localPosList;
+                    int pointStart = part.PosListPointIndices[globalPosList];
+                    int pointEnd = part.PosListPointIndices[globalPosList + 1];
+                    context.InsertPosList(geometryId, localPosList, posLists[localPosList],
+                        FormatPosList(in precision, part.Points.Span.Slice(pointStart, pointEnd - pointStart), part.Anchor));
+                }
             }
         }
         return true;

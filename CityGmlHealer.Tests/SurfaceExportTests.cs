@@ -90,7 +90,7 @@ public sealed class SurfaceExportTests
         Assert.AreEqual(GeometryType.Polygon, componentSurface.Geometry.GeometryType);
         Assert.HasCount(1, first.Geometry.PosLists);
         Assert.HasCount(1, componentSurface.Geometry.PosLists);
-        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, exported[0].SurfacePosListIndices);
+        CollectionAssert.AreEqual(new[] { 0, 1, 2 }, exported[0].GeometryPosListIndices);
         Assert.IsTrue(exported[0].HasValidLayout());
     }
 

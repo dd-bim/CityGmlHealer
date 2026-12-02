@@ -90,24 +90,24 @@ public static class Healer
             var mesh = new SolidMesh(building.Points, building.Anchor);
 
             bool prepared;
-            SurfaceRingData?[] perSurfaceRings;
+            List<PreparedSurfaceUnit> preparedUnits;
             using (EnterPhase(HealingPhase.InitialGeometry, metrics, ref currentPhase))
-                prepared = InitialGeometry.TryPrepare(
-                    in precision, building, mesh, out perSurfaceRings);
+                prepared = InitialGeometry.TryPrepare( in precision, building, mesh, out preparedUnits);
             if (!prepared)
                 return HealingResult.FailureForBuilding(building, HealingStatus.Failed,
                     currentPhase, HealingFailureReason.InitialGeometryFailed);
 
             bool ingested;
-            int failedSurfaceIndex;
+            PreparedSurfaceUnit? failedUnit;
             SurfaceIngestFailure ingestFailure;
             using (EnterPhase(HealingPhase.SurfaceIngest, metrics, ref currentPhase))
                 ingested = SurfaceIngest.TryIngestAll(
-                    in precision, mesh, building, perSurfaceRings,
-                    out failedSurfaceIndex, out ingestFailure);
+                    in precision, mesh, building, preparedUnits,
+                    out failedUnit, out ingestFailure);
             if (!ingested)
             {
-                Building.TryResolveSurface(surfaceOffsets, failedSurfaceIndex,
+                var failed = failedUnit!;
+                Building.TryResolveSurface(surfaceOffsets, failed.SourceSurfaceIndex,
                     out int failedPartIndex, out int failedLocalSurfaceIndex);
                 var failedSurfaceGmlId = "unknown";
                 if ((uint)failedPartIndex < (uint)building.BuildingParts.Length)
@@ -116,7 +116,11 @@ public static class Healer
                     if ((uint)failedLocalSurfaceIndex < (uint)failedSurfaces.Length)
                         failedSurfaceGmlId = failedSurfaces[failedLocalSurfaceIndex].GmlId;
                 }
-                var details = new List<QualityParameter>(3);
+                var details = new List<QualityParameter>(5);
+                details.Add(new QualityParameter("geometryIndex", failed.SourceGeometryIndex.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)));
+                details.Add(new QualityParameter("posListIndex", failed.SourcePosListIndex.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture)));
                 if (ingestFailure.ElementIndex >= 0)
                     details.Add(new QualityParameter("elementIndex",
                         ingestFailure.ElementIndex.ToString(
@@ -274,9 +278,15 @@ public static class Healer
             using (EnterPhase(HealingPhase.SurfaceMerge, metrics, ref currentPhase))
                 while (true)
                 {
+                    int interiorRingCountBefore = mesh.Blocks.Sum(
+                        static block => block.InteriorBoundaryRingStarts.Count);
                     SurfaceMerge.MergeCoplanarNeighbors(in precision, mesh, log);
                     int absorbed = SurfaceMerge.AbsorbTouchingInteriors(in precision, mesh, log);
                     if (absorbed == 0)
+                        break;
+                    int interiorRingCountAfter = mesh.Blocks.Sum(
+                        static block => block.InteriorBoundaryRingStarts.Count);
+                    if (interiorRingCountAfter >= interiorRingCountBefore)
                         break;
                     Stitching.TryStitchAll(mesh, out List<Mesh.HalfEdgeId> remainingOpen, out var refreshFailure);
                     if (remainingOpen.Count == 0)
