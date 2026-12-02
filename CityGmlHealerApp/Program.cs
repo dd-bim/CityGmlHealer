@@ -299,10 +299,10 @@ internal class Program
                         buildingsUnchanged++;
                         return null;
                     }
-                    if (!replacement.IsValid)
+                    if (!options.ReplaceWithInvalids && !replacement.IsValid)
                     {
-                        buildingsSkipped++;
-                        return null;
+                      buildingsSkipped++;
+                      return null;
                     }
 
                     buildingsReplaced++;
@@ -759,25 +759,25 @@ internal class Program
     {
         var surfaces = new Surface[part.Surfaces.Length];
         foreach(var (sourceSurface, surfaceIndex, sourceGeometry, _) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
-        {
-            var posLists = new PosList[sourceGeometry.PosLists.Length];
-            for (int posListIndex = 0; posListIndex < posLists.Length; posListIndex++)
-            {
-                var sourcePosList = sourceGeometry.PosLists[posListIndex];
-                posLists[posListIndex] = sourcePosList with
+        { 
+                var posLists = new PosList[sourceGeometry.PosLists.Length];
+                for (int posListIndex = 0; posListIndex < posLists.Length; posListIndex++)
                 {
-                    Quality = ForceInvalid(sourcePosList.Quality, status),
-                };
-            }
-            surfaces[surfaceIndex] = sourceSurface with
-            {
-                Quality = ForceInvalid(sourceSurface.Quality, status),
+                    var sourcePosList = sourceGeometry.PosLists[posListIndex];
+                    posLists[posListIndex] = sourcePosList with
+                    {
+                        Quality = ForceInvalid(sourcePosList.Quality, status),
+                    };
+                }
+                surfaces[surfaceIndex] = sourceSurface with
+                {
+                    Quality = ForceInvalid(sourceSurface.Quality, status),
                     Geometries = new List<SurfaceGeometry> { sourceGeometry with
-                {
-                    Quality = ForceInvalid(sourceGeometry.Quality, status),
-                    PosLists = posLists,
-                } },
-            };
+                    {
+                        Quality = ForceInvalid(sourceGeometry.Quality, status),
+                        PosLists = posLists,
+                    } },
+                };
         }
 
         var issues = additionalIssues.Length == 0
@@ -827,7 +827,8 @@ internal class Program
                WriteObj: false,
                MaxParallelism: Math.Max(1, Environment.ProcessorCount - 2),
                Sqlite2Gml: false,
-               Gml2Sqlite: false);
+               Gml2Sqlite: false,
+               ReplaceWithInvalids: false);
 
         if (args.Length < 1)
         {
@@ -846,6 +847,7 @@ internal class Program
         int maxParallelism = Math.Max(1, Environment.ProcessorCount - 2);
         bool sqlite2gml = false;
         bool gml2sqlite = false;
+        bool replaceWithInvalids = false;
 
         for (int i = 1; i < args.Length; i++)
         {
@@ -899,6 +901,10 @@ internal class Program
             {
                 gml2sqlite = true;
             }
+            else if (arg.Equals("--replace-with-invalids", StringComparison.OrdinalIgnoreCase))
+            {
+                replaceWithInvalids = true;
+            }
             else if (arg.Equals("--help", StringComparison.OrdinalIgnoreCase))
             {
                 options = defaultOptions;
@@ -927,7 +933,8 @@ internal class Program
             WriteObj: writeObj,
             MaxParallelism: maxParallelism,
             Sqlite2Gml: sqlite2gml,
-            Gml2Sqlite: gml2sqlite);
+            Gml2Sqlite: gml2sqlite,
+            ReplaceWithInvalids: replaceWithInvalids);
 
         return !string.IsNullOrEmpty(gmlFolderPath);
     }
@@ -950,6 +957,7 @@ internal class Program
         Console.WriteLine("  --max-parallelism=<n>       Healing threads, alongside one reader and one writer thread (default: CPU count - 2; 1 = fully sequential).");
         Console.WriteLine("  --gml2sqlite                Convert CityGML folder to SQLite database.");
         Console.WriteLine("  --sqlite2gml                Convert SQLite database back to CityGML.");
+        Console.WriteLine("  --replace-with-invalids     Replace previous invalid buildings with still invalid geometry from Healer (default: false).");
         Console.WriteLine("  --help                      Show this help message.");
         Console.WriteLine();
         Console.WriteLine("Example:");
@@ -968,7 +976,8 @@ internal class Program
         bool WriteObj,
         int MaxParallelism,
         bool Gml2Sqlite,
-        bool Sqlite2Gml);
+        bool Sqlite2Gml,
+        bool ReplaceWithInvalids);
 
     private sealed class ProcessingContext
     {
