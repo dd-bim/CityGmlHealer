@@ -112,7 +112,8 @@ nach einem vollständig erfolgreichen Lauf durch atomares Umbenennen einer tempo
 | `--obj` | nein | Schreibt zusätzlich Wavefront-OBJ-Dateien in den Eingabeordner: `<GmlId>_source_<gml-datei>_<n>.obj` je Eingabe-`BuildingPart`, `<GmlId>_healed_<gml-datei>_<n>.obj` je erzeugtem Solid — in jeder Build-Konfiguration. **Standardmäßig aus**, da bei großen Batches spürbar langsamer, nur für die visuelle Kontrolle einzelner Läufe gedacht. Vorhandene `*.obj` im Eingabeordner werden zu Laufbeginn gelöscht. |
 | `--max-parallelism=<n>` | nein | Anzahl der Heil-Threads (Default: Kernzahl − 2). Lesen und Schreiben laufen zusätzlich auf je einem eigenen Thread. `1` erzwingt den durchgehend sequenziellen Weg ohne jede Nebenläufigkeit — der Vergleichsmaßstab für Determinismusprüfungen. |
 | `--gml2sqlite` | nein | erzeugt nur die geheilte Datenbank. Es findet kein Replacment der Geometrien in CityGML statt.|
-| `--sqlite2gml` | nein | führt nur das Replacement in den Eingabedateien durch, basierend auf einer bereits vorhandenen `BuildingParts.db`.
+| `--sqlite2gml` | nein | führt nur das Replacement in den Eingabedateien durch, basierend auf einer bereits vorhandenen `BuildingParts.db`. |
+| `--replace-with-invalids` | nein | Ersetzt bei einer nicht erfolgreichen Heilung das invalide Gebäude mit dem CityGmlHealer-Ergebnis, anderen Falls wir das original invalide Gebäude beibehalten. | 
 ### Beispiel mit allen Optionen
 
 ```powershell
