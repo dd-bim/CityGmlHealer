@@ -133,12 +133,12 @@ public sealed class FileTransactionTests
 
                 var part = new BuildingPart("building-2", "part-1", [], QualityResult.Valid,
                     Vector256<double>.Zero, Vector256<double>.Zero, Vector256<double>.Zero,
-                    Array.Empty<Vector256<double>>(), [0], [0], []);
+                    Array.Empty<Vector256<double>>(), [0, 0], [0], [0], []);
                 int partId = context.InsertPart(secondBuildingId, part);
                 var surface = new Surface(SurfaceType.Roof, "surface-1", [],
                     QualityResult.Valid, [new SurfaceGeometry("polygon-1", QualityResult.Valid, GeometryType.Polygon, [])]);
                 int surfaceId = context.InsertSurface(partId, surface);
-                int geometryId = context.InsertGeometry(surfaceId, surface.Geometry);
+                int geometryId = context.InsertGeometry(surfaceId, surface.Geometries[0]);
                 context.InsertPosList(geometryId, 0, new PosList(QualityResult.Valid),
                     "0 0 0 1 0 0 0 1 0");
                 Assert.AreEqual(1, partId);
@@ -205,7 +205,7 @@ public sealed class FileTransactionTests
                         Vector256.Create(0.0, 0.0, 5.0, 0.0), Vector256.Create(2.0, 0.0, 5.0, 0.0), Vector256.Create(2.0, 2.0, 5.0, 0.0),
                         Vector256.Create(3.0, 0.0, 5.0, 0.0), Vector256.Create(5.0, 0.0, 5.0, 0.0), Vector256.Create(5.0, 2.0, 5.0, 0.0),
                     },
-                    [0, 2], [0, 3, 6], [surface]);
+                    [0, 1], [0, 2], [0, 3, 6], [surface]);
                 Assert.IsTrue(part.HasValidLayout());
 
                 Assert.IsTrue(WriteSqlite.WriteToSqlite(in precision, context, buildingId, part));

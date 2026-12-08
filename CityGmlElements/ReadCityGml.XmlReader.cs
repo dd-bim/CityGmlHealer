@@ -12,7 +12,8 @@ public static partial class ReadCityGml
     private sealed class GeometryAccumulator
     {
         public readonly List<Vector256<double>> Points = new(64);
-        public readonly List<int> SurfacePosListOffsets = new(16) { 0 };
+        public readonly List<int> SurfaceGeometryOffsets = new(16) { 0 };
+        public readonly List<int> GeometryPosListOffsets = new(16) { 0 };
         public readonly List<int> PosListPointOffsets = new(16) { 0 };
         public readonly List<Surface> Surfaces = new(16);
         public Vector256<double> Min = Vector256.Create(double.MaxValue);
@@ -182,11 +183,11 @@ public static partial class ReadCityGml
                     ReadAttribute(reader, attributes);
                 else if (reader.LocalName == "Polygon")
                 {
-                    surfaceGeometries.Add(ReadPolygon(in precision, reader, geometry, surfaceId, surfaceIndex));
+                    surfaceGeometries.Add(ReadPolygon(in precision, reader, geometry, surfaceId, surfaceIndex, surfaceGeometries.Count()));
                 }
                 else if (reader.LocalName == "TriangulatedSurface")
                 {
-                    surfaceGeometries.Add(ReadTriangulatedSurface(in precision, reader, geometry, surfaceId, surfaceIndex));
+                    surfaceGeometries.Add(ReadTriangulatedSurface(in precision, reader, geometry, surfaceId, surfaceIndex, surfaceGeometries.Count()));
                 }
             }
         }
@@ -202,18 +203,21 @@ public static partial class ReadCityGml
             issues.Add(Issue(QualityCodes.SurfaceInvalidGeometry, GeometryTargetKind.Surface,
                 surfaceId, surfaceIndex));
 
-        geometry.SurfacePosListOffsets.Add(geometry.PosListPointOffsets.Count - 1);
+        foreach (var surfaceGeometry in surfaceGeometries)
+            geometry.GeometryPosListOffsets.Add(
+                geometry.GeometryPosListOffsets[^1] + surfaceGeometry.PosLists.Length);
+        geometry.SurfaceGeometryOffsets.Add(geometry.GeometryPosListOffsets.Count - 1);
         return new Surface(type, surfaceId, attributes, CreateQuality(issues, repairs), surfaceGeometries );
     }
 
     private static SurfaceGeometry ReadPolygon(in Precision precision, XmlReader reader,
-        GeometryAccumulator geometry, string surfaceId, int surfaceIndex)
+        GeometryAccumulator geometry, string surfaceId, int surfaceIndex, int geometryIndex)
     {
         var issues = new List<QualityIssue>();
         var repairs = new List<RepairAction>();
         var posLists = new List<PosList>(1);
         string polygonId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
-            $"{surfaceId}__polygon_0", GeometryTargetKind.SurfaceGeometry, issues, repairs);
+            $"{surfaceId}__polygon_{geometryIndex}", GeometryTargetKind.SurfaceGeometry, issues, repairs);
         bool exteriorSeen = false;
         int depth = reader.Depth;
         if (!reader.IsEmptyElement)
@@ -257,13 +261,13 @@ public static partial class ReadCityGml
     /// Hierarchie -- exakt das Gegenstück zum Export gelockerter Surfaces in <c>SurfaceExport</c>.
     /// </summary>
     private static SurfaceGeometry ReadTriangulatedSurface(in Precision precision, XmlReader reader,
-        GeometryAccumulator geometry, string surfaceId, int surfaceIndex)
+        GeometryAccumulator geometry, string surfaceId, int surfaceIndex, int geometryIndex)
     {
         var issues = new List<QualityIssue>();
         var repairs = new List<RepairAction>();
         var posLists = new List<PosList>();
         string geometryId = EnsureId(reader.GetAttribute("id", GmlNamespace)?.Trim(),
-            $"{surfaceId}__tin", GeometryTargetKind.SurfaceGeometry, issues, repairs);
+            $"{surfaceId}__tin_{geometryIndex}", GeometryTargetKind.SurfaceGeometry, issues, repairs);
         int depth = reader.Depth;
         int triangleIndex = 0;
         if (!reader.IsEmptyElement)
@@ -410,7 +414,8 @@ public static partial class ReadCityGml
         // teilt. Punkte/Min/Max bleiben hier bewusst in absoluten (UTM-)Koordinaten.
         return new BuildingPart(buildingId, partId, attributes, CreateQuality(issues, repairs),
             Vector256<double>.Zero, geometry.Min, geometry.Max, geometry.Points.ToArray(),
-            geometry.SurfacePosListOffsets.ToArray(), geometry.PosListPointOffsets.ToArray(), surfaces);
+            geometry.SurfaceGeometryOffsets.ToArray(), geometry.GeometryPosListOffsets.ToArray(),
+            geometry.PosListPointOffsets.ToArray(), surfaces);
     }
 
     private static void ReadAttribute(XmlReader reader, Dictionary<string, string> attributes)

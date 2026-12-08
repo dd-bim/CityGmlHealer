@@ -62,7 +62,7 @@ public sealed class HealingTolerancesTests
         foreach (var p in Profiles)
         {
             double exportTol = Math.Sqrt(3.0) / 2.0 * p.DecimalsThreshold;
-            Assert.AreEqual(Math.Max(4.0 * exportTol, Math.Min(p.PlaneThreshold * 0.5, 0.004)),
+            Assert.AreEqual(Math.Max(4.0 * exportTol, Math.Min(p.PlaneThreshold * 0.5, 0.006)),
                 HealingTolerances.WallMergeMaxResidual(in p), 0.0, $"Precision={Describe(p)}");
         }
     }

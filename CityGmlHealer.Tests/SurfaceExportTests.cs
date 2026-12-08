@@ -86,10 +86,10 @@ public sealed class SurfaceExportTests
         Assert.AreEqual("keep-me", first.Attributes["surface-class"]);
         Assert.AreEqual("multi-export_0_1_Face", componentSurface.GmlId);
         Assert.HasCount(0, componentSurface.Attributes);
-        Assert.AreEqual(GeometryType.Polygon, first.Geometry.GeometryType);
-        Assert.AreEqual(GeometryType.Polygon, componentSurface.Geometry.GeometryType);
-        Assert.HasCount(1, first.Geometry.PosLists);
-        Assert.HasCount(1, componentSurface.Geometry.PosLists);
+        Assert.AreEqual(GeometryType.Polygon, first.Geometries[0].GeometryType);
+        Assert.AreEqual(GeometryType.Polygon, componentSurface.Geometries[0].GeometryType);
+        Assert.HasCount(1, first.Geometries[0].PosLists);
+        Assert.HasCount(1, componentSurface.Geometries[0].PosLists);
         CollectionAssert.AreEqual(new[] { 0, 1, 2 }, exported[0].GeometryPosListIndices);
         Assert.IsTrue(exported[0].HasValidLayout());
     }

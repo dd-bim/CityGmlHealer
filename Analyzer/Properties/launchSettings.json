@@ -1,0 +1,15 @@
+{
+  "profiles": {
+    "Analyzer": {
+      "commandName": "Project",
+      "commandLineArgs": "3324590",
+      "environmentVariables": {
+        "GML_PATH": "D:\\Projekte\\Starkregenzwilling\\Daten\\Montreal\\subset\\CNNDG01_2020.gml",
+        "POINT_THRESHOLD": "0.05",
+        "PLANE_THRESHOLD": "0.05",
+        "SURFACE_INFO": "18",
+        "CR_DEBUG": "1"
+      }
+    }
+  }
+}

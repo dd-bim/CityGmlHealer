@@ -95,10 +95,12 @@ internal static class SolidValidation
         var edges = new Dictionary<(VertexKey, VertexKey), (int Forward, int Backward)>();
         var points = part.Points.Span;
 
-        for (int surfaceIndex = 0; surfaceIndex < part.Surfaces.Length; surfaceIndex++)
+        foreach (var (surface, surfaceIndex, geometry, geometryIndex) in
+            SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
         {
-            int posListStart = part.GeometryPosListIndices[surfaceIndex];
-            int posListEnd = part.GeometryPosListIndices[surfaceIndex + 1];
+            int globalGeometryIndex = part.SurfaceGeometryIndices[surfaceIndex] + geometryIndex;
+            int posListStart = part.GeometryPosListIndices[globalGeometryIndex];
+            int posListEnd = part.GeometryPosListIndices[globalGeometryIndex + 1];
             for (int posList = posListStart; posList < posListEnd; posList++)
             {
                 int start = part.PosListPointIndices[posList];
@@ -206,12 +208,16 @@ internal static class SolidValidation
                 return false;
             };
 
-        foreach (var (surface, _, geometry, i) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
+        foreach (var (surface, surfaceIdx, geometry, geometryIdx) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
         {
+            int geometryPosListStart = part.GeometryPosListIndices[surfaceIdx];
+            for (int previousGeometryIndex = 0; previousGeometryIndex < geometryIdx; previousGeometryIndex++)
+                geometryPosListStart += surface.Geometries[previousGeometryIndex].PosLists.Length;
+
             if (geometry.GeometryType != GeometryType.Polygon) continue;
 
-            int posListStart = part.GeometryPosListIndices[i];
-            int posListEnd = part.GeometryPosListIndices[i + 1];
+            int posListStart = geometryPosListStart;
+            int posListEnd = posListStart + geometry.PosLists.Length;
             if (posListEnd <= posListStart) continue;
 
             // Der Startwert der Ebene wird NUR aus dem Außenring (erster PosList) bestimmt -- ein
@@ -243,7 +249,7 @@ internal static class SolidValidation
             if (!PlaneFit.TryGeneral(in precision, ringPoints, candidates, out var plane))
             {
                 return FailWith(out reason, out surfaceIndex, out adeIssue, 
-                    i, surface, double.NaN, maxOffset, ringCount, posListEnd - posListStart,
+                    surfaceIdx, surface, double.NaN, maxOffset, ringCount, posListEnd - posListStart,
                     ringPoints, Vector256<double>.Zero, 0.0, in precision);
             }
 
@@ -257,7 +263,7 @@ internal static class SolidValidation
                 if (distance > maxOffset)
                 {
                     return FailWith(out reason, out surfaceIndex, out adeIssue, 
-                        i, surface, distance, maxOffset, ringCount, posListEnd - posListStart, 
+                        surfaceIdx, surface, distance, maxOffset, ringCount, posListEnd - posListStart,
                         allPoints, normal, d, in precision);
                 }
             }
@@ -553,10 +559,11 @@ internal static class SolidValidation
         testPoints = [];
         var points = part.Points.Span;
 
-        foreach (var (surface, _, geometry, i) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
+        foreach (var (surface, surfaceIdx, geometry, geometryIdx) in SurfaceExtensions.EnumerateSurfacesIdxAndGeometriesIdx(part.Surfaces))
         {
-            int posListStart = part.GeometryPosListIndices[i];
-            int posListEnd = part.GeometryPosListIndices[i + 1];
+            int globalGeometryIndex = part.SurfaceGeometryIndices[surfaceIdx] + geometryIdx;
+            int posListStart = part.GeometryPosListIndices[globalGeometryIndex];
+            int posListEnd = part.GeometryPosListIndices[globalGeometryIndex + 1];
 
             if (geometry.GeometryType == GeometryType.TriangulatedSurface)
             {

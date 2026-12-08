@@ -8,19 +8,24 @@ public sealed record BuildingPart(string BuildingGmlId, string? PartGmlId,
     Dictionary<string, string> Attributes, QualityResult Quality,
     Vector256<double> Anchor, Vector256<double> Min, Vector256<double> Max,
     ReadOnlyMemory<Vector256<double>> Points,
-    int[] GeometryPosListIndices, int[] PosListPointIndices,
+    int[] SurfaceGeometryIndices, int[] GeometryPosListIndices, int[] PosListPointIndices,
     Surface[] Surfaces)
 {
     public bool IsValid => Quality.IsValid;
 
     public bool HasValidLayout()
     {
-        if (GeometryPosListIndices.Length != Surfaces.Length + 1 || GeometryPosListIndices[0] != 0)
+        if (SurfaceGeometryIndices.Length != Surfaces.Length + 1 || SurfaceGeometryIndices[0] != 0
+            || GeometryPosListIndices.Length != SurfaceGeometryIndices[^1] + 1
+            || GeometryPosListIndices[0] != 0)
             return false;
+        int geometryCount = Surfaces.Sum(static surface => surface.Geometries.Count);
         int posListCount = Surfaces.Sum(static surface => surface.Geometries.Sum(static geometry => geometry.PosLists.Length));
-        return GeometryPosListIndices[^1] == posListCount && PosListPointIndices.Length == posListCount + 1
+        return SurfaceGeometryIndices[^1] == geometryCount
+            && GeometryPosListIndices[^1] == posListCount && PosListPointIndices.Length == posListCount + 1
             && PosListPointIndices[0] == 0 && PosListPointIndices[^1] == Points.Length
-            && IsMonotonic(GeometryPosListIndices) && IsMonotonic(PosListPointIndices);
+            && IsMonotonic(SurfaceGeometryIndices) && IsMonotonic(GeometryPosListIndices)
+            && IsMonotonic(PosListPointIndices);
     }
 
     private static bool IsMonotonic(int[] values)

@@ -278,12 +278,17 @@ public static class SurfaceExport
                 return false;
         }
 
-        var geometryPosListOffsets = new List<int>(surfaces.Count + 1) { 0 };
+        var surfaceGeometryOffsets = new List<int>(surfaces.Count + 1) { 0 };
+        var geometryPosListOffsets = new List<int> { 0 };
         int posListOffset = 0;
-        foreach (var geometry in surfaces.SelectMany(surface => surface.Geometries).ToList())
+        foreach (var surface in surfaces)
         {
-            posListOffset += geometry.PosLists.Length;
-            geometryPosListOffsets.Add(posListOffset);
+            foreach (var geometry in surface.Geometries)
+            {
+                posListOffset += geometry.PosLists.Length;
+                geometryPosListOffsets.Add(posListOffset);
+            }
+            surfaceGeometryOffsets.Add(geometryPosListOffsets.Count - 1);
         }
 
         var repair = new RepairAction(QualityCodes.SurfacesChanged, RepairOutcome.Applied,
@@ -296,6 +301,7 @@ public static class SurfaceExport
             Min = min,
             Max = max,
             Points = points.ToArray(),
+            SurfaceGeometryIndices = [.. surfaceGeometryOffsets],
             GeometryPosListIndices = [.. geometryPosListOffsets],
             PosListPointIndices = [.. ringPointOffsets],
             Surfaces = [.. surfaces],
@@ -551,7 +557,7 @@ public static class SurfaceExport
                 ? new Dictionary<string, string>(sourceSurface.Attributes, StringComparer.Ordinal)
                 : [];
             surfaceGmlId = componentNumber == 0 ? sourceSurface.GmlId : newFaceId;
-            geometryGmlId = componentNumber == 0 && !triangulated ? sourceSurface.Geometry.GmlId : newGeometryId;
+            geometryGmlId = componentNumber == 0 && !triangulated ? sourceSurface.Geometries[block.SourceGeometryIndex].GmlId : newGeometryId;
         }
         else
         {

@@ -62,7 +62,7 @@ public sealed class CoordinateRepairTests
         {
             if (surface.SurfaceType != SurfaceType.Wall)
                 continue;
-            Assert.AreEqual(GeometryType.Polygon, surface.Geometry.GeometryType, surface.GmlId);
+            Assert.AreEqual(GeometryType.Polygon, surface.Geometries[0].GeometryType, surface.GmlId);
         }
     }
 
@@ -80,7 +80,7 @@ public sealed class CoordinateRepairTests
         var roofs = result.BuildingParts[0].Surfaces
             .Where(static s => s.SurfaceType == SurfaceType.Roof).ToArray();
         Assert.HasCount(2, roofs);
-        Assert.IsTrue(roofs.All(static s => s.Geometry.GeometryType == GeometryType.Polygon));
+        Assert.IsTrue(roofs.All(static s => s.Geometries[0].GeometryType == GeometryType.Polygon));
     }
 
     [TestMethod]

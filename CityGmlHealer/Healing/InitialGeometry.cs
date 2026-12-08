@@ -76,22 +76,13 @@ public static class InitialGeometry
 
                 int sourceSurfaceIndex = globalSurfaceBase + localSurfaceIndex;
 
-                // GeometryPosListIndices adressiert den Anfang
-                // aller Geometrien dieser Surface.
-                int posListStart = buildingPart.GeometryPosListIndices[localSurfaceIndex];
-
                 for (int geometryIndex = 0; geometryIndex < surface.Geometries.Count; geometryIndex++)
                 {
                     var surfaceGeometry = surface.Geometries[geometryIndex];
 
                     var posLists = surfaceGeometry.PosLists;
-
-                    // Dieser Wert bleibt während der Verarbeitung
-                    // dieser Geometrie unverändert.
-                    int geometryPosListStart = posListStart;
-
-                    // Genau EINMAL zur nächsten Geometrie weiterschalten.
-                    posListStart += posLists.Length;
+                    int globalGeometryIndex = buildingPart.SurfaceGeometryIndices[localSurfaceIndex] + geometryIndex;
+                    int geometryPosListStart = buildingPart.GeometryPosListIndices[globalGeometryIndex];
 
                     if (!surfaceGeometry.Quality.IsValid || posLists.Length == 0)
                         continue;

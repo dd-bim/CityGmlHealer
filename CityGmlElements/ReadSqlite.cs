@@ -380,7 +380,8 @@ public static class ReadSqlite
         var surfaces = new Surface[loadedSurfaces.Count];
     
         var points = new List<Vector256<double>>();
-        var surfacePosListIndices = new List<int>{0};
+        var surfaceGeometryIndices = new List<int> { 0 };
+        var geometryPosListIndices = new List<int> { 0 };
         var posListPointIndices = new List<int>{0};
     
         var min = Vector256.Create(double.MaxValue);
@@ -433,8 +434,12 @@ public static class ReadSqlite
                 posListPointIndices.Add(points.Count);
             }
     
-            surfacePosListIndices.Add(
-                posListPointIndices.Count - 1);
+            foreach (var geometry in loadedSurface.Surface.Geometries)
+            {
+                geometryPosListIndices.Add(
+                    geometryPosListIndices[^1] + geometry.PosLists.Length);
+            }
+            surfaceGeometryIndices.Add(geometryPosListIndices.Count - 1);
         }
     
         if (points.Count == 0)
@@ -455,7 +460,8 @@ public static class ReadSqlite
             Min: min,
             Max: max,
             Points: points.ToArray(),
-            GeometryPosListIndices: [.. surfacePosListIndices],
+            SurfaceGeometryIndices: [.. surfaceGeometryIndices],
+            GeometryPosListIndices: [.. geometryPosListIndices],
             PosListPointIndices: [.. posListPointIndices],
             Surfaces: surfaces);
     }

@@ -400,11 +400,13 @@ public static class WriteSqlite
         {
             var surface = part.Surfaces[surfaceIndex];
             int surfaceId = context.InsertSurface(partId, surface);
-            foreach (var geometry in surface.Geometries)
+            for (int geometryIndex = 0; geometryIndex < surface.Geometries.Count; geometryIndex++)
             {
+                var geometry = surface.Geometries[geometryIndex];
                 int geometryId = context.InsertGeometry(surfaceId, geometry);
                 var posLists = geometry.PosLists;
-                int posListStart = part.GeometryPosListIndices[surfaceIndex];
+                int globalGeometryIndex = part.SurfaceGeometryIndices[surfaceIndex] + geometryIndex;
+                int posListStart = part.GeometryPosListIndices[globalGeometryIndex];
                 for (int localPosList = 0; localPosList < posLists.Length; localPosList++)
                 {
                     int globalPosList = posListStart + localPosList;

@@ -915,7 +915,11 @@ namespace CityGmlElements
                             "als die bestehende XML-Struktur.");
                     }
 
-                    XmlElement existingPosList = (XmlElement)existingPosLists[replacementIndex++];
+                    if (existingPosLists[replacementIndex++] is not XmlElement existingPosList)
+                    {
+                        throw new InvalidOperationException(
+                            "Die bestehende XML-Struktur enthält kein gültiges gml:posList-Element.");
+                    }
 
                     string coordinates = CreatePosListValue(replacementPart, posListIndex);
 
