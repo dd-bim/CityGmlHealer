@@ -8,9 +8,9 @@ Geheilt wird immer ein ganzes `Building` mit allen seinen `BuildingParts` in ein
 
 ## Designziele
 
-Das Projekt verfolgt ein einziges, nicht verhandelbares Ziel: Aus fehlerhaften, in der Praxis fast
-immer leicht inkonsistenten CityGML-Eingabedaten wird ein **geometrisch valides Solid**. „Valide"
-ist dabei kein Marketingbegriff, sondern über feste, geprüfte Bedingungen definiert:
+Das Projekt verfolgt das Ziel, aus fehlerhaften, in der Praxis fast
+immer leicht inkonsistenten CityGML-Eingabedaten, ein **geometrisch valides Solid** zu erzeugen. „Valide"
+ist über feste, geprüfte Bedingungen definiert:
 
 1. **Water-tight (geschlossene Hülle).** Jede innere Kante des exportierten Solids hat exakt zwei
    anliegende Flächen. Offene Randkanten sind ein Loch und machen das Solid ungültig.
